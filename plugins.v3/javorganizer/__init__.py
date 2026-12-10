@@ -5,9 +5,12 @@ import json
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 import threading
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
@@ -63,8 +66,19 @@ from .scrapers import ScraperEngine
 from .subtitles import SUB_EXTS, SubtitleFinder, probe_video_duration_sec
 from .translator import DEFAULT_GEMINI_MODEL, Translator
 
-_POST_LOCK = threading.Lock()
-_U115_LOCK = threading.RLock()
+_RT = getattr(sys, "_javorganizer_runtime_locks", None)
+if not isinstance(_RT, dict):
+    _RT = {
+        "post": threading.Lock(),
+        "u115": threading.RLock(),
+        "scan_115": threading.Lock(),
+        "scan_local": threading.Lock(),
+    }
+    setattr(sys, "_javorganizer_runtime_locks", _RT)
+_POST_LOCK = _RT["post"]
+_U115_LOCK = _RT["u115"]
+_GLOBAL_SCAN_LOCK = _RT["scan_115"]
+_GLOBAL_LOCAL_SCAN_LOCK = _RT["scan_local"]
 _U115_DIR_CACHE: Tuple[float, List[str]] = (0.0, [])
 
 
@@ -72,7 +86,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "JavOrganizer"
     plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、封面裁切水印、4级字幕同步、特征分流、OneSTRM 与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.2.11"
+    plugin_version = "1.2.12"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633"
     plugin_config_prefix = "javorganizer_"
@@ -91,8 +105,8 @@ class JavOrganizer(_PluginBase):
         self._sub_finder: Optional[SubtitleFinder] = None
         self._watcher: Optional[Cloud115Watcher] = None
         self._mteam_store: Optional[MTeamStore] = None
-        self._scan_lock = threading.Lock()
-        self._local_scan_lock = threading.Lock()
+        self._scan_lock = _GLOBAL_SCAN_LOCK
+        self._local_scan_lock = _GLOBAL_LOCAL_SCAN_LOCK
         self._mteam_lock = threading.Lock()
         self._cleanup_lock = threading.Lock()
         self._rescue_lock = threading.Lock()
@@ -1083,6 +1097,7 @@ class JavOrganizer(_PluginBase):
         pre_scraped_meta: Optional[JavMetadata] = None,
         replace_existing_115_meta: bool = False,
         src_path_override: str = "",
+        pre_sub_res: Optional[SubtitleResult] = None,
     ) -> str:
         is_local = target_item.storage == "local"
         storagechain = None if is_local else StorageChain()
@@ -1102,8 +1117,23 @@ class JavOrganizer(_PluginBase):
             sub_res: Optional[SubtitleResult] = None
 
             sub_finder = getattr(self, "_sub_finder", None)
-            # 1. Subtitles first (domestic skips online foreign/JAV sub search; skip if 115 sibling subs exist)
-            if bool(self._config.get("sub_enabled", True)) and sub_finder and not cloud_sibling_subs:
+            # 1. Subtitles first (domestic skips online foreign/JAV sub search; reuse prefetched subtitle if ready)
+            if pre_sub_res and pre_sub_res.local_path and Path(pre_sub_res.local_path).exists():
+                ext = pre_sub_res.ext or Path(pre_sub_res.local_path).suffix.lower() or ".srt"
+                lang = pre_sub_res.language or "chs"
+                copied_sub = tmp / f"{stem}.{lang}{ext}"
+                shutil.copy2(pre_sub_res.local_path, copied_sub)
+                sub_res = SubtitleResult(
+                    local_path=str(copied_sub),
+                    ext=ext,
+                    language=lang,
+                    source=pre_sub_res.source,
+                    translated=pre_sub_res.translated,
+                    synced=pre_sub_res.synced,
+                )
+                if sub_res.language == "chs" and bool(self._config.get("sub_auto_badge", True)):
+                    parsed.has_chinese_sub = True
+            elif bool(self._config.get("sub_enabled", True)) and sub_finder and not cloud_sibling_subs:
                 expected_duration_sec: Optional[float] = None
                 if is_local:
                     probe_target = source_video if (source_video and source_video.exists()) else Path(target_item.path)
@@ -1280,7 +1310,7 @@ class JavOrganizer(_PluginBase):
                         )
                         for idx, gf in enumerate(generated_files):
                             if idx > 0:
-                                time.sleep(0.8)
+                                time.sleep(0.3)
                             try:
                                 if (
                                     replace_existing_115_meta
@@ -1650,10 +1680,59 @@ class JavOrganizer(_PluginBase):
     # ------------------------------------------------------------------
     # 115 Transfer Watcher Service
     # ------------------------------------------------------------------
+    def _prepare_cloud115_candidate(
+        self,
+        video_item: FileItem,
+        sibling_subs: List[FileItem],
+        parent_dir_item: Optional[FileItem],
+    ) -> Tuple[Optional[ParsedFile], Optional[JavMetadata], Optional[Path], Optional[SubtitleResult]]:
+        """Read-only per-item prep (parse, scrape/translate, pre-fetch subtitle) safe for worker threads."""
+        parsed = parse_file(video_item.path, extra_context=parent_dir_item.name if parent_dir_item else "")
+        if not parsed:
+            return None, None, None, None
+        parsed = self._enrich_parsed_from_mteam(parsed)
+        self._apply_sibling_sub_badge(parsed, sibling_subs)
+
+        meta = self._scrape_and_translate(parsed)
+        if not meta or meta.source == "local":
+            return parsed, meta, None, None
+
+        pre_tmp: Optional[Path] = None
+        pre_sub_res: Optional[SubtitleResult] = None
+        sub_finder = getattr(self, "_sub_finder", None)
+        if (
+            bool(self._config.get("sub_enabled", True))
+            and sub_finder
+            and not sibling_subs
+            and parsed.category != "domestic"
+        ):
+            expected_dur: Optional[float] = None
+            if getattr(meta, "runtime", 0):
+                try:
+                    if int(meta.runtime) > 0:
+                        expected_dur = float(int(meta.runtime) * 60)
+                except Exception:
+                    pass
+            pre_tmp = Path(tempfile.mkdtemp(prefix="javpre_"))
+            try:
+                pre_sub_res = sub_finder.find_and_prepare(
+                    parsed=parsed,
+                    out_dir=pre_tmp,
+                    stem=parsed.output_stem,
+                    source_video=None,
+                    expected_duration_sec=expected_dur,
+                )
+                if pre_sub_res and pre_sub_res.language == "chs" and bool(self._config.get("sub_auto_badge", True)):
+                    parsed.has_chinese_sub = True
+            except Exception:
+                pass
+        return parsed, meta, pre_tmp, pre_sub_res
+
     def run_cloud115_watch(self, force: bool = False) -> Dict[str, Any]:
         if not self._enabled or not self._watcher:
             return {"skipped": True, "reason": "disabled"}
-        if not self._scan_lock.acquire(blocking=False):
+        scan_lock = getattr(self, "_scan_lock", _GLOBAL_SCAN_LOCK)
+        if not scan_lock.acquire(blocking=False):
             return {"skipped": True, "reason": "already_running"}
 
         summary: Dict[str, Any] = {"scanned": 0, "processed": 0, "errors": 0, "life_events": 0, "items": [], "cleaned_dirs": []}
@@ -1695,123 +1774,154 @@ class JavOrganizer(_PluginBase):
             clean_junk = bool(self._config.get("cloud115_clean_junk", True))
             deleted_parent_ids: set[str] = set()
 
-            for video_item, sibling_subs, parent_dir_item in candidates:
-                fkey = f"u115:{video_item.fileid or video_item.path}"
-                parsed = parse_file(video_item.path, extra_context=parent_dir_item.name if parent_dir_item else "")
-                if not parsed:
-                    continue
-                parsed = self._enrich_parsed_from_mteam(parsed)
-                self._apply_sibling_sub_badge(parsed, sibling_subs)
-
-                meta = self._scrape_and_translate(parsed)
-                if not meta or meta.source == "local":
-                    logger.info(f"[JavOrganizer] 115 监控跳过未命中在线源的文件: {video_item.path}")
-                    self._watcher.mark_processed(fkey, video_item.path, "", "skipped_no_meta")
-                    continue
-                folder_abs, file_abs, _ = build_target_paths(
-                    parsed=parsed,
-                    default_root=self._default_target_root(),
-                    raw_rules=self._routing_rules_text(),
-                    preserve_suffix=preserve_suffix,
-                    meta=meta,
-                    **self._naming_kwargs(),
-                )
-                dest_name = PurePosixPath(file_abs).name
-                dest_stem = PurePosixPath(file_abs).stem
-                moved_file_abs = file_abs
-
-                with _U115_LOCK:
-                    dest_dir_item = Cloud115Watcher.ensure_u115_folder(storagechain, folder_abs)
-                    if not dest_dir_item:
-                        summary["errors"] += 1
-                        continue
-
-                    ok = (
-                        u115_oper.copy(video_item, Path(folder_abs), dest_name)
-                        if mode == "copy"
-                        else u115_oper.move(video_item, Path(folder_abs), dest_name)
-                    )
-                    if not ok and mode != "copy":
-                        if storagechain.get_item(FileItem(storage="u115", path=video_item.path)) is None:
-                            moved_fallback = f"{folder_abs}/{video_item.name}"
-                            if storagechain.get_item(FileItem(storage="u115", path=moved_fallback)):
-                                moved_file_abs = moved_fallback
-                            ok = True
-                    if not ok:
-                        summary["errors"] += 1
-                        continue
-
-                    # Also move/copy sibling subtitles in 115 folder
-                    moved_subs: List[FileItem] = []
-                    for sub_item in sibling_subs:
-                        sub_ext = Path(sub_item.name).suffix.lower()
-                        sub_new_name = f"{dest_stem}.chs{sub_ext}"
-                        sub_ok = (
-                            u115_oper.copy(sub_item, Path(folder_abs), sub_new_name)
-                            if mode == "copy"
-                            else u115_oper.move(sub_item, Path(folder_abs), sub_new_name)
-                        )
-                        if not sub_ok and mode != "copy":
-                            if storagechain.get_item(FileItem(storage="u115", path=f"{folder_abs}/{sub_new_name}")):
-                                try:
-                                    u115_oper.delete(sub_item)
-                                    sub_ok = True
-                                except Exception:
-                                    pass
-                        if sub_ok:
-                            moved_subs.append(sub_item)
-
-                    moved_name = PurePosixPath(moved_file_abs).name
-                    new_video_item = storagechain.get_item(FileItem(storage="u115", path=moved_file_abs)) or FileItem(
-                        storage="u115", path=moved_file_abs, name=moved_name, type="file"
-                    )
-
-                final_file_abs = self._post_process_item(
-                    entry_type="115转存",
-                    parsed=parsed,
-                    source_video=None,
-                    target_item=new_video_item,
-                    target_diritem=dest_dir_item,
-                    cloud_sibling_subs=moved_subs,
-                ) or moved_file_abs
-                self._watcher.mark_processed(fkey, video_item.path, final_file_abs, "done")
-
-                # Clean leftover subtitles, system/ad junk, & empty source subfolder after move
-                if mode == "move" and parent_dir_item and (clean_junk or clean_empty):
-                    with _U115_LOCK:
+            def _iter_prepared_candidates():
+                if len(candidates) <= 1:
+                    for c in candidates:
+                        yield c, self._prepare_cloud115_candidate(*c)
+                    return
+                with ThreadPoolExecutor(max_workers=3, thread_name_prefix="javorg_pre") as pool:
+                    pending = deque()
+                    it = iter(candidates)
+                    while len(pending) < 4:
                         try:
-                            rem = storagechain.list_files(parent_dir_item, recursion=False) or []
-                            if clean_empty and is_cleanable_watch_subfolder(
-                                parent_dir_item.name, rem, clean_junk=clean_junk
-                            ):
-                                if u115_oper.delete(parent_dir_item):
-                                    deleted_parent_ids.add(str(getattr(parent_dir_item, "fileid", "") or parent_dir_item.path))
-                                    summary["cleaned_dirs"].append(parent_dir_item.path)
-                                    logger.info(
-                                        f"[JavOrganizer] 已清理 115 来源目录（空/系统元数据/广告与残留字幕）: {parent_dir_item.path}"
-                                    )
-                            elif (
-                                clean_junk
-                                and rem
-                                and all(is_disposable_cloud_entry(x, allow_subtitles=False) for x in rem)
-                            ):
-                                deleted_names: List[str] = []
-                                for jf in rem:
+                            c = next(it)
+                            pending.append((c, pool.submit(self._prepare_cloud115_candidate, *c)))
+                        except StopIteration:
+                            break
+                    while pending:
+                        c, fut = pending.popleft()
+                        try:
+                            nx = next(it)
+                            pending.append((nx, pool.submit(self._prepare_cloud115_candidate, *nx)))
+                        except StopIteration:
+                            pass
+                        try:
+                            prep = fut.result()
+                        except Exception:
+                            prep = (None, None, None, None)
+                        yield c, prep
+
+            for (video_item, sibling_subs, parent_dir_item), (parsed, meta, pre_tmp, pre_sub_res) in _iter_prepared_candidates():
+                try:
+                    fkey = f"u115:{video_item.fileid or video_item.path}"
+                    if not parsed:
+                        continue
+                    if not meta or meta.source == "local":
+                        logger.info(f"[JavOrganizer] 115 监控跳过未命中在线源的文件: {video_item.path}")
+                        self._watcher.mark_processed(fkey, video_item.path, "", "skipped_no_meta")
+                        continue
+                    if self._watcher.is_processed(fkey):
+                        continue
+
+                    folder_abs, file_abs, _ = build_target_paths(
+                        parsed=parsed,
+                        default_root=self._default_target_root(),
+                        raw_rules=self._routing_rules_text(),
+                        preserve_suffix=preserve_suffix,
+                        meta=meta,
+                        **self._naming_kwargs(),
+                    )
+                    dest_name = PurePosixPath(file_abs).name
+                    dest_stem = PurePosixPath(file_abs).stem
+                    moved_file_abs = file_abs
+
+                    with _U115_LOCK:
+                        dest_dir_item = Cloud115Watcher.ensure_u115_folder(storagechain, folder_abs)
+                        if not dest_dir_item:
+                            summary["errors"] += 1
+                            continue
+
+                        ok = (
+                            u115_oper.copy(video_item, Path(folder_abs), dest_name)
+                            if mode == "copy"
+                            else u115_oper.move(video_item, Path(folder_abs), dest_name)
+                        )
+                        if not ok and mode != "copy":
+                            if storagechain.get_item(FileItem(storage="u115", path=video_item.path)) is None:
+                                moved_fallback = f"{folder_abs}/{video_item.name}"
+                                if storagechain.get_item(FileItem(storage="u115", path=moved_fallback)):
+                                    moved_file_abs = moved_fallback
+                                ok = True
+                        if not ok:
+                            summary["errors"] += 1
+                            continue
+
+                        # Also move/copy sibling subtitles in 115 folder
+                        moved_subs: List[FileItem] = []
+                        for sub_item in sibling_subs:
+                            sub_ext = Path(sub_item.name).suffix.lower()
+                            sub_new_name = f"{dest_stem}.chs{sub_ext}"
+                            sub_ok = (
+                                u115_oper.copy(sub_item, Path(folder_abs), sub_new_name)
+                                if mode == "copy"
+                                else u115_oper.move(sub_item, Path(folder_abs), sub_new_name)
+                            )
+                            if not sub_ok and mode != "copy":
+                                if storagechain.get_item(FileItem(storage="u115", path=f"{folder_abs}/{sub_new_name}")):
                                     try:
-                                        if u115_oper.delete(jf):
-                                            deleted_names.append(jf.name)
+                                        u115_oper.delete(sub_item)
+                                        sub_ok = True
                                     except Exception:
                                         pass
-                                if deleted_names:
-                                    logger.info(
-                                        f"[JavOrganizer] 已清理 115 来源目录垃圾文件 ({len(deleted_names)} 个): "
-                                        f"{parent_dir_item.path} -> {', '.join(deleted_names)}"
-                                    )
-                        except Exception:
-                            pass
+                            if sub_ok:
+                                moved_subs.append(sub_item)
 
-                summary["processed"] += 1
-                summary["items"].append({"number": parsed.number, "dest": final_file_abs})
+                        moved_name = PurePosixPath(moved_file_abs).name
+                        new_video_item = storagechain.get_item(FileItem(storage="u115", path=moved_file_abs)) or FileItem(
+                            storage="u115", path=moved_file_abs, name=moved_name, type="file"
+                        )
+
+                    final_file_abs = self._post_process_item(
+                        entry_type="115转存",
+                        parsed=parsed,
+                        source_video=None,
+                        target_item=new_video_item,
+                        target_diritem=dest_dir_item,
+                        cloud_sibling_subs=moved_subs,
+                        pre_scraped_meta=meta,
+                        pre_sub_res=pre_sub_res,
+                    ) or moved_file_abs
+                    self._watcher.mark_processed(fkey, video_item.path, final_file_abs, "done")
+
+                    # Clean leftover subtitles, system/ad junk, & empty source subfolder after move
+                    if mode == "move" and parent_dir_item and (clean_junk or clean_empty):
+                        with _U115_LOCK:
+                            try:
+                                rem = storagechain.list_files(parent_dir_item, recursion=False) or []
+                                if clean_empty and is_cleanable_watch_subfolder(
+                                    parent_dir_item.name, rem, clean_junk=clean_junk
+                                ):
+                                    if u115_oper.delete(parent_dir_item):
+                                        deleted_parent_ids.add(str(getattr(parent_dir_item, "fileid", "") or parent_dir_item.path))
+                                        summary["cleaned_dirs"].append(parent_dir_item.path)
+                                        logger.info(
+                                            f"[JavOrganizer] 已清理 115 来源目录（空/系统元数据/广告与残留字幕）: {parent_dir_item.path}"
+                                        )
+                                elif (
+                                    clean_junk
+                                    and rem
+                                    and all(is_disposable_cloud_entry(x, allow_subtitles=False) for x in rem)
+                                ):
+                                    deleted_names: List[str] = []
+                                    for jf in rem:
+                                        try:
+                                            if u115_oper.delete(jf):
+                                                deleted_names.append(jf.name)
+                                        except Exception:
+                                            pass
+                                    if deleted_names:
+                                        logger.info(
+                                            f"[JavOrganizer] 已清理 115 来源目录垃圾文件 ({len(deleted_names)} 个): "
+                                            f"{parent_dir_item.path} -> {', '.join(deleted_names)}"
+                                        )
+                            except Exception:
+                                pass
+
+                    summary["processed"] += 1
+                    summary["items"].append({"number": parsed.number, "dest": final_file_abs})
+                finally:
+                    if pre_tmp and pre_tmp.exists():
+                        shutil.rmtree(pre_tmp, ignore_errors=True)
 
             # Sweep historical empty / @eaDir-only / leftover-sub-only JAV folders left in 115 watch dirs
             if mode == "move" and clean_empty and cleanable_dirs:
@@ -1833,7 +1943,7 @@ class JavOrganizer(_PluginBase):
                         except Exception:
                             pass
         finally:
-            self._scan_lock.release()
+            scan_lock.release()
         return summary
 
     # ------------------------------------------------------------------

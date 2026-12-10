@@ -802,9 +802,10 @@ class SubtitleFinder:
                 filtered.append(it)
 
             best: Optional[Tuple[float, str, str, bool]] = None
-            for it in filtered[:10]:
+            quick_stop = 65.0 if expected_duration_sec else 55.0
+            for it in filtered[:4]:
                 try:
-                    sr = requests.get(it["url"], proxies=self.proxies, timeout=15)
+                    sr = requests.get(it["url"], proxies=self.proxies, timeout=8)
                     if sr.status_code != 200 or len(sr.content) < 200:
                         continue
                     text = _decode_bytes_to_utf8(sr.content)
@@ -815,15 +816,13 @@ class SubtitleFinder:
                         ext = ".ass" if "[Script Info]" in text else ".srt"
                     metrics = _extract_sub_metrics(text, ext)
                     sname = (it.get("name") or "").strip()
-                    it_dur = float(it.get("duration") or 0)
-                    if it_dur > 10000:
-                        it_dur /= 1000.0
-                    # Bonus if Thunder's own duration matches expected
                     bonus = 5.0
                     if metrics.get("is_chinese"):
                         sc = _score_candidate(parsed, metrics, sname, expected_duration_sec, source_bonus=bonus)
                         if sc is not None and (best is None or sc > best[0]):
                             best = (sc, to_simplified(text), ext, False)
+                            if sc >= quick_stop:
+                                break
                     elif self.translate_foreign_sub and self.translator and ext == ".srt":
                         sc = _score_candidate(parsed, metrics, sname, expected_duration_sec, source_bonus=bonus - 10.0)
                         if sc is not None and (best is None or sc > best[0]):
@@ -906,9 +905,9 @@ class SubtitleFinder:
             row_candidates.sort(key=lambda x: x[0], reverse=True)
             best: Optional[Tuple[float, str, str, bool]] = None
 
-            for row_score, detail_href, title_txt, is_native_zh in row_candidates[:3]:
+            for row_score, detail_href, title_txt, is_native_zh in row_candidates[:2]:
                 detail_url = urllib.parse.urljoin("https://www.subtitlecat.com/", detail_href)
-                dr = requests.get(detail_url, headers=headers, proxies=self.proxies, timeout=15)
+                dr = requests.get(detail_url, headers=headers, proxies=self.proxies, timeout=10)
                 if dr.status_code != 200:
                     continue
                 dsoup = BeautifulSoup(dr.text, "lxml")
@@ -931,7 +930,7 @@ class SubtitleFinder:
                 if not target_href:
                     continue
                 sub_url = urllib.parse.urljoin("https://www.subtitlecat.com/", target_href)
-                sr = requests.get(sub_url, headers=headers, proxies=self.proxies, timeout=15)
+                sr = requests.get(sub_url, headers=headers, proxies=self.proxies, timeout=10)
                 if sr.status_code != 200 or len(sr.content) < 500:
                     continue
                 text = _decode_bytes_to_utf8(sr.content)
@@ -942,6 +941,8 @@ class SubtitleFinder:
                     sc = _score_candidate(parsed, metrics, title_txt, expected_duration_sec, source_bonus=src_bonus + min(row_score, 40.0) * 0.25)
                     if sc is not None and (best is None or sc > best[0]):
                         best = (sc, to_simplified(text), "subtitlecat", False)
+                        if is_native_zh and sc >= 75.0:
+                            break
                 elif self.translate_foreign_sub and self.translator:
                     sc = _score_candidate(parsed, metrics, title_txt, expected_duration_sec, source_bonus=src_bonus - 10.0)
                     if sc is not None and (best is None or sc > best[0]):
@@ -1153,8 +1154,8 @@ class SubtitleFinder:
             sc, c_res = cand
             if best_online is None or sc > best_online[0]:
                 best_online = (sc, c_res)
-            # Short-circuit on CID exact match or very high-confidence duration-verified native match
-            if sc >= 150.0 or (expected_duration_sec and sc >= 85.0):
+            # Short-circuit on CID exact match or confident verified Chinese match
+            if sc >= 150.0 or (expected_duration_sec and sc >= 65.0) or (not expected_duration_sec and sc >= 55.0):
                 break
 
         if not best_online:

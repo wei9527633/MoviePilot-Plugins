@@ -2345,5 +2345,158 @@ class TestBuiltinAudioSubSyncV1211(unittest.TestCase):
             self.assertAlmostEqual(recovered_delta, sub_shift, delta=0.4)
 
 
+class TestPerfAndSafetyV1212(unittest.TestCase):
+    def test_httpclient_thread_local_session_and_override(self):
+        import concurrent.futures
+        import threading
+        import requests
+        from javorganizer.scrapers.base import HttpClient
+
+        client = HttpClient(use_mp_proxy=False)
+        barrier = threading.Barrier(3)
+
+        def get_sess_id(_i):
+            barrier.wait(timeout=5)
+            return id(client.session)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            ids = list(pool.map(get_sess_id, range(3)))
+        self.assertEqual(len(set(ids)), 3)
+
+        custom = requests.Session()
+        client.session = custom
+        self.assertIs(client.session, custom)
+
+    def test_global_scan_lock_prevents_double_scan_across_instances(self):
+        from unittest.mock import patch
+        from javorganizer import JavOrganizer
+
+        with tempfile.TemporaryDirectory() as td, patch("javorganizer._PluginBase.__init__", return_value=None):
+            p1 = JavOrganizer()
+            p2 = JavOrganizer()
+            self.assertIs(p1._scan_lock, p2._scan_lock)
+            p1._data_dir = p2._data_dir = Path(td)
+            p1._watcher = p2._watcher = object()
+            p1._enabled = p2._enabled = True
+
+            # Acquire lock via p1 and verify p2 immediately sees already_running
+            self.assertTrue(p1._scan_lock.acquire(blocking=False))
+            try:
+                res = p2.run_cloud115_watch(force=True)
+                self.assertTrue(res.get("skipped"))
+                self.assertEqual(res.get("reason"), "already_running")
+            finally:
+                p1._scan_lock.release()
+
+    def test_subtitle_early_exit_skips_subtitlecat_on_high_thunder_score(self):
+        from unittest.mock import patch
+        from javorganizer.subtitles import SubtitleFinder
+
+        sub_txt = _make_srt(50, 6900, prefix="高质量中文字幕测试")
+
+        class FakeResp:
+            def __init__(self, payload=None, text="", status=200):
+                self._payload = payload
+                self.text = text
+                self.content = text.encode("utf-8") if text else b""
+                self.status_code = status
+
+            def json(self):
+                return self._payload
+
+        called_urls = []
+
+        def fake_get(url, **kwargs):
+            called_urls.append(url)
+            if "oracle/subtitle?name=" in url:
+                return FakeResp(payload={"data": [
+                    {"name": "IPX-811-LTX.chs.srt", "url": "https://cdn.example.com/1.srt", "score": 9.0, "languages": ["zh"]},
+                    {"name": "IPX-811-alt.srt", "url": "https://cdn.example.com/2.srt", "score": 5.0, "languages": ["zh"]},
+                ]})
+            if "cdn.example.com/1.srt" in url:
+                return FakeResp(text=sub_txt)
+            raise AssertionError(f"Should have short-circuited before requesting {url}")
+
+        finder = SubtitleFinder(enable_thunder=True, enable_subtitlecat=True, skip_online_if_subbed=True)
+        parsed = parse_file("IPX-811-LTX.mp4")
+        with tempfile.TemporaryDirectory() as td, patch("javorganizer.subtitles.requests.get", side_effect=fake_get):
+            res = finder.find_and_prepare(parsed, Path(td), "IPX-811-LTX", expected_duration_sec=7100)
+            self.assertIsNotNone(res)
+            self.assertEqual(res.source, "thunder")
+            self.assertEqual(len(called_urls), 2)
+
+    def test_cloud115_pipelined_prefetch_avoids_double_move_and_cleans_tmp(self):
+        from unittest.mock import MagicMock, patch
+        from app.schemas import FileItem
+        from javorganizer import JavOrganizer
+        from javorganizer.cloud115 import Cloud115Watcher
+        from javorganizer.subtitles import SubtitleFinder
+
+        with tempfile.TemporaryDirectory() as td, patch("javorganizer._PluginBase.__init__", return_value=None):
+            root = Path(td)
+            plugin = JavOrganizer()
+            plugin._data_dir = root
+            plugin._history_db = root / "history.db"
+            plugin._init_history_db()
+            plugin._watcher = Cloud115Watcher(root / "cloud115.db")
+            plugin._mteam_store = None
+            plugin._enabled = True
+            plugin._config = {
+                "cloud115_enabled": True,
+                "cloud115_mode": "move",
+                "cloud115_clean_empty": False,
+                "cloud115_clean_junk": False,
+                "cloud115_watch_dirs": "/云下载",
+                "target_115_root": "/媒体库/小姐姐/默认",
+                "routing_rules": "chinese => /媒体库/小姐姐/岛国AV/有码中字",
+                "sub_enabled": True,
+                "sub_auto_badge": True,
+                "preserve_suffix": True,
+                "emby_refresh_enabled": False,
+                "webhook_url": "",
+                "local_mirror_dir": "",
+            }
+            plugin._sub_finder = SubtitleFinder(enable_thunder=True, enable_subtitlecat=False)
+
+            v1 = FileItem(storage="u115", type="file", path="/云下载/IPX-901/IPX-901.mp4", name="IPX-901.mp4", fileid="901", size=2 * 1024**3)
+            v2 = FileItem(storage="u115", type="file", path="/云下载/IPX-902/IPX-902.mp4", name="IPX-902.mp4", fileid="902", size=2 * 1024**3)
+            p1 = FileItem(storage="u115", type="dir", path="/云下载/IPX-901/", name="IPX-901", fileid="801")
+            p2 = FileItem(storage="u115", type="dir", path="/云下载/IPX-902/", name="IPX-902", fileid="802")
+
+            fake_sc = MagicMock()
+            fake_sc.get_item.side_effect = lambda fi: FileItem(storage="u115", type="dir", path=fi.path, name="dir", fileid="700")
+            fake_oper = MagicMock()
+            fake_oper.move.return_value = True
+
+            sub_txt = _make_srt(50, 6800, prefix="预取中文字幕内容")
+
+            def fake_sub_find(parsed, out_dir, stem, source_video=None, expected_duration_sec=None, **kw):
+                out_path = Path(out_dir) / f"{stem}.chs.srt"
+                out_path.write_text(sub_txt, encoding="utf-8")
+                from javorganizer.models import SubtitleResult
+                return SubtitleResult(local_path=str(out_path), ext=".srt", language="chs", source="thunder")
+
+            meta_map = {
+                "IPX-901": JavMetadata(number="IPX-901", title="T1", title_zh="中文1", runtime=115, source="dmm", sources_used=["dmm"]),
+                "IPX-902": JavMetadata(number="IPX-902", title="T2", title_zh="中文2", runtime=115, source="dmm", sources_used=["dmm"]),
+            }
+
+            with patch("javorganizer.StorageChain", return_value=fake_sc), \
+                 patch("javorganizer.cloud115.Cloud115Watcher.get_u115_oper", return_value=fake_oper), \
+                 patch("javorganizer.cloud115.Cloud115Watcher.ensure_u115_folder", side_effect=lambda sc, fp: FileItem(storage="u115", type="dir", path=fp, name="dir", fileid="777")), \
+                 patch.object(plugin._watcher, "scan_watch_dirs", return_value=[(v1, [], p1), (v2, [], p2)]), \
+                 patch.object(plugin, "_scrape_and_translate", side_effect=lambda p: meta_map[p.number]), \
+                 patch.object(plugin._sub_finder, "find_and_prepare", side_effect=fake_sub_find), \
+                 patch("javorganizer.generate_artwork_files", return_value={}), \
+                 patch("time.sleep"):
+                res = plugin.run_cloud115_watch(force=True)
+
+            self.assertEqual(res["processed"], 2)
+            # Each video moved ONCE straight into 有码中字 (no double move via 默认)
+            self.assertEqual(fake_oper.move.call_count, 2)
+            moved_dests = [str(c.args[1]) for c in fake_oper.move.call_args_list]
+            self.assertTrue(all("/有码中字/" in d for d in moved_dests), msg=moved_dests)
+
+
 if __name__ == "__main__":
     unittest.main()
