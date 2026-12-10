@@ -2089,5 +2089,160 @@ class TestNfoAndTranslator(unittest.TestCase):
             fake_oper2.delete.assert_any_call(s_old_nfo)
 
 
+class TestParserV1210(unittest.TestCase):
+    def test_remux_wm_date_cid_and_3dsvr_edge_cases(self):
+        cases = {
+            "ADN-187-LTX-remux.mp4": ("ADN-187", "-LTX"),
+            "IPX-951_rgtmc_ltx_restored_remux.mp4": ("IPX-951", "-LTX"),
+            "CWM-208水印 LTX.mp4": ("CWM-208", "-LTX"),
+            "CWM-254-LTX.mp4": ("CWM-254", "-LTX"),
+            "2017-01-21SNIS-824玩弄女优(蓝光Remux·Ltx破解).mp4": ("SNIS-824", "-LTX"),
+            "hhd800.com@1start00477hhb_restored.mp4": ("START-477", ""),
+            "www.98T.la@41bndv00388-1_prob4_[LTX]restored_wm_joined.mp4": ("BNDV-388", "-LTX"),
+            "www.98T.la@4PFES-133_restored_wm.mp4": ("PFES-133", ""),
+            "www.98T.la@zigousnis-951_restored_wm.mp4": ("SNIS-951", ""),
+            "www.98T.la@1fns00258hhb_restored (2).mp4": ("FNS-258", ""),
+            "3DSVR-1912-B_4k_LTX.mp4": ("3DSVR-1912", "-LTX-4K"),
+            "300MIUM-888.mp4": ("300MIUM-888", ""),
+        }
+        for fname, (exp_num, exp_suf) in cases.items():
+            parsed = parse_file(fname)
+            self.assertIsNotNone(parsed, msg=f"Failed to parse {fname}")
+            self.assertEqual(parsed.number, exp_num, msg=fname)
+            self.assertEqual(parsed.canonical_suffix, exp_suf, msg=fname)
+
+        self.assertIsNone(parse_file("Inception.2010.1080p.REMUX.mkv"))
+
+
+def _make_srt(cues: int, max_sec: int, prefix: str = "中文字幕台词测试文本") -> str:
+    blocks = []
+    step = max(1, max_sec // max(cues, 1))
+    for i in range(1, cues + 1):
+        t1 = (i - 1) * step
+        t2 = t1 + 2
+        h1, m1, s1 = t1 // 3600, (t1 % 3600) // 60, t1 % 60
+        h2, m2, s2 = t2 // 3600, (t2 % 3600) // 60, t2 % 60
+        blocks.append(f"{i}\n{h1:02d}:{m1:02d}:{s1:02d},000 --> {h2:02d}:{m2:02d}:{s2:02d},000\n{prefix} 第{i}句\n")
+    return "\n".join(blocks)
+
+
+class TestSubtitlesV1210(unittest.TestCase):
+    def test_number_boundary_and_duration_scoring(self):
+        from javorganizer.subtitles import SubtitleFinder, _extract_sub_metrics, _number_matches_text, _score_candidate
+
+        self.assertTrue(_number_matches_text("IPX-811", "www.98T.la@IPX-811_LTX.srt"))
+        self.assertFalse(_number_matches_text("IPX-81", "IPX-811_LTX.srt"))
+
+        parsed = parse_file("IPX-811-LTX.mp4")
+        # CD1 half-disc sub (32 min on 120 min movie) -> rejected
+        short_metrics = _extract_sub_metrics(_make_srt(30, 1900), ".srt")
+        self.assertIsNone(_score_candidate(parsed, short_metrics, "IPX-811-CD1.srt", expected_duration_sec=7200))
+
+        # Full-length sub (~115 min on 120 min movie) -> accepted with high score
+        full_metrics = _extract_sub_metrics(_make_srt(60, 6900), ".srt")
+        sc = _score_candidate(parsed, full_metrics, "IPX-811-LTX.srt", expected_duration_sec=7200, source_bonus=15.0)
+        self.assertIsNotNone(sc)
+        self.assertGreater(sc, 80.0)
+
+        # Skip online lookup when already hardcoded -C / -UC
+        finder = SubtitleFinder(enable_thunder=True, enable_subtitlecat=True, skip_online_if_subbed=True)
+        parsed_c = parse_file("IPX-811-LTX-C.mp4")
+        with tempfile.TemporaryDirectory() as td, unittest.mock.patch("javorganizer.subtitles.requests.get") as mget:
+            res = finder.find_and_prepare(parsed_c, Path(td), "IPX-811-LTX-C")
+            self.assertIsNone(res)
+            mget.assert_not_called()
+
+    def test_subtitlecat_prefers_native_chinese_and_ignores_thumbs_down(self):
+        from javorganizer.subtitles import SubtitleFinder
+
+        search_html = """
+        <table class="sub-table"><tbody>
+          <tr><td><a href="/subtitle/1.html">IPX-811-tai (translated from Thai)</a></td><td>👎 Size 2 KB Downloads 50 languages</td></tr>
+          <tr><td><a href="/subtitle/2.html">IPX-811-thai (translated from Thai)</a></td><td>👍 Size 30 KB Downloads 20 languages</td></tr>
+          <tr><td><a href="/subtitle/3.html">[IPX-811] 原生中字 (translated from Chinese)</a></td><td>👍 Size 28 KB Downloads 15 languages</td></tr>
+        </tbody></table>
+        """
+        detail_thai = '<a class="green-link" href="/subs/thai-zh-CN.srt">Download</a>'
+        detail_zh = '<a class="green-link" href="/subs/native-zh-CN.srt">Download</a>'
+        sub_thai = _make_srt(50, 7000, prefix="泰语转译字幕测试内容")
+        sub_zh = _make_srt(50, 7000, prefix="原生中文字幕内容很好")
+
+        class FakeResp:
+            def __init__(self, text, content=None, status=200):
+                self.text = text
+                self.content = content if content is not None else text.encode("utf-8")
+                self.status_code = status
+
+        def fake_get(url, **kwargs):
+            if "search=" in url:
+                return FakeResp(search_html)
+            if "/subtitle/3.html" in url:
+                return FakeResp(detail_zh)
+            if "/subtitle/2.html" in url:
+                return FakeResp(detail_thai)
+            if "native-zh-CN.srt" in url:
+                return FakeResp(sub_zh)
+            if "thai-zh-CN.srt" in url:
+                return FakeResp(sub_thai)
+            return FakeResp("", status=404)
+
+        finder = SubtitleFinder(enable_thunder=False, enable_subtitlecat=True, skip_online_if_subbed=True)
+        parsed = parse_file("IPX-811-LTX.mp4")
+        with tempfile.TemporaryDirectory() as td, unittest.mock.patch("javorganizer.subtitles.requests.get", side_effect=fake_get):
+            res = finder.find_and_prepare(parsed, Path(td), "IPX-811-LTX", expected_duration_sec=7100)
+            self.assertIsNotNone(res)
+            self.assertEqual(res.source, "subtitlecat")
+            self.assertIn("原生中文字幕内容很好", Path(res.local_path).read_text(encoding="utf-8"))
+
+    def test_opensubtitles_subdl_and_ffsubsync_mocked(self):
+        import io
+        import zipfile
+        from javorganizer.subtitles import SubtitleFinder, sync_subtitle_with_ffsubsync
+
+        sub_txt = _make_srt(50, 6800, prefix="高精度中文字幕对白")
+        zbuf = io.BytesIO()
+        with zipfile.ZipFile(zbuf, "w") as zf:
+            zf.writestr("IPX-811-LTX.chs.srt", sub_txt.encode("utf-8"))
+        zip_bytes = zbuf.getvalue()
+
+        class FakeJsonResp:
+            def __init__(self, payload=None, content=b"", status=200):
+                self._payload = payload
+                self.content = content
+                self.status_code = status
+
+            def json(self):
+                return self._payload
+
+        def fake_get(url, **kwargs):
+            if "api.subdl.com" in url:
+                return FakeJsonResp({"subtitles": [{"release_name": "IPX-811.LTX", "url": "/subtitle/ipx811.zip"}]})
+            if "dl.subdl.com" in url:
+                return FakeJsonResp(content=zip_bytes)
+            return FakeJsonResp(status=404)
+
+        finder = SubtitleFinder(
+            enable_thunder=False,
+            enable_subtitlecat=False,
+            enable_subdl=True,
+            subdl_api_key="test_key",
+        )
+        parsed = parse_file("IPX-811-LTX.mp4")
+        with tempfile.TemporaryDirectory() as td, unittest.mock.patch("javorganizer.subtitles.requests.get", side_effect=fake_get):
+            res = finder.find_and_prepare(parsed, Path(td), "IPX-811-LTX", expected_duration_sec=7000)
+            self.assertIsNotNone(res)
+            self.assertEqual(res.source, "subdl")
+            self.assertIn("高精度中文字幕对白", Path(res.local_path).read_text(encoding="utf-8"))
+
+        # Graceful fallback when ffsubsync is not installed
+        with tempfile.TemporaryDirectory() as td, unittest.mock.patch("javorganizer.subtitles.shutil.which", return_value=None), \
+             unittest.mock.patch("importlib.util.find_spec", return_value=None):
+            vp = Path(td) / "v.mp4"
+            sp = Path(td) / "v.chs.srt"
+            vp.write_bytes(b"video")
+            sp.write_text(sub_txt, encoding="utf-8")
+            self.assertFalse(sync_subtitle_with_ffsubsync(vp, sp))
+
+
 if __name__ == "__main__":
     unittest.main()

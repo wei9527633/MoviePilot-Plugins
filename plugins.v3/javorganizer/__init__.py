@@ -60,7 +60,7 @@ from .router import (
     resolve_target_dir,
 )
 from .scrapers import ScraperEngine
-from .subtitles import SUB_EXTS, SubtitleFinder
+from .subtitles import SUB_EXTS, SubtitleFinder, probe_video_duration_sec
 from .translator import DEFAULT_GEMINI_MODEL, Translator
 
 _POST_LOCK = threading.Lock()
@@ -72,7 +72,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "JavOrganizer"
     plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、封面裁切水印、4级字幕同步、特征分流、OneSTRM 与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.2.9"
+    plugin_version = "1.2.10"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633"
     plugin_config_prefix = "javorganizer_"
@@ -149,7 +149,13 @@ class JavOrganizer(_PluginBase):
             local_sub_dir=str(cfg.get("local_sub_dir", "") or "").strip(),
             enable_thunder=bool(cfg.get("sub_thunder", True)),
             enable_subtitlecat=bool(cfg.get("sub_subtitlecat", True)),
+            enable_opensubtitles=bool(cfg.get("sub_opensubtitles", False)),
+            opensubtitles_api_key=str(cfg.get("opensubtitles_api_key", "") or "").strip(),
+            enable_subdl=bool(cfg.get("sub_subdl", False)),
+            subdl_api_key=str(cfg.get("subdl_api_key", "") or "").strip(),
             translate_foreign_sub=bool(cfg.get("sub_translate_foreign", False)),
+            skip_online_if_subbed=bool(cfg.get("sub_skip_if_hardsub", True)),
+            enable_ffsubsync=bool(cfg.get("sub_ffsubsync", False)),
             translator=self._translator,
             proxy=proxy or None,
             use_mp_proxy=use_mp_proxy,
@@ -1096,17 +1102,37 @@ class JavOrganizer(_PluginBase):
             sub_res: Optional[SubtitleResult] = None
 
             sub_finder = getattr(self, "_sub_finder", None)
-            # 1. Subtitles first (domestic skips online foreign/JAV sub search)
-            if bool(self._config.get("sub_enabled", True)) and sub_finder:
+            # 1. Subtitles first (domestic skips online foreign/JAV sub search; skip if 115 sibling subs exist)
+            if bool(self._config.get("sub_enabled", True)) and sub_finder and not cloud_sibling_subs:
+                expected_duration_sec: Optional[float] = None
+                if is_local:
+                    probe_target = source_video if (source_video and source_video.exists()) else Path(target_item.path)
+                    expected_duration_sec = probe_video_duration_sec(probe_target)
+                if not expected_duration_sec and isinstance(raw_event_data, dict):
+                    raw_dur = raw_event_data.get("play_long") or raw_event_data.get("duration") or 0
+                    try:
+                        if float(raw_dur) > 60:
+                            expected_duration_sec = float(raw_dur)
+                    except Exception:
+                        pass
+                if not expected_duration_sec and getattr(meta, "runtime", 0):
+                    try:
+                        if int(meta.runtime) > 0:
+                            expected_duration_sec = float(int(meta.runtime) * 60)
+                    except Exception:
+                        pass
+
                 if parsed.category == "domestic":
                     if source_video:
                         sub_res = sub_finder._from_local_sibling(source_video, tmp, stem, parsed.number)
                 else:
+                    local_video_for_sub = source_video if (source_video and source_video.exists()) else (Path(target_item.path) if is_local else None)
                     sub_res = sub_finder.find_and_prepare(
                         parsed=parsed,
                         out_dir=tmp,
                         stem=stem,
-                        source_video=source_video,
+                        source_video=local_video_for_sub,
+                        expected_duration_sec=expected_duration_sec,
                     )
                 if sub_res and sub_res.language == "chs" and bool(self._config.get("sub_auto_badge", True)):
                     parsed.has_chinese_sub = True
@@ -4462,8 +4488,18 @@ class JavOrganizer(_PluginBase):
                                 _switch("sub_subtitlecat", "SubtitleCat 字幕", md=4),
                             ),
                             _row(
+                                _switch("sub_opensubtitles", "OpenSubtitles 字幕", md=4),
+                                _switch("sub_subdl", "SubDL 字幕", md=4),
+                                _switch("sub_skip_if_hardsub", "已有硬字幕(-C/UC)跳过在线", md=4),
+                            ),
+                            _row(
                                 _switch("sub_translate_foreign", "AI 翻译外语字幕", md=4),
                                 _switch("sub_auto_badge", "字幕命中自动加「中字」标", md=4),
+                                _switch("sub_ffsubsync", "本地整理启用 ffsubsync 校轴", md=4),
+                            ),
+                            _row(
+                                _field("VTextField", "opensubtitles_api_key", "OpenSubtitles API Key（可选）", md=6, type="password", autocomplete="new-password", placeholder="开启 OpenSubtitles 时填写免费 Api-Key"),
+                                _field("VTextField", "subdl_api_key", "SubDL API Key（可选）", md=6, type="password", autocomplete="new-password", placeholder="开启 SubDL 时填写免费 API Key"),
                             ),
                             _row(
                                 _field("VPathField", "local_sub_dir", "本地字幕库目录（可选）", md=12, storage="local", placeholder="/pt/subtitles（优先于在线下载匹配）"),
@@ -5032,6 +5068,12 @@ class JavOrganizer(_PluginBase):
             "sub_enabled": True,
             "sub_thunder": True,
             "sub_subtitlecat": True,
+            "sub_opensubtitles": False,
+            "opensubtitles_api_key": "",
+            "sub_subdl": False,
+            "subdl_api_key": "",
+            "sub_skip_if_hardsub": True,
+            "sub_ffsubsync": False,
             "sub_translate_foreign": False,
             "sub_auto_badge": True,
             "local_sub_dir": "",
