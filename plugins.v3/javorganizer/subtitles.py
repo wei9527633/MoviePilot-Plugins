@@ -1,8 +1,10 @@
 """Multi-source JAV subtitle acquisition engine with precision scoring, new providers, and optional ffsubsync."""
 from __future__ import annotations
 
+import array
 import hashlib
 import io
+import math
 import os
 import re
 import shutil
@@ -212,11 +214,267 @@ def compute_xunlei_cid(file_path: Path) -> str:
         return ""
 
 
+def _extract_cue_intervals(text: str, ext: str = ".srt") -> List[Tuple[float, float]]:
+    """Extract valid (start_sec, end_sec) cue intervals from SRT or ASS text."""
+    intervals: List[Tuple[float, float]] = []
+    if ext.lower() in (".ass", ".ssa") or "[Script Info]" in text[:800]:
+        for m in _ASS_DIALOGUE_RE.finditer(text):
+            st = _hms_to_sec(m.group(1), m.group(2), m.group(3), m.group(4), centi=True)
+            ed = _hms_to_sec(m.group(5), m.group(6), m.group(7), m.group(8), centi=True)
+            if 0.05 <= (ed - st) <= 30.0:
+                intervals.append((st, ed))
+    if not intervals:
+        for m in _SRT_TIME_RE.finditer(text):
+            st = _hms_to_sec(m.group(1), m.group(2), m.group(3), m.group(4))
+            ed = _hms_to_sec(m.group(5), m.group(6), m.group(7), m.group(8))
+            if 0.05 <= (ed - st) <= 30.0:
+                intervals.append((st, ed))
+    return intervals
+
+
+def _format_srt_time(sec: float) -> str:
+    ms_total = max(0, int(round(sec * 1000.0)))
+    h, rem = divmod(ms_total, 3600000)
+    m, rem = divmod(rem, 60000)
+    s, ms = divmod(rem, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def _format_ass_time(sec: float) -> str:
+    cs_total = max(0, int(round(sec * 100.0)))
+    h, rem = divmod(cs_total, 360000)
+    m, rem = divmod(rem, 6000)
+    s, cs = divmod(rem, 100)
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def _shift_subtitle_text(text: str, ext: str, offset_sec: float) -> str:
+    """Shift SRT or ASS dialogue timestamps by +offset_sec (clamped >= 0)."""
+    if abs(offset_sec) < 1e-3:
+        return text
+
+    def _shift_pair(st: float, ed: float) -> Tuple[float, float]:
+        dur = max(0.2, ed - st)
+        nst = max(0.0, st + offset_sec)
+        ned = max(nst + dur, ed + offset_sec)
+        return nst, ned
+
+    if ext.lower() in (".ass", ".ssa") or "[Script Info]" in text[:800]:
+        ass_full = re.compile(
+            r"^(Dialogue:\s*\d+\s*,\s*)(\d+):(\d{2}):(\d{2})\.(\d{1,3})(\s*,\s*)(\d+):(\d{2}):(\d{2})\.(\d{1,3})(\s*,)",
+            re.MULTILINE | re.IGNORECASE,
+        )
+
+        def _rep_ass(m: re.Match) -> str:
+            st = _hms_to_sec(m.group(2), m.group(3), m.group(4), m.group(5), centi=True)
+            ed = _hms_to_sec(m.group(7), m.group(8), m.group(9), m.group(10), centi=True)
+            nst, ned = _shift_pair(st, ed)
+            return f"{m.group(1)}{_format_ass_time(nst)}{m.group(6)}{_format_ass_time(ned)}{m.group(11)}"
+
+        return ass_full.sub(_rep_ass, text)
+
+    def _rep_srt(m: re.Match) -> str:
+        st = _hms_to_sec(m.group(1), m.group(2), m.group(3), m.group(4))
+        ed = _hms_to_sec(m.group(5), m.group(6), m.group(7), m.group(8))
+        nst, ned = _shift_pair(st, ed)
+        return f"{_format_srt_time(nst)} --> {_format_srt_time(ned)}"
+
+    return _SRT_TIME_RE.sub(_rep_srt, text)
+
+
+def _extract_audio_speech_envelope(
+    video_path: Path,
+    frame_hz: int = 10,
+    timeout: int = 120,
+) -> Optional[List[float]]:
+    """Stream bandpass-filtered speech envelope from local video via ffmpeg."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        logger.warning("[JavOrganizer] 未检测到 ffmpeg，跳过音轨校轴")
+        return None
+
+    sample_rate = 8000
+    samples_per_frame = sample_rate // frame_hz  # 800 samples = 100ms
+    bytes_per_frame = samples_per_frame * 2      # s16le = 2 bytes
+    chunk_bytes = bytes_per_frame * frame_hz * 10  # 10s chunks = 160KB
+
+    cmd = [
+        ffmpeg,
+        "-v",
+        "error",
+        "-nostdin",
+        "-i",
+        str(video_path),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        str(sample_rate),
+        "-af",
+        "highpass=f=300,lowpass=f=3000",
+        "-f",
+        "s16le",
+        "pipe:1",
+    ]
+
+    try:
+        import numpy as np  # type: ignore
+    except Exception:
+        np = None
+
+    env: List[float] = []
+    proc = None
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        buf = b""
+        while True:
+            assert proc.stdout is not None
+            chunk = proc.stdout.read(chunk_bytes)
+            if not chunk:
+                break
+            buf += chunk
+            usable = (len(buf) // bytes_per_frame) * bytes_per_frame
+            if usable <= 0:
+                continue
+            block = buf[:usable]
+            buf = buf[usable:]
+            if np is not None:
+                arr = np.frombuffer(block, dtype="<i2").astype(np.float32)
+                frames = arr.reshape(-1, samples_per_frame)
+                rms = np.sqrt(np.mean(frames * frames, axis=1))
+                env.extend(np.log1p(rms).tolist())
+            else:
+                pcm = array.array("h")
+                pcm.frombytes(block)
+                for i in range(0, len(pcm), samples_per_frame):
+                    seg = pcm[i : i + samples_per_frame]
+                    rms = math.sqrt(sum(v * v for v in seg) / len(seg))
+                    env.append(math.log1p(rms))
+        proc.wait(timeout=timeout)
+    except Exception as e:
+        logger.warning(f"[JavOrganizer] 提取音轨包络失败 ({video_path.name}): {e}")
+        if proc:
+            try:
+                proc.kill()
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+        return None
+    return env if env else None
+
+
+def _estimate_offset_sec(
+    audio_env: List[float],
+    cues: List[Tuple[float, float]],
+    frame_hz: int = 10,
+    max_offset_sec: int = 120,
+) -> Optional[Tuple[float, float]]:
+    """Estimate subtitle shift (seconds) to add to subtitle timestamps via cross-correlation."""
+    n_audio = len(audio_env)
+    if n_audio < 30 * frame_hz or len(cues) < 10:
+        return None
+
+    max_end_sec = max(ed for _, ed in cues)
+    n_len = max(n_audio, int(math.ceil(max_end_sec * frame_hz)) + 1)
+    max_lag = min(max_offset_sec * frame_hz, max(10, n_len // 2))
+
+    try:
+        import numpy as np  # type: ignore
+    except Exception:
+        np = None
+
+    if np is not None:
+        a_raw = np.zeros(n_len, dtype=np.float32)
+        a_raw[:n_audio] = np.asarray(audio_env, dtype=np.float32)
+        a_active = a_raw[:n_audio]
+        med = float(np.median(a_active))
+        mad = float(np.median(np.abs(a_active - med))) + 1e-6
+        a_norm = np.zeros(n_len, dtype=np.float32)
+        a_norm[:n_audio] = np.clip((a_active - med) / mad, 0.0, 5.0)
+        a_norm[:n_audio] -= float(np.mean(a_norm[:n_audio]))
+
+        s_arr = np.zeros(n_len, dtype=np.float32)
+        for st, ed in cues:
+            i0 = max(0, int(round(st * frame_hz)))
+            i1 = min(n_len, int(math.ceil(ed * frame_hz)))
+            if i1 > i0:
+                s_arr[i0:i1] = 1.0
+        s_nz = int(np.count_nonzero(s_arr))
+        if s_nz < 10:
+            return None
+        s_end = min(n_len, max(n_audio, int(math.ceil(max_end_sec * frame_hz)) + 1))
+        s_arr[:s_end] -= float(np.mean(s_arr[:s_end]))
+
+        fft_len = 1 << ((2 * n_len + max_lag).bit_length())
+        corr_full = np.fft.irfft(np.fft.rfft(a_norm, n=fft_len) * np.conj(np.fft.rfft(s_arr, n=fft_len)), n=fft_len)
+
+        lags = np.arange(-max_lag, max_lag + 1)
+        idx = np.where(lags >= 0, lags, fft_len + lags)
+        vals = corr_full[idx]
+        best_pos = int(np.argmax(vals))
+        best_lag = int(lags[best_pos])
+        best_corr = float(vals[best_pos])
+        corr_zero = float(vals[max_lag])
+        mean_v = float(np.mean(vals))
+        std_v = float(np.std(vals)) + 1e-9
+    else:
+        # Pure-Python fallback (coarse-to-fine dot-product)
+        s_raw = sorted(audio_env)
+        med = s_raw[len(s_raw) // 2]
+        devs = sorted(abs(x - med) for x in audio_env)
+        mad = devs[len(devs) // 2] + 1e-6
+        a_norm = [min(5.0, max(0.0, (x - med) / mad)) for x in audio_env]
+        a_mean = sum(a_norm) / len(a_norm)
+        a_norm = [x - a_mean for x in a_norm] + [0.0] * max(0, n_len - n_audio)
+
+        s_arr = [0.0] * n_len
+        for st, ed in cues:
+            i0 = max(0, int(round(st * frame_hz)))
+            i1 = min(n_len, int(math.ceil(ed * frame_hz)))
+            for j in range(i0, i1):
+                s_arr[j] = 1.0
+        s_active = [i for i, v in enumerate(s_arr) if v > 0.0]
+        if len(s_active) < 10:
+            return None
+        s_mean = len(s_active) / n_len
+        s_arr = [v - s_mean for v in s_arr]
+
+        def _dot(lag: int) -> float:
+            if lag >= 0:
+                limit = n_len - lag
+                return sum(a_norm[t + lag] * s_arr[t] for t in range(limit))
+            off = -lag
+            limit = n_len - off
+            return sum(a_norm[t] * s_arr[t + off] for t in range(limit))
+
+        coarse = [(lag, _dot(lag)) for lag in range(-max_lag, max_lag + 1, frame_hz)]
+        coarse.sort(key=lambda x: x[1], reverse=True)
+        cand_vals: Dict[int, float] = {k: v for k, v in coarse}
+        for top_lag, _ in coarse[:3]:
+            for lag in range(max(-max_lag, top_lag - frame_hz), min(max_lag, top_lag + frame_hz) + 1):
+                if lag not in cand_vals:
+                    cand_vals[lag] = _dot(lag)
+        best_lag, best_corr = max(cand_vals.items(), key=lambda x: x[1])
+        corr_zero = cand_vals.get(0) or _dot(0)
+        all_v = list(cand_vals.values())
+        mean_v = sum(all_v) / len(all_v)
+        std_v = math.sqrt(sum((v - mean_v) ** 2 for v in all_v) / len(all_v)) + 1e-9
+
+    z_score = (best_corr - mean_v) / std_v
+    offset_sec = best_lag / float(frame_hz)
+    if z_score < 3.2 or abs(offset_sec) < 0.5:
+        return None
+    if corr_zero > 0 and best_corr <= corr_zero * 1.05:
+        return None
+    return round(offset_sec, 2), round(z_score, 2)
+
+
 def sync_subtitle_with_ffsubsync(video_path: Path, sub_path: Path, timeout: int = 180) -> bool:
-    """Align a local subtitle's timestamps to video audio via ffsubsync if installed."""
+    """Align a local subtitle's timestamps to video speech via external ffsubsync or built-in ffmpeg+FFT aligner."""
     if not video_path or not video_path.exists() or not sub_path.exists():
         return False
 
+    # 1. Prefer external ffsubsync binary if user happened to install it
     exe = shutil.which("ffsubsync") or shutil.which("ffs")
     cmd = [exe] if exe else []
     if not cmd:
@@ -228,39 +486,62 @@ def sync_subtitle_with_ffsubsync(video_path: Path, sub_path: Path, timeout: int 
         except Exception:
             cmd = []
 
-    if not cmd:
-        logger.warning("[JavOrganizer] 已开启 ffsubsync 校轴，但容器内未安装 ffsubsync，已跳过校轴")
+    if cmd:
+        tmp_out = sub_path.with_name(f"{sub_path.stem}.synced{sub_path.suffix}")
+        try:
+            full_cmd = cmd + [
+                str(video_path),
+                "-i",
+                str(sub_path),
+                "-o",
+                str(tmp_out),
+                "--max-offset-seconds",
+                "120",
+            ]
+            res = subprocess.run(full_cmd, capture_output=True, text=True, timeout=timeout)
+            if res.returncode == 0 and tmp_out.exists() and tmp_out.stat().st_size >= 200:
+                synced_text = _decode_bytes_to_utf8(tmp_out.read_bytes())
+                if _extract_sub_metrics(synced_text, sub_path.suffix.lower()).get("is_valid"):
+                    tmp_out.replace(sub_path)
+                    logger.info(f"[JavOrganizer] 外部 ffsubsync 校轴完成: {sub_path.name}")
+                    return True
+        except Exception as e:
+            logger.warning(f"[JavOrganizer] 外部 ffsubsync 异常 ({sub_path.name})，回退内置校轴: {e}")
+        finally:
+            if tmp_out.exists():
+                try:
+                    tmp_out.unlink()
+                except Exception:
+                    pass
+
+    # 2. Zero-install built-in ffmpeg speech envelope + cross-correlation aligner
+    ext = sub_path.suffix.lower()
+    raw_text = _decode_bytes_to_utf8(sub_path.read_bytes())
+    cues = _extract_cue_intervals(raw_text, ext)
+    if len(cues) < 10:
         return False
 
-    tmp_out = sub_path.with_name(f"{sub_path.stem}.synced{sub_path.suffix}")
-    try:
-        full_cmd = cmd + [
-            str(video_path),
-            "-i",
-            str(sub_path),
-            "-o",
-            str(tmp_out),
-            "--max-offset-seconds",
-            "120",
-        ]
-        res = subprocess.run(full_cmd, capture_output=True, text=True, timeout=timeout)
-        if res.returncode == 0 and tmp_out.exists() and tmp_out.stat().st_size >= 200:
-            synced_text = _decode_bytes_to_utf8(tmp_out.read_bytes())
-            if _extract_sub_metrics(synced_text, sub_path.suffix.lower()).get("is_valid"):
-                tmp_out.replace(sub_path)
-                return True
-        else:
-            err = (res.stderr or res.stdout or "").strip()[:160]
-            logger.warning(f"[JavOrganizer] ffsubsync 校轴未应用 ({sub_path.name}): code={res.returncode} {err}")
-    except Exception as e:
-        logger.warning(f"[JavOrganizer] ffsubsync 校轴异常 ({sub_path.name}): {e}")
-    finally:
-        if tmp_out.exists():
-            try:
-                tmp_out.unlink()
-            except Exception:
-                pass
+    audio_env = _extract_audio_speech_envelope(video_path, frame_hz=10, timeout=min(timeout, 150))
+    if not audio_env:
+        return False
+
+    est = _estimate_offset_sec(audio_env, cues, frame_hz=10, max_offset_sec=120)
+    if not est:
+        logger.info(f"[JavOrganizer] 内置音轨检测无需显著平移或置信度不足，保持原时间轴: {sub_path.name}")
+        return False
+
+    offset_sec, z_score = est
+    shifted = _shift_subtitle_text(raw_text, ext, offset_sec)
+    if shifted != raw_text:
+        tmp_out = sub_path.with_name(f"{sub_path.stem}.builtin_sync{ext}")
+        tmp_out.write_text(shifted, encoding="utf-8")
+        tmp_out.replace(sub_path)
+        logger.info(f"[JavOrganizer] 内置音轨校轴完成 ({sub_path.name}): 偏移 {offset_sec:+.2f}s (置信度 z={z_score:.2f})")
+        return True
     return False
+
+
+sync_subtitle_with_audio = sync_subtitle_with_ffsubsync
 
 
 class SubtitleFinder:

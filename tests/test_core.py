@@ -2234,7 +2234,7 @@ class TestSubtitlesV1210(unittest.TestCase):
             self.assertEqual(res.source, "subdl")
             self.assertIn("高精度中文字幕对白", Path(res.local_path).read_text(encoding="utf-8"))
 
-        # Graceful fallback when ffsubsync is not installed
+        # Graceful fallback when neither ffsubsync nor ffmpeg is installed
         with tempfile.TemporaryDirectory() as td, unittest.mock.patch("javorganizer.subtitles.shutil.which", return_value=None), \
              unittest.mock.patch("importlib.util.find_spec", return_value=None):
             vp = Path(td) / "v.mp4"
@@ -2242,6 +2242,107 @@ class TestSubtitlesV1210(unittest.TestCase):
             vp.write_bytes(b"video")
             sp.write_text(sub_txt, encoding="utf-8")
             self.assertFalse(sync_subtitle_with_ffsubsync(vp, sp))
+
+
+class TestBuiltinAudioSubSyncV1211(unittest.TestCase):
+    def test_shift_srt_and_ass_timestamps(self):
+        from javorganizer.subtitles import _shift_subtitle_text
+
+        srt = "1\n00:00:05,000 --> 00:00:08,500\n你好\n\n2\n00:01:00,250 --> 00:01:03,000\n世界\n"
+        shifted_pos = _shift_subtitle_text(srt, ".srt", 12.5)
+        self.assertIn("00:00:17,500 --> 00:00:21,000", shifted_pos)
+        self.assertIn("00:01:12,750 --> 00:01:15,500", shifted_pos)
+
+        shifted_neg = _shift_subtitle_text(srt, ".srt", -10.0)
+        self.assertIn("00:00:00,000 --> 00:00:03,500", shifted_neg)
+        self.assertIn("00:00:50,250 --> 00:00:53,000", shifted_neg)
+
+        ass = "[Events]\nDialogue: 0,0:00:10.50,0:00:13.00,Default,,0,0,0,,测试对话\n"
+        shifted_ass = _shift_subtitle_text(ass, ".ass", 5.25)
+        self.assertIn("Dialogue: 0,0:00:15.75,0:00:18.25,Default", shifted_ass)
+
+    def test_synthetic_envelope_offset_recovery(self):
+        from javorganizer.subtitles import _estimate_offset_sec
+
+        # Simulate 240s audio at 10 Hz with non-uniform speech bursts starting at true_times + 14.3s
+        hz = 10
+        audio_env = [0.2] * (240 * hz)
+        base_starts = [10, 22, 31, 47, 56, 71, 88, 95, 114, 129, 143, 161]
+        cues = []
+        for s in base_starts:
+            cues.append((float(s), float(s + 3)))
+            a_st = int(round((s + 14.3) * hz))
+            a_ed = int(round((s + 17.3) * hz))
+            for idx in range(a_st, min(a_ed, len(audio_env))):
+                audio_env[idx] = 6.5
+
+        est_pos = _estimate_offset_sec(audio_env, cues, frame_hz=hz, max_offset_sec=60)
+        self.assertIsNotNone(est_pos)
+        self.assertAlmostEqual(est_pos[0], 14.3, delta=0.25)
+
+        # Negative shift (-9.7s): audio happens 9.7s earlier than SRT cues
+        audio_env_neg = [0.2] * (240 * hz)
+        for s in base_starts:
+            cues_t = s + 15.0  # keep > 9.7s
+            a_st = int(round((cues_t - 9.7) * hz))
+            a_ed = int(round((cues_t - 6.7) * hz))
+            for idx in range(max(0, a_st), min(a_ed, len(audio_env_neg))):
+                audio_env_neg[idx] = 6.5
+        cues_shifted = [(float(s + 15.0), float(s + 18.0)) for s in base_starts]
+        est_neg = _estimate_offset_sec(audio_env_neg, cues_shifted, frame_hz=hz, max_offset_sec=60)
+        self.assertIsNotNone(est_neg)
+        self.assertAlmostEqual(est_neg[0], -9.7, delta=0.25)
+
+        # Already aligned (0s shift) -> returns None
+        audio_aligned = [0.2] * (240 * hz)
+        for s, e in cues:
+            for idx in range(int(s * hz), int(e * hz)):
+                audio_aligned[idx] = 6.5
+        self.assertIsNone(_estimate_offset_sec(audio_aligned, cues, frame_hz=hz, max_offset_sec=60))
+
+    def test_real_ffmpeg_audio_sync_e2e(self):
+        import shutil
+        import subprocess
+        import unittest.mock
+        from javorganizer.subtitles import _extract_cue_intervals, sync_subtitle_with_ffsubsync
+
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            self.skipTest("ffmpeg not installed on host")
+
+        # True speech-band (1000 Hz) bursts at asymmetric times inside a 95s audio track
+        audio_times = [20.5, 29.0, 36.5, 48.0, 54.5, 62.0, 71.5, 79.0, 84.5, 90.0]
+        # Subtitle cues are deliberately 12.5s earlier than audio -> expect +12.5s shift
+        sub_shift = 12.5
+        srt_lines = []
+        for idx, at in enumerate(audio_times, 1):
+            st = at - sub_shift
+            ed = st + 2.5
+            srt_lines.append(f"{idx}\n00:{int(st)//60:02d}:{st%60:06.3f}".replace(".", ",") + " --> " + f"00:{int(ed)//60:02d}:{ed%60:06.3f}".replace(".", ",") + f"\n真实音频校轴台词 {idx}\n")
+
+        expr_terms = [f"between(t\\,{t}\\,{t+2.5})" for t in audio_times]
+        eval_expr = f"0.8*sin(2*PI*1000*t)*({'+'.join(expr_terms)})"
+
+        with tempfile.TemporaryDirectory() as td:
+            wav_path = Path(td) / "test_speech.wav"
+            srt_path = Path(td) / "test.chs.srt"
+            srt_path.write_text("\n".join(srt_lines), encoding="utf-8")
+
+            cmd = [ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", f"aevalsrc={eval_expr}:s=8000:d=95", str(wav_path)]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+
+            # Force built-in path by pretending external ffsubsync/ffs is absent
+            real_which = shutil.which
+            with unittest.mock.patch("javorganizer.subtitles.shutil.which", side_effect=lambda b: None if b in ("ffsubsync", "ffs") else real_which(b)), \
+                 unittest.mock.patch("importlib.util.find_spec", return_value=None):
+                ok = sync_subtitle_with_ffsubsync(wav_path, srt_path, timeout=60)
+                self.assertTrue(ok)
+
+            synced_cues = _extract_cue_intervals(srt_path.read_text(encoding="utf-8"), ".srt")
+            self.assertEqual(len(synced_cues), len(audio_times))
+            recovered_delta = synced_cues[0][0] - (audio_times[0] - sub_shift)
+            self.assertAlmostEqual(recovered_delta, sub_shift, delta=0.4)
 
 
 if __name__ == "__main__":

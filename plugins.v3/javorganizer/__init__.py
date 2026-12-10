@@ -72,7 +72,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "JavOrganizer"
     plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、封面裁切水印、4级字幕同步、特征分流、OneSTRM 与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.2.10"
+    plugin_version = "1.2.11"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633"
     plugin_config_prefix = "javorganizer_"
@@ -4495,7 +4495,7 @@ class JavOrganizer(_PluginBase):
                             _row(
                                 _switch("sub_translate_foreign", "AI 翻译外语字幕", md=4),
                                 _switch("sub_auto_badge", "字幕命中自动加「中字」标", md=4),
-                                _switch("sub_ffsubsync", "本地整理启用 ffsubsync 校轴", md=4),
+                                _switch("sub_ffsubsync", "本地整理启用音轨自动校轴（免安装）", md=4),
                             ),
                             _row(
                                 _field("VTextField", "opensubtitles_api_key", "OpenSubtitles API Key（可选）", md=6, type="password", autocomplete="new-password", placeholder="开启 OpenSubtitles 时填写免费 Api-Key"),
