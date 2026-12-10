@@ -27,7 +27,12 @@ from app.helper.mediaserver import MediaServerHelper
 from app.log import logger
 from app.plugins import _PluginBase
 from app.schemas import FileItem, RefreshMediaItem
-from app.schemas.types import ChainEventType, EventType, MediaType
+try:
+    from app.schemas.types import ChainEventType, EventType, MediaType, NotificationType
+except Exception:  # pragma: no cover
+    from app.schemas.types import ChainEventType, EventType, MediaType  # type: ignore
+
+    NotificationType = None  # type: ignore
 
 from .artwork import (
     WATERMARK_FONTS,
@@ -38,6 +43,7 @@ from .artwork import (
     list_custom_font_files,
     render_style_preview_bytes,
 )
+from .batch_offline import BatchOfflineManager
 from .cloud115 import (
     Cloud115Watcher,
     SYSTEM_JUNK_DIRS,
@@ -73,6 +79,7 @@ if not isinstance(_RT, dict):
         "u115": threading.RLock(),
         "scan_115": threading.Lock(),
         "scan_local": threading.Lock(),
+        "ck_alert_ts": 0.0,
     }
     setattr(sys, "_javorganizer_runtime_locks", _RT)
 _POST_LOCK = _RT["post"]
@@ -86,7 +93,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "JavOrganizer"
     plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、封面裁切水印、4级字幕同步、特征分流、OneSTRM 与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.2.12"
+    plugin_version = "1.3.0"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633"
     plugin_config_prefix = "javorganizer_"
@@ -105,6 +112,7 @@ class JavOrganizer(_PluginBase):
         self._sub_finder: Optional[SubtitleFinder] = None
         self._watcher: Optional[Cloud115Watcher] = None
         self._mteam_store: Optional[MTeamStore] = None
+        self._batch_offline: Optional[BatchOfflineManager] = None
         self._scan_lock = _GLOBAL_SCAN_LOCK
         self._local_scan_lock = _GLOBAL_LOCAL_SCAN_LOCK
         self._mteam_lock = threading.Lock()
@@ -175,6 +183,7 @@ class JavOrganizer(_PluginBase):
             use_mp_proxy=use_mp_proxy,
         )
         self._watcher = Cloud115Watcher(self._data_dir / "cloud115.db")
+        self._batch_offline = self._build_batch_offline_manager()
 
         if self._enabled:
             logger.info(
@@ -236,6 +245,56 @@ class JavOrganizer(_PluginBase):
                     },
                     daemon=True,
                 ).start()
+
+            bo_action = str(cfg.get("batch_offline_action", "none") or "none").strip().lower()
+            bo_links = str(cfg.get("batch_offline_links", "") or "").strip()
+            bo_file = str(cfg.get("batch_offline_file", "") or "").strip()
+            bo_pwd = str(cfg.get("batch_offline_zip_pwd", "") or "")
+            bo_ed2k_only = bool(cfg.get("batch_offline_ed2k_only", True))
+            bo_dedup = bool(cfg.get("batch_offline_dedup", True))
+            bo_notify = bool(cfg.get("batch_offline_notify", True))
+            bo_batch_size = max(1, min(100, int(cfg.get("batch_offline_batch_size", 85) or 85)))
+            bo_cooldown = max(10, int(cfg.get("batch_offline_cooldown", 60) or 60))
+
+            if bo_action and bo_action != "none":
+                cfg["batch_offline_action"] = "none"
+                if bo_action in ("start", "import"):
+                    cfg["batch_offline_links"] = ""
+                self._config = cfg
+                self.update_config(cfg)
+                if bo_action == "reset":
+                    self._batch_offline.reset()
+                elif bo_action == "pause":
+                    self._batch_offline.pause("用户在插件设置暂停")
+                elif bo_action in ("start", "import"):
+                    def _start_bo():
+                        try:
+                            if bo_links or bo_file:
+                                self._batch_offline.import_and_save_queue(
+                                    links_text=bo_links,
+                                    file_path=bo_file,
+                                    zip_password=bo_pwd,
+                                    ed2k_only=bo_ed2k_only,
+                                    dedup=bo_dedup,
+                                )
+                            if bo_action == "start":
+                                self._batch_offline.start(
+                                    batch_size=bo_batch_size,
+                                    cooldown=bo_cooldown,
+                                    notify=bo_notify,
+                                )
+                        except Exception as boe:
+                            logger.warning(f"[JavOrganizer] 启动 115 批量离线失败: {boe}")
+                            self._send_plugin_notify("⚠️ JavOrganizer 批量离线导入失败", str(boe))
+                    threading.Thread(target=_start_bo, daemon=True).start()
+            else:
+                cur_bo = self._batch_offline.get_status()
+                if cur_bo.get("status") == "paused_reload" and cur_bo.get("next_index", 0) < cur_bo.get("total_items", 0):
+                    self._batch_offline.start(
+                        batch_size=bo_batch_size,
+                        cooldown=bo_cooldown,
+                        notify=bo_notify,
+                    )
 
     def get_state(self) -> bool:
         return self._enabled
@@ -389,6 +448,14 @@ class JavOrganizer(_PluginBase):
                 "auth": "bear",
                 "summary": "扫描或清理指定目录中的广告垃圾文件",
                 "description": "支持 115 与本地目录深度扫描，默认 dry_run=true 仅预览，传 dry_run=false 时才执行删除",
+            },
+            {
+                "path": "/batch_offline",
+                "endpoint": self.api_batch_offline,
+                "methods": ["GET", "POST"],
+                "auth": "bear",
+                "summary": "115 批量离线任务管理（查询状态/导入/启动/暂停/重置）",
+                "description": "支持 action=status|start|pause|reset|import；支持 ed2k/磁力去重与分批防风控调度",
             },
         ]
 
@@ -1740,6 +1807,8 @@ class JavOrganizer(_PluginBase):
             cookie = str(self._config.get("cloud115_cookie", "") or "").strip()
             if cookie and not force:
                 evs = self._watcher.poll_life_events(cookie)
+                if getattr(self._watcher, "last_cookie_error", ""):
+                    self._notify_115_cookie_expired(self._watcher.last_cookie_error)
                 summary["life_events"] = len(evs)
                 if (
                     len(evs) == 0
@@ -4216,6 +4285,113 @@ class JavOrganizer(_PluginBase):
         return {"success": True, "started": True, "message": f"已启动后台批量 AI 重译任务 (since={since})"}
 
     # ------------------------------------------------------------------
+    # 115 Cookie Alert & Batch Offline Engine Helpers
+    # ------------------------------------------------------------------
+    def _send_plugin_notify(self, title: str, text: str) -> None:
+        try:
+            mtype = NotificationType.Plugin if NotificationType is not None else None
+            kwargs: Dict[str, Any] = {"title": title, "text": text}
+            if mtype is not None:
+                kwargs["mtype"] = mtype
+            self.post_message(**kwargs)
+        except Exception as e:
+            logger.debug(f"[JavOrganizer] 发送系统通知失败: {e}")
+
+    def _notify_115_cookie_expired(self, reason: str) -> None:
+        now = time.time()
+        last_ts = float(_RT.get("ck_alert_ts") or 0.0)
+        if (now - last_ts) < 21600:
+            return
+        _RT["ck_alert_ts"] = now
+        logger.warning(f"[JavOrganizer] {reason}")
+        if bool(self._config.get("batch_offline_notify", True)):
+            self._send_plugin_notify(
+                "⚠️ JavOrganizer 115 Cookie 已失效",
+                f"检测到 {reason}。\n请前往插件设置「115 网盘」更新 115 Cookie，以免影响 115 转存监控与离线任务。",
+            )
+
+    def _collect_owned_numbers_for_batch(self) -> set[str]:
+        owned: set[str] = set()
+        try:
+            owned.update(self._done_numbers_from_history())
+        except Exception:
+            pass
+        scan_roots: List[str] = []
+        for k in ("local_mirror_dir", "target_local_root"):
+            v = str((self._config or {}).get(k, "") or "").strip()
+            if v and v not in scan_roots:
+                scan_roots.append(v)
+        for root_str in scan_roots:
+            if not os.path.isdir(root_str):
+                continue
+            for rdir, _, files in os.walk(root_str):
+                for fn in files:
+                    low = fn.lower()
+                    if low.endswith((".strm", ".mp4", ".mkv", ".avi", ".ts", ".nfo")):
+                        p = parse_file(os.path.join(rdir, fn))
+                        if p and p.number:
+                            owned.add(p.number.upper())
+        return owned
+
+    def _build_batch_offline_manager(self) -> BatchOfflineManager:
+        data_dir = getattr(self, "_data_dir", Path("/config/plugins/JavOrganizer"))
+        return BatchOfflineManager(
+            data_dir=data_dir,
+            get_config_fn=lambda: dict(getattr(self, "_config", {}) or {}),
+            get_owned_numbers_fn=self._collect_owned_numbers_for_batch,
+            trigger_scan_fn=lambda: self.run_cloud115_watch(force=True),
+            notify_fn=self._send_plugin_notify,
+        )
+
+    def api_batch_offline(
+        self,
+        action: str = "status",
+        links: str = "",
+        file_path: str = "",
+        zip_password: str = "",
+        ed2k_only: bool = True,
+        dedup: bool = True,
+        notify: bool = True,
+        batch_size: int = 85,
+        cooldown: int = 60,
+        wait_timeout: int = 3600,
+    ) -> Dict[str, Any]:
+        mgr = getattr(self, "_batch_offline", None) or self._build_batch_offline_manager()
+        self._batch_offline = mgr
+        act = str(action or "status").strip().lower()
+        if act == "status":
+            return {"success": True, "status": mgr.get_status()}
+        if act == "pause":
+            return mgr.pause("API 请求暂停")
+        if act == "reset":
+            return mgr.reset()
+        if act in ("import", "start"):
+            imported = None
+            if links.strip() or file_path.strip():
+                try:
+                    imported = mgr.import_and_save_queue(
+                        links_text=links,
+                        file_path=file_path,
+                        zip_password=zip_password,
+                        ed2k_only=ed2k_only,
+                        dedup=dedup,
+                    )
+                except Exception as e:
+                    return {"success": False, "message": str(e)}
+            if act == "import":
+                return {"success": True, "imported": imported, "status": mgr.get_status()}
+            res = mgr.start(
+                batch_size=batch_size,
+                cooldown=cooldown,
+                notify=notify,
+                wait_timeout=wait_timeout,
+            )
+            if imported is not None:
+                res["imported"] = imported
+            return res
+        return {"success": False, "message": f"未知 action: {act}"}
+
+    # ------------------------------------------------------------------
     # Dynamic 115 directory options for UI form
     # ------------------------------------------------------------------
     @staticmethod
@@ -4766,6 +4942,79 @@ class JavOrganizer(_PluginBase):
                             ),
                         ],
                     ),
+                    (
+                        "115 批量离线入库（ed2k / 磁力 · 流控断点）",
+                        "mdi-cloud-upload-outline",
+                        [
+                            _row(
+                                _field(
+                                    "VTextarea",
+                                    "batch_offline_links",
+                                    "粘贴离线链接（每行一条，可选）",
+                                    md=12,
+                                    rows=4,
+                                    placeholder="ed2k://|file|...\nmagnet:?xt=urn:btih:...",
+                                    hint="保存启动后将自动清空此输入框；大数据包建议用下方文件/压缩包路径",
+                                    persistentHint=True,
+                                ),
+                            ),
+                            _row(
+                                _field(
+                                    "VPathField",
+                                    "batch_offline_file",
+                                    "或选择 .txt / .zip 链接文件（可选）",
+                                    md=8,
+                                    storage="local",
+                                    placeholder="/config/plugins/JavOrganizer/links.zip",
+                                ),
+                                _field(
+                                    "VTextField",
+                                    "batch_offline_zip_pwd",
+                                    "ZIP 解压密码（可选）",
+                                    md=4,
+                                    type="password",
+                                    autocomplete="new-password",
+                                    placeholder="无密码可留空",
+                                ),
+                            ),
+                            _row(
+                                _switch("batch_offline_ed2k_only", "仅提交秒离线率最高的 ed2k", md=4),
+                                _switch("batch_offline_dedup", "包内 + 已有库双重去重", md=4),
+                                _switch("batch_offline_notify", "CK 失效 / 进度微信通知", md=4),
+                            ),
+                            _row(
+                                _field(
+                                    "VTextField",
+                                    "batch_offline_batch_size",
+                                    "每批链接数（1~100）",
+                                    md=4,
+                                    type="number",
+                                ),
+                                _field(
+                                    "VTextField",
+                                    "batch_offline_cooldown",
+                                    "批次间隔冷却（秒）",
+                                    md=4,
+                                    type="number",
+                                ),
+                                _field(
+                                    "VSelect",
+                                    "batch_offline_action",
+                                    "保存后批量离线操作",
+                                    md=4,
+                                    items=[
+                                        {"title": "不操作（保持当前状态）", "value": "none"},
+                                        {"title": "保存后启动 / 继续断点", "value": "start"},
+                                        {"title": "仅导入去重队列暂不启动", "value": "import"},
+                                        {"title": "暂停当前批量任务", "value": "pause"},
+                                        {"title": "重置并清空当前队列", "value": "reset"},
+                                    ],
+                                    hint="操作触发后会自动重置为「不操作」",
+                                    persistentHint=True,
+                                ),
+                            ),
+                        ],
+                    ),
                 ],
             ),
         ]
@@ -5212,6 +5461,15 @@ class JavOrganizer(_PluginBase):
             "batch_retranslate_sync_emby": True,
             "batch_retranslate_reset_checkpoint": False,
             "batch_retranslate_run_once": False,
+            "batch_offline_links": "",
+            "batch_offline_file": "",
+            "batch_offline_zip_pwd": "",
+            "batch_offline_ed2k_only": True,
+            "batch_offline_dedup": True,
+            "batch_offline_notify": True,
+            "batch_offline_batch_size": 85,
+            "batch_offline_cooldown": 60,
+            "batch_offline_action": "none",
             "mteam_enabled": False,
             "mteam_run_once": False,
             "mteam_keyword": "LTX",
@@ -5235,6 +5493,11 @@ class JavOrganizer(_PluginBase):
         bt_running = bool(bt.get("running", False))
         bt_text = f"{bt.get('done', 0)}/{bt.get('total', 0)}" if bt_running else "空闲"
         bt_color = "warning" if bt_running else "secondary"
+
+        bo_mgr = getattr(self, "_batch_offline", None)
+        if bo_mgr is None and hasattr(self, "_data_dir"):
+            bo_mgr = self._build_batch_offline_manager()
+        bo = bo_mgr.get_status() if bo_mgr is not None else {}
 
         def _stat_card(label: str, value: str, icon: str, color: str) -> dict:
             return {
@@ -5319,7 +5582,7 @@ class JavOrganizer(_PluginBase):
                 }
             )
 
-        return [
+        elements = [
             {
                 "component": "VRow",
                 "props": {"dense": True, "class": "mb-3"},
@@ -5330,6 +5593,79 @@ class JavOrganizer(_PluginBase):
                     _stat_card("批量 AI 重译", bt_text, "mdi-translate", bt_color),
                 ],
             },
+        ]
+
+        if bo.get("total_items", 0) > 0:
+            bo_total = int(bo["total_items"])
+            bo_idx = int(bo["next_index"])
+            bo_pct = round(min(100.0, (bo_idx * 100.0) / max(1, bo_total)), 1)
+            bo_st = str(bo.get("status") or "ready")
+            bo_chip_map = {
+                "running": ("运行中", "primary"),
+                "paused": ("已暂停", "warning"),
+                "paused_reload": ("重载续跑中", "info"),
+                "completed": ("已完成", "success"),
+                "ready": ("待启动", "secondary"),
+            }
+            bo_label, bo_color = bo_chip_map.get(bo_st, (bo_st, "secondary"))
+            bo_info = (
+                f"已提交 {bo_idx} / {bo_total}（第 {bo.get('batches_done', 0)}/{bo.get('total_batches', 0)} 批 · {bo_pct}%）"
+                f"  |  新建 {bo.get('submitted', 0)} · 已存在 {bo.get('already_in_115', 0)} · 失败 {bo.get('failed_count', 0)}"
+                f"  |  库内已有跳过 {bo.get('skipped_owned', 0)}"
+                f"  |  监控目录待消化 {bo.get('watch_items_now', 0)}"
+            )
+            bo_body = [
+                {
+                    "component": "div",
+                    "props": {"class": "d-flex align-center justify-space-between mb-2 flex-wrap ga-2"},
+                    "content": [
+                        {
+                            "component": "div",
+                            "props": {"class": "d-flex align-center ga-2"},
+                            "content": [
+                                {"component": "VIcon", "props": {"icon": "mdi-cloud-upload-outline", "color": bo_color, "size": "small"}},
+                                {"component": "span", "props": {"class": "text-subtitle-2 font-weight-bold"}, "text": "115 批量离线入库进度"},
+                                _chip(bo_label, bo_color),
+                            ],
+                        },
+                        {"component": "span", "props": {"class": "text-caption text-medium-emphasis"}, "text": f"更新于 {bo.get('updated_at') or '-'}"},
+                    ],
+                },
+                {
+                    "component": "VProgressLinear",
+                    "props": {"modelValue": bo_pct, "color": bo_color, "height": 8, "rounded": True, "class": "mb-2"},
+                },
+                {"component": "div", "props": {"class": "text-caption text-medium-emphasis"}, "text": bo_info},
+            ]
+            if bo.get("paused_reason"):
+                bo_body.append(
+                    {
+                        "component": "VAlert",
+                        "props": {"type": "warning", "variant": "tonal", "density": "compact", "class": "mt-2"},
+                        "text": f"暂停原因：{bo['paused_reason']}",
+                    }
+                )
+            elements.append(
+                {
+                    "component": "VRow",
+                    "props": {"dense": True, "class": "mb-3"},
+                    "content": [
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12},
+                            "content": [
+                                {
+                                    "component": "VCard",
+                                    "props": {"variant": "outlined"},
+                                    "content": [{"component": "VCardText", "props": {"class": "py-3 px-4"}, "content": bo_body}],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            )
+
+        elements.append(
             {
                 "component": "VRow",
                 "content": [
@@ -5380,8 +5716,15 @@ class JavOrganizer(_PluginBase):
                         ],
                     }
                 ],
-            },
-        ]
+            }
+        )
+        return elements
 
     def stop_service(self):
+        bo_mgr = getattr(self, "_batch_offline", None)
+        if bo_mgr is not None:
+            try:
+                bo_mgr.pause_for_reload()
+            except Exception:
+                pass
         self._enabled = False

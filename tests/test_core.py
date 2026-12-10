@@ -2498,5 +2498,133 @@ class TestPerfAndSafetyV1212(unittest.TestCase):
             self.assertTrue(all("/有码中字/" in d for d in moved_dests), msg=moved_dests)
 
 
+class TestBatchOfflineV130(unittest.TestCase):
+    def test_extract_zip_and_dedup_queue(self):
+        import zipfile
+        from javorganizer.batch_offline import build_deduped_queue, extract_links_from_source
+
+        raw_txt = "\n".join([
+            "ed2k://|file|IPX-811_LTX.mp4|3000000000|AAA111|/ ",
+            "ed2k://|file|www.98T.la@IPX-811_LTX_restored.mp4|5410066009|BBB222|/",
+            "magnet:?xt=urn:btih:123456&dn=IPX-811",
+            "magnet:?xt=urn:btih:abcdef&dn=SSNI-497-LTX",
+            "ed2k://|file|STARS-001-LTX.mp4|4000000000|CCC333|/",
+        ])
+        with tempfile.TemporaryDirectory() as td:
+            zp = Path(td) / "links.zip"
+            with zipfile.ZipFile(zp, "w") as zf:
+                zf.writestr("links.txt", raw_txt.encode("utf-8"))
+            only_ed2k = extract_links_from_source(file_path=str(zp), ed2k_only=True)
+            self.assertEqual(len(only_ed2k), 3)
+            all_links = extract_links_from_source(file_path=str(zp), ed2k_only=False)
+            self.assertEqual(len(all_links), 5)
+
+            q = build_deduped_queue(all_links, owned_numbers={"STARS-001"}, dedup=True)
+            nums = [x["number"] for x in q["items"]]
+            self.assertEqual(sorted(nums), ["IPX-811", "SSNI-497"])
+            self.assertEqual(q["skipped_owned"], 1)
+            ipx_item = next(x for x in q["items"] if x["number"] == "IPX-811")
+            self.assertEqual(ipx_item["size"], 5410066009)
+
+    def test_batch_offline_worker_success_and_ck_expiry_pause_alert(self):
+        import json
+        from unittest.mock import patch
+        from javorganizer import JavOrganizer
+        from javorganizer.batch_offline import BatchOfflineManager
+
+        alerts = []
+        scans = []
+
+        class FakeResp:
+            def __init__(self, payload, status=200):
+                self._p = payload
+                self.status_code = status
+
+            def json(self):
+                return self._p
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mgr = BatchOfflineManager(
+                data_dir=root,
+                get_config_fn=lambda: {"cloud115_cookie": "UID=12345_A1_999; CID=c; SEID=s", "cloud115_watch_dirs": "/云下载"},
+                get_owned_numbers_fn=set,
+                trigger_scan_fn=lambda: scans.append(True),
+                notify_fn=lambda t, txt: alerts.append((t, txt)),
+            )
+            mgr.import_and_save_queue(
+                links_text=(
+                    "ed2k://|file|SSNI-101-LTX.mp4|3000000000|111|/\n"
+                    "ed2k://|file|SSNI-102-LTX.mp4|3000000000|222|/\n"
+                ),
+                ed2k_only=True,
+                dedup=True,
+            )
+
+            # Case 1: Normal completion
+            def fake_get(url, **kw):
+                if "files/getid" in url:
+                    return FakeResp({"id": "999"})
+                if "get_quota_package_info" in url:
+                    return FakeResp({"state": True, "surplus": 500})
+                if "offline&ac=space" in url:
+                    return FakeResp({"state": True, "sign": "sig", "time": 123456})
+                if "webapi.115.com/files?cid=" in url:
+                    return FakeResp({"state": True, "count": 0})
+                return FakeResp({})
+
+            def fake_post(url, **kw):
+                return FakeResp({"state": True, "result": [{"state": True}, {"state": False, "errcode": 10008, "error_msg": "任务已存在"}]})
+
+            with patch("javorganizer.batch_offline.requests.get", side_effect=fake_get), \
+                 patch("javorganizer.batch_offline.requests.post", side_effect=fake_post), \
+                 patch("javorganizer.batch_offline._wait_stop", return_value=False):
+                mgr.start(batch_size=10, cooldown=10, notify=True)
+                from javorganizer.batch_offline import _BO_RT
+                if _BO_RT.get("thread"):
+                    _BO_RT["thread"].join(timeout=5)
+
+            st = mgr.get_status()
+            self.assertEqual(st["status"], "completed")
+            self.assertEqual(st["submitted"], 1)
+            self.assertEqual(st["already_in_115"], 1)
+            self.assertTrue(len(scans) >= 1)
+            self.assertTrue(any("全部完成" in t for t, _ in alerts))
+
+            # Verify get_page() renders the progress card
+            with patch("javorganizer._PluginBase.__init__", return_value=None):
+                plugin = JavOrganizer()
+                plugin._data_dir = root
+                plugin._history_db = root / "history.db"
+                plugin._init_history_db()
+                plugin._batch_offline = mgr
+                page = plugin.get_page()
+                page_json = json.dumps(page, ensure_ascii=False)
+                self.assertIn("115 批量离线入库进度", page_json)
+                self.assertIn("已完成", page_json)
+
+            # Case 2: Cookie expired / errcode=99 pauses immediately and notifies
+            alerts.clear()
+            mgr.import_and_save_queue(links_text="ed2k://|file|SSNI-103-LTX.mp4|3000000000|333|/", dedup=True)
+
+            def fake_get_expired(url, **kw):
+                if "files/getid" in url:
+                    return FakeResp({"id": "999"})
+                if "get_quota_package_info" in url:
+                    return FakeResp({"state": False, "errcode": 99, "error_msg": "请重新登录"})
+                return FakeResp({})
+
+            with patch("javorganizer.batch_offline.requests.get", side_effect=fake_get_expired):
+                mgr.start(batch_size=10, cooldown=10, notify=True)
+                from javorganizer.batch_offline import _BO_RT
+                if _BO_RT.get("thread"):
+                    _BO_RT["thread"].join(timeout=5)
+
+            st2 = mgr.get_status()
+            self.assertEqual(st2["status"], "paused")
+            self.assertIn("失效", st2["paused_reason"])
+            self.assertTrue(any("暂停" in t for t, _ in alerts))
+
+
 if __name__ == "__main__":
     unittest.main()
