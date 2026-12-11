@@ -254,7 +254,8 @@ def extract_number(text: str) -> Optional[Tuple[str, str]]:
     if m:
         prefix = m.group(1).upper()
         digits = m.group(2)
-        return f"{prefix}-{digits}", "domestic"
+        if not (prefix == "ID" and detect_crack_model(text)):
+            return f"{prefix}-{digits}", "domestic"
 
     # 1. FC2
     m = FC2_RE.search(cleaned)
@@ -283,6 +284,11 @@ def extract_number(text: str) -> Optional[Tuple[str, str]]:
         prefix = m.group(1).upper()
         digits = m.group(2)
         return f"{prefix}-{digits}", "amateur"
+
+    # 5.5 Preserve trailing Z for IBW releases (e.g. IBW-495Z -> IBW-495Z)
+    m = re.search(r"(?:^|[^A-Z0-9])(IBW)[-_\\s]?(\d{2,5}Z)(?=[^A-Z0-9]|$)", cleaned, re.IGNORECASE)
+    if m:
+        return f"IBW-{m.group(2).upper()}", "censored"
 
     # 6. Standard JAV
     for m in STANDARD_RE.finditer(cleaned):

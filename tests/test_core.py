@@ -2626,5 +2626,210 @@ class TestBatchOfflineV130(unittest.TestCase):
             self.assertTrue(any("暂停" in t for t, _ in alerts))
 
 
+class V131ScraperAndParserTests(unittest.TestCase):
+    def test_ibw_trailing_z_and_ltx_id_parser(self):
+        from javorganizer.parser import parse_file
+
+        p1 = parse_file("IBW-495Z-LTX.mp4")
+        self.assertIsNotNone(p1)
+        self.assertEqual(p1.number, "IBW-495Z")
+        self.assertEqual(p1.category, "censored")
+        self.assertTrue(p1.is_cracked)
+        self.assertEqual(p1.crack_model, "LTX")
+
+        p2 = parse_file("[LTX]ID-037_restored（有水印）.mp4")
+        self.assertIsNotNone(p2)
+        self.assertEqual(p2.number, "ID-037")
+        self.assertEqual(p2.category, "censored")
+        self.assertTrue(p2.is_cracked)
+        self.assertEqual(p2.crack_model, "LTX")
+
+        p3 = parse_file("IDG-5401.mp4")
+        self.assertIsNotNone(p3)
+        self.assertEqual(p3.category, "domestic")
+
+    def test_jav321_scraper(self):
+        from unittest.mock import patch
+        from javorganizer.scrapers import jav321
+        from javorganizer.scrapers.base import HttpClient
+
+        html = """
+        <html><body>
+        <div class="panel panel-info">
+          <div class="panel-heading"><h3>ラグジュTV 692 <small>luxu-714 佐々木遥 21歳 モデル</small></h3></div>
+          <div class="panel-body">
+            <div class="row">
+              <div class="col-md-3"><img class="img-responsive" src="https://www.jav321.com/images/luxutv/259luxu/714/pf_o1_259luxu-714.jpg"/></div>
+              <div class="col-md-9">
+                <b>出演者</b>: 佐々木遥 21歳 モデル <br/>
+                <b>メーカー</b>: <a href="/company/1">ラグジュTV</a><br/>
+                <b>ジャンル</b>: <a href="/g/1">スレンダー</a> <a href="/g/2">美乳</a><br/>
+                <b>品番</b>: luxu-714<br/>
+                <b>配信開始日</b>: 2017-06-18<br/>
+                <b>収録時間</b>: 75 minutes<br/>
+                <b>平均評価</b>: 4.3<br/>
+              </div>
+            </div>
+            <div class="row"><div class="col-md-12">
+              <video id="vjs_sample_player" poster="https://www.jav321.com/images/luxutv/259luxu/714/pb_e_259luxu-714.jpg"></video>
+            </div></div>
+            <div class="row"><div class="col-md-12">モデル体型で敏感なスレンダー美女が激しく乱れる！</div></div>
+          </div>
+        </div>
+        <div class="col-xs-12 col-md-12"><img class="img-responsive" src="https://www.jav321.com//images/luxutv/259luxu/714/cap_e_0_259luxu-714.jpg"/></div>
+        </body></html>
+        """
+
+        class FakeResp:
+            status_code = 200
+            url = "https://www.jav321.com/video/259luxu-714"
+            encoding = "utf-8"
+            text = html
+
+        client = HttpClient(use_mp_proxy=False)
+        with patch.object(client.session, "post", return_value=FakeResp()):
+            meta = jav321.scrape(client, "259LUXU-714")
+
+        self.assertIsNotNone(meta)
+        self.assertEqual(meta.source, "jav321")
+        self.assertEqual(meta.title, "ラグジュTV 692")
+        self.assertEqual([a.name for a in meta.actors], ["佐々木遥"])
+        self.assertEqual(meta.studio, "ラグジュTV")
+        self.assertEqual(meta.release_date, "2017-06-18")
+        self.assertEqual(meta.runtime, 75)
+        self.assertEqual(meta.rating, 8.6)
+        self.assertTrue(meta.poster_url.endswith("pf_o1_259luxu-714.jpg"))
+        self.assertTrue(meta.cover_url.endswith("pb_e_259luxu-714.jpg"))
+        self.assertEqual(meta.sample_images, ["https://www.jav321.com/images/luxutv/259luxu/714/cap_e_0_259luxu-714.jpg"])
+        self.assertIn("スレンダー美女", meta.plot)
+
+    def test_javmenu_scraper_and_reject_homepage(self):
+        from bs4 import BeautifulSoup
+        from javorganizer.scrapers import javmenu
+
+        good_html = """
+        <html><head><meta property="og:image" content="https://c0.jdbstatic.com/covers/3n/3n1AN.jpg"/></head>
+        <body>
+          <h1>KV-189 124分間ノンストップ撮影 篠田ゆう 免费AV在线看</h1>
+          <div class="card-body">
+            <div class="code d-flex mt-3"><span>番号: </span><a href="#">KV</a><span>-189</span></div>
+            <div class="d-flex mt-1"><span>发佈于: </span><span>2017-04-07</span></div>
+            <div class="d-flex mt-1"><span>时长: </span><span>125分钟</span></div>
+            <div class="director d-flex"><span>导演: </span><a href="#"><span>ひつき</span></a></div>
+            <div class="publisher d-flex"><span>出版: </span><a href="#"><span>ふらすぴ</span></a></div>
+            <div class="maker d-flex"><span>製作: </span><a href="#"><span>FS.KnightsVisual</span></a></div>
+            <div class="series d-flex"><span>系列: </span><a href="#"><span>○分間ノンストップ撮影</span></a></div>
+            <a class="genre" href="#">中出</a>
+            <a class="actress" href="#">篠田优</a>
+          </div>
+        </body></html>
+        """
+        home_fallback_html = "<html><body><h1>猜你喜歡</h1><div class='card-body'></div></body></html>"
+
+        class FakeClient:
+            def __init__(self, html):
+                self.html = html
+            def get_soup(self, url, **kw):
+                return BeautifulSoup(self.html, "lxml")
+
+        meta = javmenu.scrape(FakeClient(good_html), "KV-189")
+        self.assertIsNotNone(meta)
+        self.assertEqual(meta.title_zh, "124分間ノンストップ撮影 篠田ゆう")
+        self.assertEqual(meta.release_date, "2017-04-07")
+        self.assertEqual(meta.runtime, 125)
+        self.assertEqual(meta.director, "ひつき")
+        self.assertEqual(meta.label, "ふらすぴ")
+        self.assertEqual(meta.studio, "FS.KnightsVisual")
+        self.assertEqual([a.name for a in meta.actors], ["篠田优"])
+        self.assertEqual(meta.genres, ["中出"])
+        self.assertIsNone(javmenu.scrape(FakeClient(home_fallback_html), "CAWD-932"))
+
+    def test_javgg_scraper_isolated_from_sidebar(self):
+        from bs4 import BeautifulSoup
+        from javorganizer.scrapers import javgg
+
+        search_html = '<html><body><a href="https://javgg.net/jav/kv-104-reduce-mosaic/">KV-104</a></body></html>'
+        detail_html = """
+        <html><head><meta property="og:image" content="https://javcode.net/KV-104 javgg.net.jpg"/></head>
+        <body>
+          <div id="cover">
+            <div class="data">
+              <h1>KV-104 Reduce Mosaic – Hibiki Ohtsuki 37 Prep Pacifier - JavGG.net</h1>
+              <div class="extra"><span class="date">Dec. 07, 2012</span><span class="runtime">120 Min.</span></div>
+              <div class="jav-meta-row"><div class="owye2">Cast:</div><div class="taglist"><a href="/star/ootsuki/">Ootsuki Hibiki</a></div></div>
+              <div class="jav-meta-row"><div class="owye2">Genres:</div><div class="taglist"><a href="/genre/blow/">Blow</a></div></div>
+              <div class="jav-meta-row"><div class="owye2">Maker:</div><div class="taglist"><a href="/maker/ei-ten/">Ei Ten</a></div></div>
+              <div class="jav-meta-row"><div class="owye2">Label:</div><div class="taglist"><a href="/label/fs/">FS.KnightsVisual</a><a href="/label/kv-104-reduce-mosaic/">KV-104 Reduce Mosaic</a></div></div>
+              <div class="jav-meta-row"><div class="owye2">Director:</div><div class="taglist"><a href="/director/hitsuki/">Hitsuki</a></div></div>
+            </div>
+          </div>
+          <aside class="sidebar">
+            <a href="/star/yui-hatano/">Yui Hatano (1304)</a>
+            <a href="/maker/madonna/">Madonna (10762)</a>
+          </aside>
+        </body></html>
+        """
+
+        class FakeClient:
+            def get_soup(self, url, **kw):
+                return BeautifulSoup(search_html if "?s=" in url else detail_html, "lxml")
+
+        meta = javgg.scrape(FakeClient(), "KV-104")
+        self.assertIsNotNone(meta)
+        self.assertEqual(meta.title, "Hibiki Ohtsuki 37 Prep Pacifier")
+        self.assertEqual(meta.release_date, "2012-12-07")
+        self.assertEqual(meta.runtime, 120)
+        self.assertEqual([a.name for a in meta.actors], ["Ootsuki Hibiki"])
+        self.assertEqual(meta.studio, "Ei Ten")
+        self.assertEqual(meta.label, "FS.KnightsVisual")
+        self.assertEqual(meta.director, "Hitsuki")
+        self.assertEqual(meta.cover_url, "https://javcode.net/KV-104%20javgg.net.jpg")
+
+    def test_engine_amateur_jav321_and_javgg_fallback_order(self):
+        from unittest.mock import patch
+        from javorganizer.models import JavMetadata, ParsedFile
+        from javorganizer.scrapers.engine import ScraperEngine
+
+        with tempfile.TemporaryDirectory() as td:
+            eng = ScraperEngine(cache_dir=Path(td), use_mp_proxy=False)
+            self.assertEqual(eng._route_sources("amateur")[0], "jav321")
+            self.assertEqual(eng._route_sources("censored")[-1], "javgg")
+
+            calls = []
+
+            def fake_call(src, number):
+                calls.append(src)
+                if src == "jav321":
+                    return JavMetadata(
+                        number=number,
+                        title="Amateur 714",
+                        plot="Amateur plot",
+                        cover_url="https://www.jav321.com/images/pb_e_714.jpg",
+                        source="jav321",
+                        sources_used=["jav321"],
+                    )
+                if src == "javdb":
+                    return JavMetadata(
+                        number=number,
+                        title="KV-104 Title",
+                        cover_url="https://c0.jdbstatic.com/x.jpg",
+                        plot="some plot",
+                        source="javdb",
+                        sources_used=["javdb"],
+                    )
+                return None
+
+            with patch.object(eng, "_call_source", side_effect=fake_call):
+                meta = eng.scrape(ParsedFile(raw_name="259LUXU-714-LTX.mp4", number="259LUXU-714", category="amateur"), force_refresh=True)
+                self.assertIsNotNone(meta)
+                self.assertEqual(calls, ["jav321"])
+
+                calls.clear()
+                meta2 = eng.scrape(ParsedFile(raw_name="CAWD-932.mp4", number="CAWD-932", category="censored"), force_refresh=True)
+                self.assertIsNotNone(meta2)
+                self.assertNotIn("javgg", calls)
+                self.assertNotIn("javmenu", calls)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -93,9 +93,9 @@ class JavOrganizer(_PluginBase):
     plugin_name = "JavOrganizer"
     plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、封面裁切水印、4级字幕同步、特征分流、OneSTRM 与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.3.0"
-    plugin_author = "wei9527633"
-    author_url = "https://github.com/wei9527633"
+    plugin_version = "1.3.1"
+    plugin_author = "town"
+    author_url = "https://github.com/town"
     plugin_config_prefix = "javorganizer_"
     plugin_order = 15
     auth_level = 1
@@ -147,9 +147,15 @@ class JavOrganizer(_PluginBase):
 
         use_mp_proxy = bool(cfg.get("use_mp_proxy", True))
         proxy = str(cfg.get("proxy", "") or "").strip()
-        sources_raw = cfg.get("sources") or ["r18dev", "dmm", "javbus", "javdb", "avbase", "mgstage", "fc2"]
+        default_sources = ["r18dev", "dmm", "javbus", "javdb", "avbase", "mgstage", "jav321", "javmenu", "javgg", "fc2", "madou"]
+        sources_raw = cfg.get("sources") or list(default_sources)
         if isinstance(sources_raw, str):
             sources_raw = [s.strip() for s in sources_raw.split(",") if s.strip()]
+        else:
+            sources_raw = list(sources_raw)
+        for new_src in ("jav321", "javmenu", "javgg"):
+            if new_src not in sources_raw:
+                sources_raw.append(new_src)
 
         self._scraper = ScraperEngine(
             cache_dir=self._data_dir,

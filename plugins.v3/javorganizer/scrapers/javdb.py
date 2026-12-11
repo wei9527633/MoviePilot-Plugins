@@ -2,11 +2,28 @@
 from __future__ import annotations
 
 import re
+import threading
+import time
 import urllib.parse
 from typing import Dict, List, Optional
 
 from ..models import ActorInfo, JavMetadata
 from .base import HttpClient, clean_text, parse_cookie_string
+
+_JAVDB_LOCK = threading.Lock()
+_LAST_JAVDB_TS = 0.0
+_JAVDB_MIN_INTERVAL = 0.8
+
+
+def _throttle_javdb(client: HttpClient) -> None:
+    global _LAST_JAVDB_TS
+    if not isinstance(client, HttpClient) or getattr(client, "_session_override", None) is not None:
+        return
+    with _JAVDB_LOCK:
+        wait = _JAVDB_MIN_INTERVAL - (time.monotonic() - _LAST_JAVDB_TS)
+        if wait > 0:
+            time.sleep(wait)
+        _LAST_JAVDB_TS = time.monotonic()
 
 
 def scrape(client: HttpClient, number: str, cookie_str: str = "") -> Optional[JavMetadata]:
@@ -24,6 +41,7 @@ def scrape(client: HttpClient, number: str, cookie_str: str = "") -> Optional[Ja
     for query in list(dict.fromkeys(queries)):
         q = urllib.parse.quote(query)
         search_url = f"https://javdb.com/search?q={q}&f=all"
+        _throttle_javdb(client)
         soup = client.get_soup(search_url, cookies=cookies)
         if not soup:
             continue
@@ -39,6 +57,7 @@ def scrape(client: HttpClient, number: str, cookie_str: str = "") -> Optional[Ja
         return None
 
     detail_url = f"https://javdb.com{detail_href}" if detail_href.startswith("/") else detail_href
+    _throttle_javdb(client)
     dsoup = client.get_soup(detail_url, cookies=cookies)
     if not dsoup:
         return None
