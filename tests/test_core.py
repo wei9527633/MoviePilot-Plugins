@@ -2830,6 +2830,30 @@ class V131ScraperAndParserTests(unittest.TestCase):
                 self.assertNotIn("javgg", calls)
                 self.assertNotIn("javmenu", calls)
 
+    def test_crop_poster_16_9_centered_vs_dvd_right(self):
+        from PIL import Image, ImageDraw
+        from javorganizer.artwork import crop_poster_from_cover
+
+        # 800x538 classic DVD jacket -> crops right side (red)
+        dvd = Image.new("RGB", (800, 538), (0, 0, 255))
+        draw_dvd = ImageDraw.Draw(dvd)
+        draw_dvd.rectangle([500, 0, 799, 537], fill=(255, 0, 0))
+        cropped_dvd = crop_poster_from_cover(dvd)
+        self.assertEqual(cropped_dvd.size, (363, 538))
+        r, g, b = cropped_dvd.getpixel((cropped_dvd.width // 2, cropped_dvd.height // 2))
+        self.assertGreater(r, 200)
+        self.assertLess(b, 50)
+
+        # 840x472 16:9 MGS cover -> crops center (green), ignoring blue right edge
+        mgs = Image.new("RGB", (840, 472), (0, 0, 255))
+        draw_mgs = ImageDraw.Draw(mgs)
+        draw_mgs.rectangle([280, 0, 560, 471], fill=(0, 255, 0))
+        cropped_mgs = crop_poster_from_cover(mgs)
+        self.assertEqual(cropped_mgs.size, (318, 472))
+        r2, g2, b2 = cropped_mgs.getpixel((cropped_mgs.width // 2, cropped_mgs.height // 2))
+        self.assertGreater(g2, 200)
+        self.assertLess(b2, 50)
+
 
 if __name__ == "__main__":
     unittest.main()
