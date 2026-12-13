@@ -94,7 +94,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "JavOrganizer"
     plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、封面裁切水印、4级字幕同步、特征分流、OneSTRM 与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.3.3"
+    plugin_version = "1.3.4"
     plugin_author = "town"
     author_url = "https://github.com/town"
     plugin_config_prefix = "javorganizer_"
@@ -4805,7 +4805,8 @@ class JavOrganizer(_PluginBase):
             dp_alert_type = "success" if dp_status.get("enabled") else "info"
             dp_alert_title = f"离线翻译词典已就绪（{'已启用' if dp_status.get('enabled') else '未启用'}） · 版本: {dp_status.get('version') or '未知'}"
             dp_alert_text = (
-                f"本地缓存条目：女优 {dp_counts.get('actresses', 0)} · 分类 {dp_counts.get('categories', 0)} · "
+                f"SQLite 索引 ({float(dp_status.get('db_size_mb') or 0):.2f} MB) · "
+                f"女优 {dp_counts.get('actresses', 0)} · 分类 {dp_counts.get('categories', 0)} · "
                 f"片商 {dp_counts.get('makers', 0)} · 厂牌 {dp_counts.get('labels', 0)} · 标题 {dp_counts.get('titles', 0)}"
                 f"（最近同步: {dp_status.get('synced_at') or '-'}）"
             )

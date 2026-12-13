@@ -2897,10 +2897,11 @@ class TestTranslationDictPack(unittest.TestCase):
         return files
 
     def test_sync_incremental_and_corruption_guard(self):
+        import gzip
         import hashlib
         import json
         from unittest.mock import patch
-        from javorganizer.dict_pack import TranslationDictPack
+        from javorganizer.dict_pack import TranslationDictPack, sha256_key
 
         files = self._build_fixture_payloads()
         downloaded_urls = []
@@ -2910,7 +2911,14 @@ class TestTranslationDictPack(unittest.TestCase):
                 self.status_code = code
                 self.content = content
 
-        def fake_get(url, headers=None, proxies=None, timeout=30):
+            def iter_content(self, chunk_size: int = 8192):
+                for i in range(0, len(self.content), 16):
+                    yield self.content[i : i + 16]
+
+            def close(self):
+                pass
+
+        def fake_get(url, headers=None, proxies=None, timeout=30, stream=False):
             downloaded_urls.append(url)
             name = url.rsplit("/", 1)[-1]
             if name in files:
@@ -2918,13 +2926,18 @@ class TestTranslationDictPack(unittest.TestCase):
             return _Resp(404, b"")
 
         with tempfile.TemporaryDirectory() as td:
-            pack = TranslationDictPack(cache_dir=Path(td), enabled=True, use_mp_proxy=False)
+            cdir = Path(td)
+            pack = TranslationDictPack(cache_dir=cdir, enabled=True, use_mp_proxy=False)
+            self.assertFalse(hasattr(pack, "_tables"))
             with patch("javorganizer.dict_pack.requests.get", side_effect=fake_get):
                 res1 = pack.sync(force=False)
                 self.assertTrue(res1["ok"])
                 self.assertTrue(res1["updated"])
                 self.assertEqual(res1["version"], "titles-20261213-test")
                 self.assertEqual(len(res1["downloaded"]), 5)
+                self.assertTrue(pack.db_path.exists())
+                self.assertEqual(res1["status"]["backend"], "sqlite")
+                self.assertGreaterEqual(res1["status"]["db_size_mb"], 0.0)
 
                 # Lookup converts Traditional Chinese output to Simplified Chinese
                 self.assertEqual(pack.lookup_actress("三上悠亜"), "三上悠亚")
@@ -2940,6 +2953,29 @@ class TestTranslationDictPack(unittest.TestCase):
                 self.assertFalse(res2["updated"])
                 self.assertEqual(len(downloaded_urls), 1)
                 self.assertTrue(downloaded_urls[0].endswith("/version.txt"))
+
+                # Per-section incremental update: only titles.jsonl.gz changes (+55 titles)
+                new_lines = [
+                    json.dumps([sha256_key(f"タイトル_{i}"), f"中文标题_{i}"], ensure_ascii=False)
+                    for i in range(55)
+                ]
+                new_tit_raw = gzip.compress(("\n".join(new_lines) + "\n").encode("utf-8"))
+                inc_manifest = json.loads(files["manifest.json"].decode("utf-8"))
+                inc_manifest["count"] = 55
+                inc_manifest["sha256"] = hashlib.sha256(new_tit_raw).hexdigest()
+                files["version.txt"] = b"titles-20261213-inc55\n"
+                files["manifest.json"] = json.dumps(inc_manifest).encode("utf-8")
+                files["titles.jsonl.gz"] = new_tit_raw
+
+                downloaded_urls.clear()
+                res_inc = pack.sync(force=False)
+                self.assertTrue(res_inc["ok"])
+                self.assertTrue(res_inc["updated"])
+                self.assertEqual(res_inc["downloaded"], ["titles.jsonl.gz"])
+                self.assertEqual(len(downloaded_urls), 3)
+                self.assertEqual(pack.lookup_title("タイトル_42"), "中文标题_42")
+                self.assertIsNone(pack.lookup_title("究極のビジュアル"))
+                self.assertEqual(pack.lookup_actress("三上悠亜"), "三上悠亚")
 
                 # SHA-256 mismatch when remote file does not match manifest hash
                 bad_manifest = json.loads(files["manifest.json"].decode("utf-8"))
@@ -2972,17 +3008,21 @@ class TestTranslationDictPack(unittest.TestCase):
 
     def test_apply_to_metadata_overrides_and_translator_shortcircuit(self):
         import json
+        import os
+        import time
         from unittest.mock import patch
         from javorganizer.dict_pack import TranslationDictPack
 
         files = self._build_fixture_payloads()
         with tempfile.TemporaryDirectory() as td:
             cdir = Path(td)
+            # Legacy v1.3.3 .gz files in cache_dir auto-migrate to SQLite on first use
             for fname, data in files.items():
                 (cdir / fname).write_bytes(data)
 
             # Custom overrides: fix Dish -> empty (suppress), override an unmatched actress
-            (cdir / "overrides.json").write_text(
+            ov_path = cdir / "overrides.json"
+            ov_path.write_text(
                 json.dumps(
                     {
                         "actresses": {"涼森れむ": "凉森玲梦"},
@@ -2996,6 +3036,32 @@ class TestTranslationDictPack(unittest.TestCase):
             pack = TranslationDictPack(cache_dir=cdir, enabled=True, use_mp_proxy=False)
             self.assertIsNone(pack.lookup_label("ティッシュ"))
             self.assertEqual(pack.lookup_actress("涼森れむ"), "凉森玲梦")
+            self.assertTrue(pack.db_path.exists())
+            self.assertFalse((cdir / "actresses.json.gz").exists())
+            self.assertEqual(pack.get_status()["counts"]["actresses"], 1)
+
+            # Dynamic overrides edit takes effect immediately without restart
+            time.sleep(0.02)
+            ov_path.write_text(
+                json.dumps(
+                    {
+                        "actresses": {"涼森れむ": "凉森玲梦（新）"},
+                        "labels": {"ティッシュ": "纸巾厂"},
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            os.utime(ov_path, ns=(time.time_ns(), time.time_ns() + 1_000_000))
+            self.assertEqual(pack.lookup_actress("涼森れむ"), "凉森玲梦（新）")
+            self.assertEqual(pack.lookup_label("ティッシュ"), "纸巾厂")
+
+            # Restore override back for metadata test
+            ov_path.write_text(
+                json.dumps({"actresses": {"涼森れむ": "凉森玲梦"}}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            os.utime(ov_path, ns=(time.time_ns(), time.time_ns() + 2_000_000))
 
             meta = JavMetadata(
                 number="ABF-001",

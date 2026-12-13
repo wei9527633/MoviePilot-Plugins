@@ -1,4 +1,4 @@
-# MoviePilot-Plugins — JavOrganizer (V1.3.3)
+# MoviePilot-Plugins — JavOrganizer (V1.3.4)
 
 专为 **MoviePilot v3** 打造的成人电影（JAV / 素人 / 无码 / FC2 / 国产传媒）全自动识别、多源聚合刮削、AI 中文翻译、封面裁切角标、字幕同步、**本地 / 115 双存储分流整理**与 Emby / OneSTRM 联动插件。
 
@@ -25,14 +25,20 @@ https://github.com/wei9527633/MoviePilot-Plugins/
 
 ## 二、版本更新日志
 
-### V1.3.3（当前版本）
+### V1.3.4（当前版本）
+- **离线翻译词典包升级为流式本地 SQLite 索引（`dict_pack.db`）**：
+  1. **近零内存占用、支撑百万级标题库**：从内存字典升级为 `WAL` 模式 + `WITHOUT ROWID` 本地 SQLite 主键索引，下载与导入全程流式分批落盘，即使未来 `titles.jsonl.gz` 扩展到几十万至百万条也不撑爆 Python 内存，查询仍为毫秒级。
+  2. **按分表独立增量更新**：`actresses` / `categories` / `makers` / `labels` / `titles` 五张表独立原子替换，仅标题更新时只增量替换 `titles` 表，下载或校验失败绝不破坏已有索引。
+  3. **自动迁移旧版 `.gz` 缓存 & 实时展示索引体积**：自动将 `v1.3.3` 的本地 `.gz` 缓存无缝导入 `dict_pack.db` 并清理冗余 `.gz`，设置页实时显示索引文件大小（`MB`）。
+
+<details>
+<summary>展开查看历史版本更新日志（V1.0.0 ~ V1.3.3）</summary>
+
+### V1.3.3
 - **新增可选「离线翻译词典包（JavHub `translations` 分支）」支持**：
   1. **轻量按需缓存（免 Token · 增量 SHA-256 校验）**：插件包本身不内置任何词典压缩包；在 **「刮削与翻译」** 开启后自动或按 24 小时定期从公开源地址增量拉取缓存到 `/config/plugins/JavOrganizer/translations/`，涵盖 7.2 万+ 女优、分类标签、片商与厂牌词条（仅非商业使用）。
   2. **离线毫秒级中文化 & 本地纠偏**：自动将日系刮削源带回的女优名、片商、厂牌与题材标签转为简体中文（命中标题缓存时直接直出免调 AI 省额度）；未命中保持原值不乱改，并支持通过 `translations/overrides.json` 自定义覆盖或屏蔽个别词条。
   3. **可视化状态 & 管理接口**：设置页实时展示本地词典版本、各类条目数量与最近同步时间，并新增 `/dict_pack` API 支持状态查询、手动拉取更新与关键词查词测试。
-
-<details>
-<summary>展开查看历史版本更新日志（V1.0.0 ~ V1.3.2）</summary>
 
 ### V1.3.2
 - **修复 `16:9` 素人封面海报裁切偏右**：`artwork.crop_poster_from_cover` 区分传统 DVD 双面封套（宽高比 `1.35~1.62` 保留右侧封面）与 MGS 素人/`16:9` 单画面横图（`>= 1.62` 改为居中裁切 `2:3` 竖版），避免 `259LUXU` / `200GANA` / `SIRO` 等封面人物被切出画面。
