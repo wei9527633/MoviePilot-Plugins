@@ -100,7 +100,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "JavOrganizer"
     plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、离线 SQLite 词典包、封面角标与剧照、4级字幕同步、Emby 多版本与去重清理、TG 机器人及 OneSTRM / Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.4.0"
+    plugin_version = "1.4.1"
     plugin_author = "town"
     author_url = "https://github.com/town"
     plugin_config_prefix = "javorganizer_"
@@ -602,6 +602,14 @@ class JavOrganizer(_PluginBase):
                 "auth": "bear",
                 "summary": "离线翻译词典包状态、拉取更新与查询测试",
                 "description": "支持 action=status|sync|lookup；从 JavHub translations 分支增量拉取女优/分类/片商/厂牌/标题翻译包并本地 SHA-256 校验缓存",
+            },
+            {
+                "path": "/dismiss_progress",
+                "endpoint": self.api_dismiss_progress,
+                "methods": ["GET", "POST"],
+                "auth": "bear",
+                "summary": "隐藏已完成/异常进度卡片",
+                "description": "记录已确认忽略的批量离线或手动整理进度卡片时间戳，下次新任务启动时自动恢复展示",
             },
         ]
 
@@ -7014,6 +7022,50 @@ class JavOrganizer(_PluginBase):
         st = dp.get_status() if dp else {"enabled": False, "ready": False}
         return {"ok": True, **st}
 
+    def _load_dismissed_progress(self) -> Dict[str, str]:
+        if not hasattr(self, "_data_dir"):
+            return {}
+        pf = self._data_dir / "progress_dismissed.json"
+        if not pf.is_file():
+            return {}
+        try:
+            data = json.loads(pf.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {str(k): str(v) for k, v in data.items() if k and v}
+        except Exception:
+            pass
+        return {}
+
+    def _save_dismissed_progress(self, target: str, marker: str) -> Dict[str, str]:
+        data = self._load_dismissed_progress()
+        if marker:
+            data[str(target)] = str(marker)
+        if hasattr(self, "_data_dir"):
+            try:
+                self._data_dir.mkdir(parents=True, exist_ok=True)
+                pf = self._data_dir / "progress_dismissed.json"
+                tmp = pf.with_name(f"{pf.name}.{os.getpid()}.tmp")
+                tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(tmp, pf)
+            except Exception:
+                pass
+        return data
+
+    def api_dismiss_progress(self, target: str = "all") -> Dict[str, Any]:
+        act = str(target or "all").strip().lower()
+        if act in ("batch_offline", "all"):
+            bo_mgr = getattr(self, "_batch_offline", None)
+            if bo_mgr is None and hasattr(self, "_data_dir"):
+                bo_mgr = self._build_batch_offline_manager()
+            bo = bo_mgr.get_status() if bo_mgr is not None else {}
+            bo_marker = str(bo.get("updated_at") or "") or "__dismissed__"
+            self._save_dismissed_progress("batch_offline", bo_marker)
+        if act in ("manual", "all"):
+            mr = self._load_manual_status()
+            mr_marker = str(mr.get("updated_at") or "") or "__dismissed__"
+            self._save_dismissed_progress("manual", mr_marker)
+        return {"success": True, "dismissed": self._load_dismissed_progress()}
+
     # ------------------------------------------------------------------
     # Dynamic 115 directory options for UI form
     # ------------------------------------------------------------------
@@ -7152,17 +7204,13 @@ class JavOrganizer(_PluginBase):
 
         nav_tabs = [
             ("base_tab", "基础设置", "mdi-tune-variant"),
-            ("qb_tab", "qB 与本地入库", "mdi-folder-move-outline"),
-            ("cloud115_tab", "115 网盘", "mdi-cloud-outline"),
+            ("ingest_tab", "入库入口", "mdi-folder-move-outline"),
             ("naming_tab", "输出命名", "mdi-format-letter-case"),
             ("scrape_ai_tab", "刮削与翻译", "mdi-translate"),
             ("artwork_sub_tab", "封面与字幕", "mdi-image-multiple-outline"),
             ("external_tab", "外部联动", "mdi-connection"),
-            ("mteam_tab", "馒头与清理", "mdi-download-box-outline"),
+            ("mteam_tab", "馒头与删种", "mdi-download-box-outline"),
             ("tools_tab", "手动工具", "mdi-wrench-outline"),
-            ("offline_tab", "115 批量离线", "mdi-cloud-upload-outline"),
-            ("dedup_tab", "去重与清理", "mdi-broom"),
-            ("tgbot_tab", "TG 机器人", "mdi-robot-outline"),
         ]
 
         preview_cards = [
@@ -7200,16 +7248,10 @@ class JavOrganizer(_PluginBase):
         ]
 
         base_tab_panel = [
-            *_section_header("基础设置", "管理插件主开关、输出命名后缀、默认目标入库目录及海外站点代理策略。"),
+            *_section_header("基础设置", "管理插件主开关、输出命名后缀、默认目标目录、代理及目标文件冲突策略。"),
             _row(
-                _switch("enabled", "启用插件", md=3),
-                _switch("preserve_suffix", "保留特征后缀 (-LTX/-UC/-C)", md=3),
-                _switch("mirror_local_media", "镜像写入本地 /媒体库（115 模式）", md=3),
-                _switch("use_mp_proxy", "复用 MP 系统代理", md=3),
-            ),
-            _row(
-                _field("VCombobox", "target_115_root", "默认目标入库目录", md=6, items=dir_options, hint="115 或本地入库未命中特征规则时的兜底目录，可下拉选择或手填", persistentHint=True),
-                _field("VTextField", "proxy", "自定义代理地址", md=6, placeholder="http://127.0.0.1:7890", hint="关闭「复用 MP 系统代理」时生效", persistentHint=True),
+                _field("VCombobox", "target_115_root", "默认目标入库目录", md=6, items=dir_options, hint="未命中下方特征规则时的兜底入库目录，可下拉选择或手填", persistentHint=True),
+                _field("VTextField", "proxy", "自定义代理地址（可选）", md=6, placeholder="http://127.0.0.1:7890", hint="关闭「复用 MP 系统代理」时生效", persistentHint=True),
             ),
             _row(
                 _field(
@@ -7224,7 +7266,7 @@ class JavOrganizer(_PluginBase):
                         {"title": "跳过入库并将源文件移至指定目录", "value": "move_dup"},
                         {"title": "覆盖替换目标视频", "value": "overwrite"},
                     ],
-                    hint="qB/本地自动整理时若目标目录已存在同名视频的处理方式",
+                    hint="qB / 本地 / 115 自动整理遇目标目录已有同名视频时的处理方式",
                     persistentHint=True,
                 ),
                 _field(
@@ -7234,119 +7276,153 @@ class JavOrganizer(_PluginBase):
                     md=6,
                     items=dir_options,
                     placeholder="/媒体库/小姐姐/重复待处理 或 /LTX999去重",
-                    hint="当选择「同大小跳过 / 跳过入库并将源文件移至指定目录」时，遇到同大小重复文件将自动移入此目录（支持本地或 115 路径）",
+                    hint="选择移入去重目录时生效，支持本地或 115 路径",
                     persistentHint=True,
                 ),
+            ),
+            {"component": "VDivider", "props": {"class": "my-3"}},
+            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "核心开关（鼠标悬停 ? 可查看说明）"},
+            _row(
+                _switch("enabled", "启用插件", md=3, tip="总开关：控制自动监控与服务端定时任务"),
+                _switch("preserve_suffix", "保留特征后缀 (-LTX/-UC/-C)", md=3, tip="保留源文件名中的 -LTX / -UC / -C 等特征后缀"),
+                _switch("mirror_local_media", "镜像写入本地 /媒体库", md=3, tip="115 入库时同步写入本地 NFO/封面镜像以配合 OneSTRM"),
+                _switch("use_mp_proxy", "复用 MP 系统代理", md=3, tip="访问海外刮削站与 GitHub 时优先复用 MoviePilot 全局代理"),
             ),
         ]
 
-        qb_tab_panel = [
-            *_section_header("qB 与本地入库", "支持「115 网盘」与「纯本地存储（无 115）」两种目标模式；配置本地监测目录与特征分流规则。"),
-            _row(
-                _field(
-                    "VSelect",
-                    "target_storage",
-                    "入库存储位置",
-                    md=6,
-                    items=storage_options,
-                    hint="没有 115 网盘请选择「本地存储」；已配置 115 网盘 / 115网盘Plus 等云存储可直接在此选择",
-                    persistentHint=True,
-                ),
-                _field(
-                    "VSelect",
-                    "local_transfer_mode",
-                    "本地整理方式",
-                    md=6,
-                    items=[
-                        {"title": "硬链接 (link，不占双份空间，推荐)", "value": "link"},
-                        {"title": "移动 (move，节省空间并清理源文件)", "value": "move"},
-                        {"title": "复制 (copy，保留源文件)", "value": "copy"},
-                        {"title": "软链接 (softlink)", "value": "softlink"},
-                    ],
-                    hint="仅在入库存储为「本地存储」时生效；跨磁盘硬链接失败时会自动降级为复制",
-                    persistentHint=True,
-                ),
-            ),
-            _row(
-                _field(
-                    "VSelect",
-                    "qb_downloaders",
-                    "qBittorrent 下载器",
-                    md=12,
-                    items=qb_options,
-                    multiple=True,
-                    chips=True,
-                    closableChips=True,
-                    clearable=True,
-                    hint="留空则优先使用 MoviePilot 中设为「默认」的 qB；多选时馒头推种按负载分配，每个种子仅发往一个下载器",
-                    persistentHint=True,
-                ),
-            ),
-            _row(
-                _field(
-                    "VPathField",
-                    "watch_local_dirs",
-                    "qB / 本地待整理目录",
-                    md=12,
-                    storage="local",
-                    placeholder="/pt/小姐姐/",
-                    hint="可点击文件夹浏览 MP 容器内目录，也可手填（多目录逗号分隔）；建议 MP 目录设置中该目录媒体类型设为「全部」",
-                    persistentHint=True,
-                ),
-            ),
-            _row(
-                _switch("local_watch_enabled", "启用本地目录定时扫描整理", md=3),
-                _field("VTextField", "local_watch_interval", "本地扫描间隔(分钟)", md=3, type="number"),
-                _field("VTextField", "local_watch_item_delay", "单部刮削间隔(秒)", md=3, type="number", placeholder="0", hint="每整理完一部后的等待秒数，0 为不等待", persistentHint=True),
-                _switch("local_watch_run_once", "保存后立即扫描一次本地目录", md=3),
-            ),
-            _row(
-                _field(
-                    "VTextarea",
-                    "routing_rules",
-                    "特征自动分流规则（115 与本地通用）",
-                    md=12,
-                    rows=5,
-                    hint="每行一条：条件 => 目标目录，支持 leak / uncensored / cracked / chinese / fc2 / amateur / 4k 及 {brand}/{actor}/{studio}/{year}",
-                    persistentHint=True,
-                ),
-            ),
-        ]
-
-        cloud115_tab_panel = [
-            *_section_header("115 网盘", "配置 115 转存目录自动整理、云端秒移与生活事件防风控监听。"),
-            _row(
-                _switch("cloud115_enabled", "启用 115 转存监控", md=3),
-                _switch("cloud115_clean_empty", "移动后清理空目录", md=3),
-                _field(
-                    "VSelect",
-                    "cloud115_mode",
-                    "115 整理方式",
-                    md=3,
-                    items=[
-                        {"title": "云端秒移 (move)", "value": "move"},
-                        {"title": "云端复制 (copy)", "value": "copy"},
-                    ],
-                ),
-                _field("VTextField", "cloud115_interval", "监控间隔(分钟)", md=3, type="number"),
-            ),
-            _row(
-                _field("VCombobox", "cloud115_watch_dirs", "115 转存监控目录", md=5, items=dir_options, placeholder="/云下载（多个用逗号分隔）"),
-                _field("VTextField", "cloud115_exclude_dirs", "监控排除子目录", md=4, placeholder="remux,4k特效remux,纪录片,种子文件"),
-                _switch("cloud115_clean_junk", "清理广告垃圾文件", md=3),
-            ),
-            _row(
-                _field(
-                    "VTextField",
-                    "cloud115_cookie",
-                    "115 Cookie（可选）",
-                    md=12,
-                    type="password",
-                    autocomplete="new-password",
-                    placeholder="CID=xxx; KID=xxx; SEID=xxx; UID=xxx",
-                    hint="填写后优先启用生活事件驱动并按 15 分钟保底扫描，多余空格会自动清理",
-                    persistentHint=True,
-                ),
+        ingest_tab_panel = [
+            *_section_header("入库入口", "统一配置「qB / 本地目录」与「115 转存监控」双入口及特征自动分流规则。"),
+            _panels(
+                "_exp_ingest",
+                [
+                    (
+                        "qB 与本地目录监控（支持 115 / 纯本地双目标）",
+                        "mdi-folder-download-outline",
+                        [
+                            _row(
+                                _field(
+                                    "VSelect",
+                                    "target_storage",
+                                    "入库存储位置",
+                                    md=6,
+                                    items=storage_options,
+                                    hint="支持 MoviePilot 已配置的 115 网盘 / 115网盘Plus 或纯本地存储",
+                                    persistentHint=True,
+                                ),
+                                _field(
+                                    "VSelect",
+                                    "local_transfer_mode",
+                                    "本地整理方式",
+                                    md=6,
+                                    items=[
+                                        {"title": "硬链接 (link，不占双份空间，推荐)", "value": "link"},
+                                        {"title": "移动 (move，节省空间并清理源文件)", "value": "move"},
+                                        {"title": "复制 (copy，保留源文件)", "value": "copy"},
+                                        {"title": "软链接 (softlink)", "value": "softlink"},
+                                    ],
+                                    hint="仅目标存储为「本地存储」时生效；跨盘硬链接失败自动降级复制",
+                                    persistentHint=True,
+                                ),
+                            ),
+                            _row(
+                                _field(
+                                    "VSelect",
+                                    "qb_downloaders",
+                                    "qBittorrent 下载器（可选）",
+                                    md=6,
+                                    items=qb_options,
+                                    multiple=True,
+                                    chips=True,
+                                    closableChips=True,
+                                    clearable=True,
+                                    hint="留空自动采用 MP 默认 qB；多选时按负载自动分配",
+                                    persistentHint=True,
+                                ),
+                                _field(
+                                    "VPathField",
+                                    "watch_local_dirs",
+                                    "qB / 本地待整理目录",
+                                    md=6,
+                                    storage="local",
+                                    placeholder="/pt/小姐姐/",
+                                    hint="多目录用英文逗号分隔；建议 MP 目录媒体类型设为「全部」",
+                                    persistentHint=True,
+                                ),
+                            ),
+                            _row(
+                                _field("VTextField", "local_watch_interval", "本地扫描间隔（分钟）", md=6, type="number"),
+                                _field("VTextField", "local_watch_item_delay", "单部刮削间隔（秒）", md=6, type="number", placeholder="0"),
+                            ),
+                            {"component": "VDivider", "props": {"class": "my-3"}},
+                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "本地目录监控开关"},
+                            _row(
+                                _switch("local_watch_enabled", "启用本地目录定时扫描整理", md=6, tip="定时扫描上方本地目录并自动刮削整理入库（无需依赖 MP 转移链）"),
+                                _switch("local_watch_run_once", "保存后立即扫描一次本地目录", md=6, tip="保存设置后立即在后台扫描一次上述本地目录", color="success"),
+                            ),
+                        ],
+                    ),
+                    (
+                        "115 转存监控与防风控",
+                        "mdi-cloud-outline",
+                        [
+                            _row(
+                                _field(
+                                    "VSelect",
+                                    "cloud115_mode",
+                                    "115 整理方式",
+                                    md=4,
+                                    items=[
+                                        {"title": "云端秒移 (move)", "value": "move"},
+                                        {"title": "云端复制 (copy)", "value": "copy"},
+                                    ],
+                                ),
+                                _field("VTextField", "cloud115_interval", "监控间隔（分钟）", md=4, type="number"),
+                                _field("VTextField", "cloud115_upload_delay", "115 文件上传间隔（秒）", md=4, type="number", placeholder="0.5"),
+                            ),
+                            _row(
+                                _field("VCombobox", "cloud115_watch_dirs", "115 转存监控目录", md=6, items=dir_options, placeholder="/云下载（多个用逗号分隔）"),
+                                _field("VTextField", "cloud115_exclude_dirs", "监控排除子目录", md=6, placeholder="remux,4k特效remux,纪录片,种子文件"),
+                            ),
+                            _row(
+                                _field(
+                                    "VTextField",
+                                    "cloud115_cookie",
+                                    "115 Cookie（可选）",
+                                    md=12,
+                                    type="password",
+                                    autocomplete="new-password",
+                                    placeholder="CID=xxx; KID=xxx; SEID=xxx; UID=xxx",
+                                    hint="留空自动尝试复用 MP 已配置的 u115 / 115网盘Plus Cookie；填写后可启用生活事件及批量离线",
+                                    persistentHint=True,
+                                ),
+                            ),
+                            {"component": "VDivider", "props": {"class": "my-3"}},
+                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "115 监控与清理开关（鼠标悬停 ? 可查看说明）"},
+                            _row(
+                                _switch("cloud115_enabled", "启用 115 转存监控", md=4, tip="开启后定时/生活事件扫描 /云下载 等转存目录自动入库"),
+                                _switch("cloud115_clean_empty", "移动后清理空目录", md=4, tip="移走视频与字幕后自动清理无视频空壳或仅含元数据目录"),
+                                _switch("cloud115_clean_junk", "清理广告垃圾文件", md=4, tip="跳过推广小视频(<50MB)并清理 .mht/.chm/.apk/.url 等垃圾文件"),
+                            ),
+                        ],
+                    ),
+                    (
+                        "特征自动分流规则（115 与本地通用）",
+                        "mdi-source-branch",
+                        [
+                            _row(
+                                _field(
+                                    "VTextarea",
+                                    "routing_rules",
+                                    "特征分流规则",
+                                    md=12,
+                                    rows=6,
+                                    hint="每行一条：条件 => 目标目录；支持 domestic / leak / cracked / uncensored / chinese / fc2 / amateur / 4k 及 {brand}/{actor}/{studio}/{year}",
+                                    persistentHint=True,
+                                ),
+                            ),
+                        ],
+                    ),
+                ],
             ),
         ]
 
@@ -7454,11 +7530,6 @@ class JavOrganizer(_PluginBase):
                                 "text": dp_alert_text,
                             },
                             _row(
-                                _switch("dict_pack_enabled", "启用离线翻译词典包", md=4),
-                                _switch("dict_pack_auto_update", "每24小时自动检查更新", md=4),
-                                _switch("dict_pack_sync_now", "保存后立即拉取/更新", md=4),
-                            ),
-                            _row(
                                 _field(
                                     "VTextField",
                                     "dict_pack_url",
@@ -7469,14 +7540,27 @@ class JavOrganizer(_PluginBase):
                                     persistentHint=True,
                                 ),
                             ),
+                            {"component": "VDivider", "props": {"class": "my-3"}},
+                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "词典同步开关（鼠标悬停 ? 可查看说明）"},
+                            _row(
+                                _switch("dict_pack_enabled", "启用离线翻译词典包", md=4, tip="开启后离线毫秒级转换女优名、分类标签、片商、厂牌与缓存标题"),
+                                _switch("dict_pack_auto_update", "每24小时自动检查更新", md=4, tip="每 24 小时比对上游 version.txt 与 SHA-256 增量更新"),
+                                _switch("dict_pack_sync_now", "保存后立即拉取/更新", md=4, tip="保存配置后立刻触发一次词典同步", color="success"),
+                            ),
                         ],
                     ),
                 ],
             ),
         ]
 
+        cur_cfg = getattr(self, "_config", None) or {}
+        tg_bot_obj = getattr(self, "_tg_bot", None)
+        tg_is_active = bool(tg_bot_obj is not None and bool(cur_cfg.get("tg_bot_enabled", False)))
+        tg_cmd_str = str(cur_cfg.get("tg_bot_command") or "/lx").strip() or "/lx"
+        tg_prog_min = int(cur_cfg.get("tg_bot_progress_interval", 30) or 0)
+
         artwork_sub_tab_panel = [
-            *_section_header("封面与字幕", "配置竖版海报角标样式、自定义字体预览，以及 4 级中文字幕自动同步策略。"),
+            *_section_header("封面与字幕", "配置竖版海报角标样式、可选样品剧照下载，以及 4 级中文字幕自动同步与音轨校轴。"),
             _panels(
                 "_exp_artwork",
                 [
@@ -7485,29 +7569,12 @@ class JavOrganizer(_PluginBase):
                         "mdi-palette-swatch",
                         [
                             _row(
-                                _switch("watermark_enabled", "启用封面角标", md=4),
-                                _switch("watermark_thumb", "缩略图同步打标", md=4),
-                                _switch("watermark_crack_model", "区分破解模型(LTX等)", md=4),
-                            ),
-                            _row(
-                                _switch("extrafanart_enabled", "下载样品剧照 (extrafanart)", md=6),
-                                _field(
-                                    "VTextField",
-                                    "extrafanart_max",
-                                    "每部最多下载剧照张数",
-                                    md=6,
-                                    type="number",
-                                    hint="保存到 extrafanart/fanart1..N.jpg 供 Emby 艺术图展示（建议 4~6 张，115 模式会增加对应上传请求）",
-                                    persistentHint=True,
-                                ),
-                            ),
-                            _row(
-                                _field("VSelect", "watermark_style", "水印风格", md=6, items=[{"title": s["title"], "value": s["id"]} for s in WATERMARK_STYLES]),
+                                _field("VSelect", "watermark_style", "水印风格", md=3, items=[{"title": s["title"], "value": s["id"]} for s in WATERMARK_STYLES]),
                                 _field(
                                     "VSelect",
                                     "watermark_position",
                                     "水印位置",
-                                    md=6,
+                                    md=3,
                                     items=[
                                         {"title": "左上角", "value": "top_left"},
                                         {"title": "右上角", "value": "top_right"},
@@ -7515,73 +7582,157 @@ class JavOrganizer(_PluginBase):
                                         {"title": "右下角", "value": "bottom_right"},
                                     ],
                                 ),
-                            ),
-                            _row(
-                                _field("VSelect", "watermark_font", "角标字体", md=6, items=[{"title": f["title"], "value": f["id"]} for f in WATERMARK_FONTS]),
+                                _field("VSelect", "watermark_font", "角标字体", md=3, items=[{"title": f["title"], "value": f["id"]} for f in WATERMARK_FONTS]),
                                 _field(
                                     "VCombobox",
                                     "watermark_custom_font",
                                     "自定义字体路径",
-                                    md=6,
+                                    md=3,
                                     items=list_custom_font_files(),
                                     placeholder="/config/plugins/JavOrganizer/fonts/myfont.ttf",
                                     clearable=True,
-                                    hint="将 .ttf/.otf/.ttc 放入 /config/plugins/JavOrganizer/fonts/ 后可直接下拉选择",
+                                ),
+                            ),
+                            {"component": "VDivider", "props": {"class": "my-3"}},
+                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "角标渲染选项"},
+                            _row(
+                                _switch("watermark_enabled", "启用封面角标", md=4, tip="在竖版海报上叠加中字/LTX/4K 等角标"),
+                                _switch("watermark_thumb", "缩略图同步打标", md=4, tip="生成 Emby 横版缩略图时同步渲染角标"),
+                                _switch("watermark_crack_model", "区分破解模型(LTX等)", md=4, tip="LTX 等破解作品角标直接显示 LTX 字样而非通用「破解」"),
+                            ),
+                            {"component": "VDivider", "props": {"class": "my-3"}},
+                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "点击下方任意角标卡片即可切换选中并实时预览："},
+                            {"component": "VRow", "props": {"dense": True}, "content": preview_cards},
+                        ],
+                    ),
+                    (
+                        "样品剧照下载 (extrafanart)",
+                        "mdi-image-multiple",
+                        [
+                            _row(
+                                _field(
+                                    "VTextField",
+                                    "extrafanart_max",
+                                    "每部最多下载剧照张数",
+                                    md=12,
+                                    type="number",
+                                    hint="保存到 extrafanart/fanart1..N.jpg 供 Emby 艺术图展示（建议 4~6 张，上限 12；115 模式会增加对应上传请求）",
                                     persistentHint=True,
                                 ),
                             ),
-                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2 mt-2"}, "text": "点击下方任意角标卡片即可切换选中并实时预览："},
-                            {"component": "VRow", "props": {"dense": True}, "content": preview_cards},
+                            {"component": "VDivider", "props": {"class": "my-3"}},
+                            _row(
+                                _switch("extrafanart_enabled", "下载样品剧照 (extrafanart)", md=6, tip="从刮削源下载官方样品剧照（大批量整理 115 建议按需开启）"),
+                            ),
+                        ],
+                    ),
+                    (
+                        "中文字幕自动同步（4 级多源 + 免安装音轨校轴）",
+                        "mdi-subtitles-outline",
+                        [
+                            _row(
+                                _field("VTextField", "opensubtitles_api_key", "OpenSubtitles API Key（可选）", md=4, type="password", autocomplete="new-password", placeholder="免费 Api-Key"),
+                                _field("VTextField", "subdl_api_key", "SubDL API Key（可选）", md=4, type="password", autocomplete="new-password", placeholder="免费 API Key"),
+                                _field("VPathField", "local_sub_dir", "本地字幕库目录（可选）", md=4, storage="local", placeholder="/pt/subtitles（优先匹配）"),
+                            ),
+                            {"component": "VDivider", "props": {"class": "my-3"}},
+                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "① 字幕源开关"},
+                            _row(
+                                _switch("sub_enabled", "同步下载中文字幕", md=4, tip="整理时自动搜索匹配与视频时长一致的高分中文字幕"),
+                                _switch("sub_thunder", "迅雷 CID/番号字幕", md=4, tip="查询迅雷云字幕接口"),
+                                _switch("sub_subtitlecat", "SubtitleCat 字幕", md=4, tip="优先抓取原生中字并按点赞与时长筛选"),
+                            ),
+                            _row(
+                                _switch("sub_opensubtitles", "OpenSubtitles 字幕", md=4, tip="需配合免费 OpenSubtitles API Key 使用"),
+                                _switch("sub_subdl", "SubDL 字幕", md=4, tip="需配合免费 SubDL API Key 使用"),
+                            ),
+                            {"component": "VDivider", "props": {"class": "my-3"}},
+                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "② 字幕保护与校轴增强（鼠标悬停 ? 可查看说明）"},
+                            _row(
+                                _switch("sub_skip_if_hardsub", "已有硬字幕跳过在线", md=3, tip="检测到 -C / -UC 等硬字幕后缀或同级自带字幕时跳过在线下载"),
+                                _switch("sub_auto_badge", "字幕命中自动加中字标", md=3, tip="下载到外挂中文字幕时自动补加「中字」角标与 -C 后缀"),
+                                _switch("sub_translate_foreign", "AI 翻译外语字幕", md=3, tip="仅搜到日文/英文字幕时自动调用 AI 译为简体中文"),
+                                _switch("sub_ffsubsync", "本地音轨自动校轴（免安装）", md=3, tip="利用容器内置 ffmpeg + FFT 自动校准片头广告造成的音画偏移"),
+                            ),
                         ],
                     ),
                 ],
             ),
-            {"component": "VDivider", "props": {"class": "my-4"}},
-            {
-                "component": "div",
-                "props": {"class": "d-flex align-center text-subtitle-1 font-weight-bold mb-3"},
-                "content": [
-                    {"component": "VIcon", "props": {"icon": "mdi-subtitles-outline", "color": "primary", "size": "small", "class": "me-2"}},
-                    {"component": "span", "text": "中文字幕自动同步"},
-                ],
-            },
-            _row(
-                _switch("sub_enabled", "同步下载中文字幕", md=4),
-                _switch("sub_thunder", "迅雷 CID/番号字幕", md=4),
-                _switch("sub_subtitlecat", "SubtitleCat 字幕", md=4),
-            ),
-            _row(
-                _switch("sub_opensubtitles", "OpenSubtitles 字幕", md=4),
-                _switch("sub_subdl", "SubDL 字幕", md=4),
-                _switch("sub_skip_if_hardsub", "已有硬字幕(-C/UC)跳过在线", md=4),
-            ),
-            _row(
-                _switch("sub_translate_foreign", "AI 翻译外语字幕", md=4),
-                _switch("sub_auto_badge", "字幕命中自动加「中字」标", md=4),
-                _switch("sub_ffsubsync", "本地整理启用音轨自动校轴（免安装）", md=4),
-            ),
-            _row(
-                _field("VTextField", "opensubtitles_api_key", "OpenSubtitles API Key（可选）", md=6, type="password", autocomplete="new-password", placeholder="开启 OpenSubtitles 时填写免费 Api-Key"),
-                _field("VTextField", "subdl_api_key", "SubDL API Key（可选）", md=6, type="password", autocomplete="new-password", placeholder="开启 SubDL 时填写免费 API Key"),
-            ),
-            _row(
-                _field("VPathField", "local_sub_dir", "本地字幕库目录（可选）", md=12, storage="local", placeholder="/pt/subtitles（优先于在线下载匹配）"),
-            ),
         ]
 
         external_tab_panel = [
-            *_section_header("外部联动", "入库 115 后自动触发 OneSTRM Webhook 生成 .strm，并局部刷新 Emby 与高清女优头像。"),
-            _row(
-                _field("VTextField", "webhook_url", "OneSTRM Webhook", md=12, placeholder="http://172.17.0.1:18003/update_db/moviepilot"),
-            ),
-            _row(
-                _switch("emby_refresh_enabled", "自动刷新 Emby 与女优头像", md=6),
-                _field("VTextField", "emby_refresh_delay", "刷新延迟(秒)", md=6, type="number"),
+            *_section_header("外部联动", "集中配置 OneSTRM 生成 STRM 通知、Emby 局部刷新与独立 Telegram 机器人。"),
+            _panels(
+                "_exp_external",
+                [
+                    (
+                        "OneSTRM Webhook 与 Emby 刷新",
+                        "mdi-emby",
+                        [
+                            _row(
+                                _field("VTextField", "webhook_url", "OneSTRM Webhook", md=8, placeholder="http://172.17.0.1:18003/update_db/moviepilot"),
+                                _field("VTextField", "emby_refresh_delay", "Emby 刷新延迟（秒）", md=4, type="number"),
+                            ),
+                            {"component": "VDivider", "props": {"class": "my-3"}},
+                            _row(
+                                _switch("emby_refresh_enabled", "自动刷新 Emby 与女优头像", md=6, tip="入库或触发 STRM 后自动通知 Emby 局部刷新并推送女优高清头像"),
+                            ),
+                        ],
+                    ),
+                    (
+                        "独立 TG 机器人（远程离线 · 进度播报 · 精简日志）",
+                        "mdi-robot-outline",
+                        [
+                            {
+                                "component": "VAlert",
+                                "props": {
+                                    "type": "success" if tg_is_active else "info",
+                                    "variant": "tonal",
+                                    "density": "compact",
+                                    "class": "mb-3 text-body-2",
+                                    "title": "TG 机器人轮询运行中" if tg_is_active else "TG 机器人未启用",
+                                },
+                                "text": (
+                                    f"监听指令：{tg_cmd_str} · 定时进度播报："
+                                    + (f"每 {tg_prog_min} 分钟" if (bool(cur_cfg.get("tg_bot_progress_enabled", True)) and tg_prog_min > 0) else "已关闭")
+                                    if tg_is_active
+                                    else "填写下方 Bot Token 与 Chat ID 并开启开关保存后，即可在 Telegram 中直接提交离线链接、查看精简日志或控制手动任务。"
+                                ),
+                            },
+                            _row(
+                                _field(
+                                    "VTextField",
+                                    "tg_bot_token",
+                                    "Telegram Bot Token",
+                                    md=4,
+                                    type="password",
+                                    autocomplete="new-password",
+                                    placeholder="123456789:AAxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                ),
+                                _field("VTextField", "tg_bot_chat_ids", "允许的 Chat ID（可选）", md=4, placeholder="多个用英文逗号分隔，留空不限制"),
+                                _field("VTextField", "tg_bot_command", "触发命令", md=2, placeholder="/lx"),
+                                _field("VTextField", "tg_bot_progress_interval", "进度间隔（分）", md=2, type="number", placeholder="30"),
+                            ),
+                            {"component": "VDivider", "props": {"class": "my-3"}},
+                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "机器人开关与测试"},
+                            _row(
+                                _switch("tg_bot_enabled", "启用独立 TG 机器人", md=4, tip="启动长轮询监听 TG 私聊/群消息中的离线链接与控制命令"),
+                                _switch("tg_bot_progress_enabled", "定时推送离线与刮削进度", md=4, tip="批量离线或手动整理运行中每隔设定分钟数推送进度到 TG"),
+                                _switch("tg_bot_test_run_once", "保存后发送 TG 测试消息", md=4, tip="保存设置后向目标 Chat ID 发送一条测试通知验证连通性", color="info"),
+                            ),
+                            {
+                                "component": "VAlert",
+                                "props": {"type": "info", "variant": "tonal", "class": "mt-2 text-body-2", "title": "TG 机器人常用命令"},
+                                "text": "• /lx <链接>（或直接发 ed2k/magnet/.txt/.zip） |  • /status（离线进度）  |  • /manual（手动进度）  |  • /scrape（刮削进度）\n• /rescrape（手动刮削） |  • /stopmanual / /resumemanual  |  • /logs（100行精简日志）  |  • /version / /update",
+                            },
+                        ],
+                    ),
+                ],
             ),
         ]
 
         mteam_tab_panel = [
-            *_section_header("馒头与清理", "控制 M-Team LTX 自动搜索推种过滤条件、并发限流与入库后自动删种。"),
+            *_section_header("馒头与删种", "独立管理 M-Team LTX 自动搜索推种过滤条件、并发限流与入库后 qB 自动删种。"),
             _panels(
                 "_exp_mteam",
                 [
@@ -7590,16 +7741,18 @@ class JavOrganizer(_PluginBase):
                         "mdi-magnify-scan",
                         [
                             _row(
-                                _switch("mteam_enabled", "启用自动滚动拉取", md=3),
-                                _switch("mteam_run_once", "保存后立即拉取一批", md=3),
-                                _switch("mteam_only_free", "仅限 Free / 站免", md=3),
-                                _switch("mteam_only_chinese", "仅限中字标签/标题", md=3),
-                            ),
-                            _row(
                                 _field("VTextField", "mteam_keyword", "搜索关键词", md=3, placeholder="LTX"),
                                 _field("VTextField", "mteam_min_seeders", "最少做种数", md=3, type="number"),
                                 _field("VTextField", "mteam_max_pages", "每次最多翻页", md=3, type="number"),
-                                _field("VTextField", "mteam_interval", "轮询间隔(分钟)", md=3, type="number"),
+                                _field("VTextField", "mteam_interval", "轮询间隔（分钟）", md=3, type="number"),
+                            ),
+                            {"component": "VDivider", "props": {"class": "my-3"}},
+                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "过滤与推种开关（鼠标悬停 ? 可查看说明）"},
+                            _row(
+                                _switch("mteam_enabled", "启用自动滚动拉取", md=3, tip="按轮询间隔自动检索馒头站点并推种至 qB 下载队列"),
+                                _switch("mteam_only_free", "仅限 Free / 站免", md=3, tip="跳过不免费的种子以保护分享率"),
+                                _switch("mteam_only_chinese", "仅限中字标签/标题", md=3, tip="仅抓取自带中字标识的种子"),
+                                _switch("mteam_run_once", "保存后立即拉取一批", md=3, tip="保存配置后立刻在后台执行一轮推种", color="success"),
                             ),
                         ],
                     ),
@@ -7610,12 +7763,13 @@ class JavOrganizer(_PluginBase):
                             _row(
                                 _field("VTextField", "mteam_max_active", "qB 最大同时下载数", md=3, type="number"),
                                 _field("VTextField", "mteam_batch_limit", "单轮最多推送部数", md=3, type="number"),
-                                _field("VTextField", "mteam_max_size_gb", "单部体积上限(GB)", md=3, type="number", hint="填 0 表示不限制体积", persistentHint=True),
-                                _field("VTextField", "mteam_min_free_gb", "/pt 最低剩余空间(GB)", md=3, type="number"),
+                                _field("VTextField", "mteam_max_size_gb", "单部体积上限（GB）", md=2, type="number"),
+                                _field("VTextField", "mteam_min_free_gb", "/pt 最低剩余空间（GB）", md=2, type="number"),
+                                _field("VTextField", "qb_auto_delete_delay", "延迟删种（分钟）", md=2, type="number"),
                             ),
+                            {"component": "VDivider", "props": {"class": "my-3"}},
                             _row(
-                                _switch("qb_auto_delete_enabled", "整理完成后自动删种", md=6),
-                                _field("VTextField", "qb_auto_delete_delay", "延迟删种(分钟)", md=6, type="number"),
+                                _switch("qb_auto_delete_enabled", "整理完成后自动删种", md=6, tip="JavOrganizer 推送的种子整理入库成功并做种达到延迟分钟后自动从 qB 移除"),
                             ),
                         ],
                     ),
@@ -7624,12 +7778,12 @@ class JavOrganizer(_PluginBase):
         ]
 
         tools_tab_panel = [
-            *_section_header("手动工具", "对本地或 115 目录执行单部/批量整理入库（按特征分流与命名规则移动、重命名、清理旧目录与刷新），或断点批量 AI 重译历史库。"),
+            *_section_header("手动工具", "按需展开工具面板：手动整理/原地补缺/失败补传、115 批量离线、库内去重与空目录清理、批量 AI 重译。"),
             _panels(
                 "_exp_tools",
                 [
                     (
-                        "手动指定目录整理入库（支持本地 / 115）",
+                        "手动指定目录整理 / 原地重刮 / 补传与中止",
                         "mdi-folder-refresh-outline",
                         [
                             _row(
@@ -7640,20 +7794,12 @@ class JavOrganizer(_PluginBase):
                                     md=12,
                                     rows=2,
                                     placeholder="/云下载/临时目录 或 /媒体库/小姐姐/岛国AV/有码中字/ABF-399",
-                                    hint="支持单个影片、单个目录或父目录批量（一行一个，最多递归3层）；自动按当前分流与命名规则移动/重命名入库并清理旧源目录",
+                                    hint="支持单个影片、单个目录或父目录批量（一行一个，最多递归3层）；按当前分流与命名规则整理入库",
                                     persistentHint=True,
                                 ),
                             ),
                             _row(
-                                _field(
-                                    "VTextField",
-                                    "manual_rescrape_number",
-                                    "强制指定番号（可选）",
-                                    md=4,
-                                    placeholder="留空自动识别，如 ABF-399",
-                                    hint="仅单影片无法自动识别番号时填写",
-                                    persistentHint=True,
-                                ),
+                                _field("VTextField", "manual_rescrape_number", "强制指定番号（可选）", md=4, placeholder="留空自动识别，如 ABF-399"),
                                 _field(
                                     "VSelect",
                                     "manual_rescrape_forced_tag",
@@ -7667,8 +7813,6 @@ class JavOrganizer(_PluginBase):
                                         {"title": "普通无码（移至无码目录）", "value": "uncensored"},
                                         {"title": "补标中字（叠加中字标签与 -C 后缀）", "value": "chinese"},
                                     ],
-                                    hint="如文件名未写特征时可手动指定，默认留空自动识别",
-                                    persistentHint=True,
                                 ),
                                 _field(
                                     "VSelect",
@@ -7683,8 +7827,6 @@ class JavOrganizer(_PluginBase):
                                         {"title": "仅刷新目标封面与 NFO", "value": "refresh"},
                                         {"title": "覆盖替换目标视频", "value": "overwrite"},
                                     ],
-                                    hint="若目标目录已存在同名视频时的动作",
-                                    persistentHint=True,
                                 ),
                             ),
                             _row(
@@ -7692,14 +7834,14 @@ class JavOrganizer(_PluginBase):
                                 _field("VTextField", "cloud115_upload_delay", "115 文件上传间隔（秒）", md=6, type="number", placeholder="0.5", hint="同部影片 NFO / 封面 / 剧照 / 字幕间的上传间隔（默认 0.5 秒）", persistentHint=True),
                             ),
                             {"component": "VDivider", "props": {"class": "my-3"}},
-                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "① 封面、Emby 联动与执行频率"},
+                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "基础选项（鼠标悬停 ? 可查看说明）"},
                             _row(
                                 _switch("manual_rescrape_refresh_artwork", "重下封面并重绘角标", md=4, tip="重新下载海报与横图并按当前角标样式重绘"),
                                 _switch("manual_rescrape_sync_emby", "同步刷新 Emby 与头像", md=4, tip="整理完成后触发 Emby 局部刷新并同步女优高清头像"),
                                 _switch("manual_rescrape_run_once", "保存后立即执行整理", md=4, tip="保存配置后立即在后台启动本次手动整理任务", color="success"),
                             ),
                             {"component": "VDivider", "props": {"class": "my-3"}},
-                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "② 原地重刮 / 补缺模式（不移动原目录）"},
+                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "原地重刮 / 补缺模式（不移动原目录）"},
                             _row(
                                 _switch("manual_rescrape_in_place", "原地重刮", md=3, tip="仅更新封面、NFO 与字幕，不移动或重命名视频文件"),
                                 _switch("manual_rescrape_fill_missing", "原地重刮仅补缺", md=3, tip="已有 .nfo 与封面时跳过；若开启剧照且缺 extrafanart 也会自动补全"),
@@ -7707,7 +7849,7 @@ class JavOrganizer(_PluginBase):
                                 _switch("manual_rescrape_sub_only", "仅下载字幕", md=3, tip="仅补下中文字幕，不重刮封面与 NFO，不移动或重命名视频"),
                             ),
                             {"component": "VDivider", "props": {"class": "my-3"}},
-                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "③ 失败补传、断点恢复与任务中止（保存生效）"},
+                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "任务控制与补传"},
                             _row(
                                 _switch(
                                     "manual_retry_pending_uploads",
@@ -7728,6 +7870,65 @@ class JavOrganizer(_PluginBase):
                         ],
                     ),
                     (
+                        "115 批量离线入库（ed2k / 磁力 · 流控断点）",
+                        "mdi-cloud-upload-outline",
+                        [
+                            _row(
+                                _field("VCombobox", "batch_offline_target_dir", "115 离线转存目录（可选）", md=6, items=dir_options, placeholder="留空默认与「入库入口 -> 115 转存监控目录」一致"),
+                                _field("VTextField", "batch_offline_keywords", "关键词筛选（可选，逗号分隔）", md=6, placeholder="如：LTX,破解,中字（留空不筛选）"),
+                            ),
+                            _row(
+                                _field("VTextarea", "batch_offline_links", "粘贴离线链接（每行一条，可选）", md=12, rows=3, placeholder="ed2k://|file|...\nmagnet:?xt=urn:btih:..."),
+                            ),
+                            _row(
+                                _field("VPathField", "batch_offline_file", "或选择 .txt / .zip 链接文件（可选）", md=8, storage="local", placeholder="/config/plugins/JavOrganizer/links.zip"),
+                                _field("VTextField", "batch_offline_zip_pwd", "ZIP 解压密码（可选）", md=4, type="password", autocomplete="new-password", placeholder="无密码可留空"),
+                            ),
+                            _row(
+                                _field("VTextField", "batch_offline_batch_size", "每批链接数（1~100）", md=4, type="number"),
+                                _field("VTextField", "batch_offline_cooldown", "批次间隔冷却（秒）", md=4, type="number"),
+                                _field(
+                                    "VSelect",
+                                    "batch_offline_action",
+                                    "保存后批量离线操作",
+                                    md=4,
+                                    items=[
+                                        {"title": "不操作（保持当前状态）", "value": "none"},
+                                        {"title": "保存后启动 / 继续断点", "value": "start"},
+                                        {"title": "仅导入去重队列暂不启动", "value": "import"},
+                                        {"title": "暂停当前批量任务", "value": "pause"},
+                                        {"title": "重置并清空当前队列", "value": "reset"},
+                                    ],
+                                ),
+                            ),
+                            {"component": "VDivider", "props": {"class": "my-3"}},
+                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "离线去重与通知选项"},
+                            _row(
+                                _switch("batch_offline_ed2k_only", "仅提交 ed2k 链接", md=4, tip="过滤磁力只保留秒离线率更高的 ed2k"),
+                                _switch("batch_offline_dedup", "包内 + 已有库双重去重", md=4, tip="包内按番号留最优版本并排除库内已入库影片"),
+                                _switch("batch_offline_notify", "CK 失效 / 进度通知", md=4, tip="Cookie 失效、风控或离线完成时推送告警通知"),
+                            ),
+                        ],
+                    ),
+                    (
+                        "库内去重与空目录清理（本地 / 115）",
+                        "mdi-broom",
+                        [
+                            _row(
+                                _field("VCombobox", "dedup_scan_dir", "扫描去重目录（本地 / 115）", md=6, items=dir_options, placeholder="/媒体库/小姐姐/岛国AV/无码破解（支持多目录逗号分隔）"),
+                                _field("VTextField", "dedup_115_delay", "115 请求间隔（秒）", md=3, type="number", placeholder="0.5"),
+                                _field("VTextField", "dedup_max_dirs", "115 单次最多扫描目录数", md=3, type="number", placeholder="200"),
+                            ),
+                            {"component": "VDivider", "props": {"class": "my-3"}},
+                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "清理选项与执行"},
+                            _row(
+                                _switch("dedup_clean_empty_dirs", "清理无视频空目录", md=4, tip="同步清理不含任何视频文件的空目录与残留系统元数据目录"),
+                                _switch("dedup_dry_run", "仅试运行预览", md=4, tip="只扫描统计不实际删除，并缓存结果 2 小时"),
+                                _switch("dedup_run_once", "保存后立即执行去重清理", md=4, tip="保存配置后立即在后台启动去重与空目录清理", color="success"),
+                            ),
+                        ],
+                    ),
+                    (
                         "批量 AI 重译历史库（含缺简介补刮）",
                         "mdi-auto-fix",
                         [
@@ -7736,224 +7937,27 @@ class JavOrganizer(_PluginBase):
                                     "VTextField",
                                     "batch_retranslate_since",
                                     "起始入库时间 (since)",
-                                    md=6,
+                                    md=12,
                                     placeholder="2026-12-01 19:30:00",
                                     hint="仅处理该时间之后整理成功的影片",
                                     persistentHint=True,
                                 ),
-                                _switch("batch_retranslate_rescrape_missing", "缺简介时尝试补刮", md=3),
-                                _switch("batch_retranslate_upload_115", "同步覆盖 115 NFO", md=3),
+                            ),
+                            {"component": "VDivider", "props": {"class": "my-3"}},
+                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "重译选项与执行"},
+                            _row(
+                                _switch("batch_retranslate_rescrape_missing", "缺简介尝试补刮", md=4, tip="老条目缺失剧情简介时尝试补刮并翻译"),
+                                _switch("batch_retranslate_upload_115", "同步覆盖 115 NFO", md=4, tip="重译后同步覆盖云端 115 .nfo 文件"),
+                                _switch("batch_retranslate_sync_emby", "同步更新 Emby 元数据", md=4, tip="写完 NFO 后触发 Emby 刷新标题与简介"),
                             ),
                             _row(
-                                _switch("batch_retranslate_sync_emby", "同步更新 Emby 元数据", md=4),
-                                _switch("batch_retranslate_reset_checkpoint", "清空断点从头重译", md=4),
-                                _switch("batch_retranslate_run_once", "保存后立即启动批量重译", md=4),
+                                _switch("batch_retranslate_reset_checkpoint", "清空断点从头重译", md=6, tip="忽略上次进度游标，按起始时间重新全部重译"),
+                                _switch("batch_retranslate_run_once", "保存后立即启动批量重译", md=6, tip="保存后在后台启动断点续跑重译", color="success"),
                             ),
                         ],
                     ),
                 ],
             ),
-        ]
-
-        offline_tab_panel = [
-            *_section_header("115 批量离线入库", "支持粘贴 ed2k / 磁力链接或选择 .txt / .zip 压缩包，自动双重去重、分批提交与流控断点续跑。"),
-            _row(
-                _field(
-                    "VCombobox",
-                    "batch_offline_target_dir",
-                    "115 离线转存目录（可选）",
-                    md=6,
-                    items=dir_options,
-                    placeholder="留空则默认使用「115 网盘 -> 115 转存监控目录」（当前默认 /云下载）",
-                    hint="可下拉选择或手填 115 目录；留空时与「115 网盘」的转存监控目录一致，TG 机器人离线也会同步使用此目录",
-                    persistentHint=True,
-                ),
-                _field(
-                    "VTextField",
-                    "batch_offline_keywords",
-                    "关键词筛选（可选，多个用逗号分隔）",
-                    md=6,
-                    placeholder="如：LTX,破解,中字（留空不筛选）",
-                    hint="仅保留文件名或链接中包含任意关键词的条目（不区分大小写）；同时适用于批量离线与 TG 机器人",
-                    persistentHint=True,
-                ),
-            ),
-            _row(
-                _field(
-                    "VTextarea",
-                    "batch_offline_links",
-                    "粘贴离线链接（每行一条，可选）",
-                    md=12,
-                    rows=4,
-                    placeholder="ed2k://|file|...\nmagnet:?xt=urn:btih:...",
-                    hint="保存启动后将自动清空此输入框；大数据包建议用下方文件/压缩包路径",
-                    persistentHint=True,
-                ),
-            ),
-            _row(
-                _field(
-                    "VPathField",
-                    "batch_offline_file",
-                    "或选择 .txt / .zip 链接文件（可选）",
-                    md=8,
-                    storage="local",
-                    placeholder="/config/plugins/JavOrganizer/links.zip",
-                ),
-                _field(
-                    "VTextField",
-                    "batch_offline_zip_pwd",
-                    "ZIP 解压密码（可选）",
-                    md=4,
-                    type="password",
-                    autocomplete="new-password",
-                    placeholder="无密码可留空",
-                ),
-            ),
-            _row(
-                _switch("batch_offline_ed2k_only", "仅提交秒离线率最高的 ed2k", md=4),
-                _switch("batch_offline_dedup", "包内 + 已有库双重去重", md=4),
-                _switch("batch_offline_notify", "CK 失效 / 进度 TG 通知", md=4),
-            ),
-            _row(
-                _field("VTextField", "batch_offline_batch_size", "每批链接数（1~100）", md=4, type="number"),
-                _field("VTextField", "batch_offline_cooldown", "批次间隔冷却（秒）", md=4, type="number"),
-                _field(
-                    "VSelect",
-                    "batch_offline_action",
-                    "保存后批量离线操作",
-                    md=4,
-                    items=[
-                        {"title": "不操作（保持当前状态）", "value": "none"},
-                        {"title": "保存后启动 / 继续断点", "value": "start"},
-                        {"title": "仅导入去重队列暂不启动", "value": "import"},
-                        {"title": "暂停当前批量任务", "value": "pause"},
-                        {"title": "重置并清空当前队列", "value": "reset"},
-                    ],
-                    hint="操作触发后会自动重置为「不操作」",
-                    persistentHint=True,
-                ),
-            ),
-        ]
-
-        dedup_tab_panel = [
-            *_section_header("库内去重与空目录清理", "递归扫描本地或 115 媒体库，删除同番号且完全同体积的重复视频，并清理不含任何视频文件的空目录。"),
-            _row(
-                _field(
-                    "VCombobox",
-                    "dedup_scan_dir",
-                    "扫描去重目录（本地 / 115）",
-                    md=12,
-                    items=dir_options,
-                    placeholder="/媒体库/小姐姐/岛国AV/无码破解 或 /媒体库/小姐姐",
-                    hint="支持本地路径与 115 网盘路径（可下拉选择或手动填写，多个用逗号分隔）；递归删除同番号同体积重复视频并清理无视频空目录",
-                    persistentHint=True,
-                ),
-            ),
-            _row(
-                _field(
-                    "VTextField",
-                    "dedup_115_delay",
-                    "115 请求间隔（秒）",
-                    md=6,
-                    type="number",
-                    placeholder="0.5",
-                    hint="扫描 115 目录时每次列目录请求的间隔秒数（默认 0.5 秒，防风控）",
-                    persistentHint=True,
-                ),
-                _field(
-                    "VTextField",
-                    "dedup_max_dirs",
-                    "115 单次最多扫描目录数",
-                    md=6,
-                    type="number",
-                    placeholder="200",
-                    hint="限制单次最多扫描的子目录数量以防风控（默认 200，填 0 为不限制）",
-                    persistentHint=True,
-                ),
-            ),
-            _row(
-                _switch("dedup_clean_empty_dirs", "清理不包含视频文件的空目录", md=4),
-                _switch("dedup_dry_run", "仅试运行预览（不实际删除）", md=4),
-                _switch("dedup_run_once", "保存后立即执行去重与空目录清理", md=4),
-            ),
-        ]
-
-        cur_cfg = getattr(self, "_config", None) or {}
-        tg_bot_obj = getattr(self, "_tg_bot", None)
-        tg_is_active = bool(tg_bot_obj is not None and bool(cur_cfg.get("tg_bot_enabled", False)))
-        tg_cmd_str = str(cur_cfg.get("tg_bot_command") or "/lx").strip() or "/lx"
-        tg_prog_min = int(cur_cfg.get("tg_bot_progress_interval", 30) or 0)
-        tgbot_tab_panel = [
-            *_section_header("TG 机器人离线（独立 Bot Token）", "在 Telegram 机器人窗口直接发送磁力/ed2k链接或 .txt/.zip 附件即可自动去重并提交 115 离线，完成后自动回传结果。"),
-            {
-                "component": "VAlert",
-                "props": {
-                    "type": "success" if tg_is_active else "info",
-                    "variant": "tonal",
-                    "density": "compact",
-                    "class": "mb-3 text-body-2",
-                    "title": "TG 机器人轮询运行中" if tg_is_active else "TG 机器人未启用",
-                },
-                "text": (
-                    f"监听指令：{tg_cmd_str} · 定时进度播报："
-                    + (f"每 {tg_prog_min} 分钟" if (bool(cur_cfg.get("tg_bot_progress_enabled", True)) and tg_prog_min > 0) else "已关闭")
-                    if tg_is_active
-                    else "填写下方 Bot Token 与 Chat ID 并开启开关保存后，即可在 Telegram 中直接提交离线链接、查看精简日志或控制手动任务。"
-                ),
-            },
-            _row(
-                _switch("tg_bot_enabled", "启用独立 TG 机器人离线", md=4),
-                _switch("tg_bot_test_run_once", "保存后发送 TG 测试消息", md=4),
-                _field(
-                    "VTextField",
-                    "tg_bot_command",
-                    "触发命令",
-                    md=4,
-                    placeholder="/lx",
-                    hint="私聊直接发链接也会自动离线",
-                    persistentHint=True,
-                ),
-            ),
-            _row(
-                _field(
-                    "VTextField",
-                    "tg_bot_chat_ids",
-                    "允许的 Chat ID（可选）",
-                    md=6,
-                    placeholder="多个用英文逗号分隔，留空不限制",
-                    hint="建议填写你自己的 TG Chat ID 防止他人误触发（测试消息也会发往此处）",
-                    persistentHint=True,
-                ),
-                _field(
-                    "VTextField",
-                    "tg_bot_token",
-                    "Telegram Bot Token",
-                    md=6,
-                    type="password",
-                    autocomplete="new-password",
-                    placeholder="123456789:AAxxxxxxxxxxxxxxxxxxxxxxxxx",
-                    hint="从 @BotFather 获取；自动复用插件代理",
-                    persistentHint=True,
-                ),
-            ),
-            _row(
-                _switch("tg_bot_progress_enabled", "定时推送离线与刮削进度", md=6),
-                _field(
-                    "VTextField",
-                    "tg_bot_progress_interval",
-                    "进度推送间隔（分钟）",
-                    md=6,
-                    type="number",
-                    placeholder="30",
-                    hint="批量离线或刮削进行中每隔多少分钟推送一次进度到 TG（默认 30 分钟，填 0 关闭）",
-                    persistentHint=True,
-                ),
-            ),
-            {
-                "component": "VAlert",
-                "props": {"type": "info", "variant": "tonal", "class": "mt-2 text-body-2", "title": "TG 机器人斜杠菜单与常用命令说明"},
-                "text": "• /lx <链接>（或直接发送 ed2k/magnet 链接 / .txt / .zip 文件）：自动去重加入 115 离线队列并回复任务状态与完成通知\n• /status（离线进度）：查看 115 批量离线进度  |  • /scrape（刮削进度）：查看刮削入库进度\n• /rescrape（手动刮削）：立即触发一次刮削整理  |  • /logs（日志）：查看插件最近运行日志\n• /version（版本号）：查看当前与最新版本  |  • /update（更新）：检查并一键更新插件\n• /pause（暂停）  |  • /resume（继续）  |  • /menu（底部快捷按钮）  |  • /help（帮助）",
-            },
         ]
 
         def _naming_preview_expr(
@@ -8242,17 +8246,13 @@ class JavOrganizer(_PluginBase):
 
         tab_contents = {
             "base_tab": base_tab_panel,
-            "qb_tab": qb_tab_panel,
-            "cloud115_tab": cloud115_tab_panel,
+            "ingest_tab": ingest_tab_panel,
             "naming_tab": naming_tab_panel,
             "scrape_ai_tab": scrape_ai_tab_panel,
             "artwork_sub_tab": artwork_sub_tab_panel,
             "external_tab": external_tab_panel,
             "mteam_tab": mteam_tab_panel,
             "tools_tab": tools_tab_panel,
-            "offline_tab": offline_tab_panel,
-            "dedup_tab": dedup_tab_panel,
-            "tgbot_tab": tgbot_tab_panel,
         }
 
         pending_up_cnt = len(self._get_pending_115_uploads())
@@ -8372,10 +8372,12 @@ class JavOrganizer(_PluginBase):
             }
         ], {
             "_tabs": "base_tab",
+            "_exp_ingest": [0, 1],
             "_exp_artwork": [0],
-            "_exp_scrape_ai": [0, 1, 2],
+            "_exp_scrape_ai": [0, 2],
+            "_exp_external": [0, 1],
             "_exp_mteam": [0, 1],
-            "_exp_tools": [0, 1],
+            "_exp_tools": [0],
             "enabled": False,
             "preserve_suffix": True,
             "mirror_local_media": True,
@@ -8757,11 +8759,20 @@ class JavOrganizer(_PluginBase):
             },
         ]
 
-        if bo.get("total_items", 0) > 0:
-            bo_total = int(bo["total_items"])
-            bo_idx = int(bo["next_index"])
+        dismissed = self._load_dismissed_progress()
+
+        bo_total = int(bo.get("total_items") or 0)
+        bo_st = str(bo.get("status") or "idle")
+        bo_failed = int(bo.get("failed_count") or 0)
+        bo_paused = bool(str(bo.get("paused_reason") or "").strip())
+        bo_marker = str(bo.get("updated_at") or "") or "__dismissed__"
+        bo_active = bo_st in ("running", "paused_reload")
+        bo_has_issue = (not bo_active) and (bo_st != "idle") and (bo_failed > 0 or bo_paused or bo_st in ("paused", "ready"))
+        show_bo_card = (bo_total > 0) and (bo_active or (bo_has_issue and dismissed.get("batch_offline") != bo_marker))
+
+        if show_bo_card:
+            bo_idx = int(bo.get("next_index") or 0)
             bo_pct = round(min(100.0, (bo_idx * 100.0) / max(1, bo_total)), 1)
-            bo_st = str(bo.get("status") or "ready")
             bo_chip_map = {
                 "running": ("运行中", "primary"),
                 "paused": ("已暂停", "warning"),
@@ -8772,10 +8783,22 @@ class JavOrganizer(_PluginBase):
             bo_label, bo_color = bo_chip_map.get(bo_st, (bo_st, "secondary"))
             bo_info = (
                 f"已提交 {bo_idx} / {bo_total}（第 {bo.get('batches_done', 0)}/{bo.get('total_batches', 0)} 批 · {bo_pct}%）"
-                f"  |  新建 {bo.get('submitted', 0)} · 已存在 {bo.get('already_in_115', 0)} · 失败 {bo.get('failed_count', 0)}"
+                f"  |  新建 {bo.get('submitted', 0)} · 已存在 {bo.get('already_in_115', 0)} · 失败 {bo_failed}"
                 f"  |  库内已有跳过 {bo.get('skipped_owned', 0)}"
                 f"  |  监控目录待消化 {bo.get('watch_items_now', 0)}"
             )
+            bo_right: List[dict] = [
+                {"component": "span", "props": {"class": "text-caption text-medium-emphasis"}, "text": f"更新于 {bo.get('updated_at') or '-'}"},
+            ]
+            if bo_has_issue:
+                bo_right.append(
+                    {
+                        "component": "VBtn",
+                        "props": {"size": "x-small", "variant": "text", "color": "medium-emphasis", "prependIcon": "mdi-close"},
+                        "text": "关闭",
+                        "events": {"click": {"api": "plugin/JavOrganizer/dismiss_progress", "method": "post", "params": {"target": "batch_offline"}}},
+                    }
+                )
             bo_body = [
                 {
                     "component": "div",
@@ -8790,7 +8813,7 @@ class JavOrganizer(_PluginBase):
                                 _chip(bo_label, bo_color),
                             ],
                         },
-                        {"component": "span", "props": {"class": "text-caption text-medium-emphasis"}, "text": f"更新于 {bo.get('updated_at') or '-'}"},
+                        {"component": "div", "props": {"class": "d-flex align-center ga-2"}, "content": bo_right},
                     ],
                 },
                 {
@@ -8830,70 +8853,86 @@ class JavOrganizer(_PluginBase):
         mr = self._load_manual_status()
         mr_total = int(mr.get("total") or 0)
         mr_done = int(mr.get("done") or 0)
+        mr_failed = int(mr.get("failed") or 0)
         mr_running = bool(mr.get("running"))
         mr_stop_reason = str(mr.get("stop_reason") or "").strip()
         mr_incomplete = (not mr_running) and mr_total > 0 and mr_done < mr_total
-        mr_pct = round(mr_done * 100 / mr_total, 1) if mr_total > 0 else 0.0
-        mr_color = "warning" if mr_running else ("error" if mr_incomplete else ("success" if mr_total > 0 else "secondary"))
-        mr_label = "进行中" if mr_running else ("已中断" if mr_incomplete else ("已完成" if mr_total > 0 else "空闲"))
-        mr_cur = f"  |  当前: {mr.get('current')}" if (mr_running and mr.get("current")) else ""
-        mr_info = (
-            f"已处理 {mr_done} / {mr_total}（{mr_pct}%）"
-            f"  |  成功 {mr.get('ok', 0)} · 跳过 {mr.get('skipped', 0)} · 失败 {mr.get('failed', 0)}"
-            f"{mr_cur}"
-            if (mr_total > 0 or mr_running)
-            else "当前无手动整理任务（可在「手动工具」触发后在此实时查看进度）"
-        )
-        mr_body = [
-            {
-                "component": "div",
-                "props": {"class": "d-flex align-center justify-space-between mb-2 flex-wrap ga-2"},
-                "content": [
+        mr_marker = str(mr.get("updated_at") or "") or "__dismissed__"
+        mr_has_issue = (not mr_running) and (mr_incomplete or mr_failed > 0 or bool(mr_stop_reason))
+        show_mr_card = mr_running or (mr_has_issue and dismissed.get("manual") != mr_marker)
+
+        if show_mr_card:
+            mr_pct = round(mr_done * 100 / mr_total, 1) if mr_total > 0 else 0.0
+            mr_color = "warning" if mr_running else ("error" if (mr_incomplete or mr_failed > 0) else "success")
+            mr_label = "进行中" if mr_running else ("已中断" if mr_incomplete else "部分失败")
+            mr_cur = f"  |  当前: {mr.get('current')}" if (mr_running and mr.get("current")) else ""
+            mr_info = (
+                f"已处理 {mr_done} / {mr_total}（{mr_pct}%）"
+                f"  |  成功 {mr.get('ok', 0)} · 跳过 {mr.get('skipped', 0)} · 失败 {mr_failed}"
+                f"{mr_cur}"
+            )
+            mr_right: List[dict] = [
+                {"component": "span", "props": {"class": "text-caption text-medium-emphasis"}, "text": f"更新于 {mr.get('updated_at') or '-'}"},
+            ]
+            if mr_has_issue:
+                mr_right.append(
                     {
-                        "component": "div",
-                        "props": {"class": "d-flex align-center ga-2"},
-                        "content": [
-                            {"component": "VIcon", "props": {"icon": "mdi-folder-refresh-outline", "color": mr_color, "size": "small"}},
-                            {"component": "span", "props": {"class": "text-subtitle-2 font-weight-bold"}, "text": "手动整理入库进度"},
-                            _chip(mr_label, mr_color),
-                        ],
-                    },
-                    {"component": "span", "props": {"class": "text-caption text-medium-emphasis"}, "text": f"更新于 {mr.get('updated_at') or '-'}"},
-                ],
-            },
-            {
-                "component": "VProgressLinear",
-                "props": {"modelValue": mr_pct, "color": mr_color, "height": 8, "rounded": True, "class": "mb-2"},
-            },
-            {"component": "div", "props": {"class": "text-caption text-medium-emphasis"}, "text": mr_info},
-        ]
-        if mr_incomplete and mr_stop_reason:
-            mr_body.append(
+                        "component": "VBtn",
+                        "props": {"size": "x-small", "variant": "text", "color": "medium-emphasis", "prependIcon": "mdi-close"},
+                        "text": "关闭",
+                        "events": {"click": {"api": "plugin/JavOrganizer/dismiss_progress", "method": "post", "params": {"target": "manual"}}},
+                    }
+                )
+            mr_body = [
                 {
-                    "component": "VAlert",
-                    "props": {"type": "warning", "variant": "tonal", "density": "compact", "class": "mt-2"},
-                    "text": f"中断原因：{mr_stop_reason}",
+                    "component": "div",
+                    "props": {"class": "d-flex align-center justify-space-between mb-2 flex-wrap ga-2"},
+                    "content": [
+                        {
+                            "component": "div",
+                            "props": {"class": "d-flex align-center ga-2"},
+                            "content": [
+                                {"component": "VIcon", "props": {"icon": "mdi-folder-refresh-outline", "color": mr_color, "size": "small"}},
+                                {"component": "span", "props": {"class": "text-subtitle-2 font-weight-bold"}, "text": "手动整理入库进度"},
+                                _chip(mr_label, mr_color),
+                            ],
+                        },
+                        {"component": "div", "props": {"class": "d-flex align-center ga-2"}, "content": mr_right},
+                    ],
+                },
+                {
+                    "component": "VProgressLinear",
+                    "props": {"modelValue": mr_pct, "color": mr_color, "height": 8, "rounded": True, "class": "mb-2"},
+                },
+                {"component": "div", "props": {"class": "text-caption text-medium-emphasis"}, "text": mr_info},
+            ]
+            if mr_has_issue and mr_stop_reason:
+                mr_body.append(
+                    {
+                        "component": "VAlert",
+                        "props": {"type": "warning", "variant": "tonal", "density": "compact", "class": "mt-2"},
+                        "text": f"中断原因：{mr_stop_reason}",
+                    }
+                )
+            elements.append(
+                {
+                    "component": "VRow",
+                    "props": {"dense": True, "class": "mb-3"},
+                    "content": [
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12},
+                            "content": [
+                                {
+                                    "component": "VCard",
+                                    "props": {"variant": "outlined"},
+                                    "content": [{"component": "VCardText", "props": {"class": "py-3 px-4"}, "content": mr_body}],
+                                }
+                            ],
+                        }
+                    ],
                 }
             )
-        elements.append(
-            {
-                "component": "VRow",
-                "props": {"dense": True, "class": "mb-3"},
-                "content": [
-                    {
-                        "component": "VCol",
-                        "props": {"cols": 12},
-                        "content": [
-                            {
-                                "component": "VCard",
-                                "props": {"variant": "outlined"},
-                                "content": [{"component": "VCardText", "props": {"class": "py-3 px-4"}, "content": mr_body}],
-                            }
-                        ],
-                    }
-                ],
-            }
-        )
 
         elements.append(
             {

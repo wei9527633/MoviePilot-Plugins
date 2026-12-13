@@ -705,12 +705,12 @@ class TestNfoAndTranslator(unittest.TestCase):
         self.assertIn("VExpansionPanels", form_str)
         self.assertIn("VPathField", form_str)
         self.assertIn("qb_downloaders", form_str)
-        for tab_val in ("base_tab", "qb_tab", "cloud115_tab", "scrape_ai_tab", "artwork_sub_tab", "external_tab", "mteam_tab", "tools_tab"):
+        for tab_val in ("base_tab", "ingest_tab", "naming_tab", "scrape_ai_tab", "artwork_sub_tab", "external_tab", "mteam_tab", "tools_tab"):
             self.assertIn(tab_val, form_str)
         self.assertEqual(defaults["qb_downloaders"], [])
         self.assertEqual(defaults["_exp_artwork"], [0])
         self.assertEqual(defaults["_exp_mteam"], [0, 1])
-        self.assertEqual(defaults["_exp_tools"], [0, 1])
+        self.assertEqual(defaults["_exp_tools"], [0])
         self.assertIn("batch_retranslate_run_once", defaults)
         self.assertIn("manual_rescrape_run_once", defaults)
         self.assertEqual(defaults["_tabs"], "base_tab")
@@ -2591,7 +2591,7 @@ class TestBatchOfflineV130(unittest.TestCase):
             self.assertTrue(len(scans) >= 1)
             self.assertTrue(any("全部完成" in t for t, _ in alerts))
 
-            # Verify get_page() renders the progress card
+            # Verify get_page() auto-hides the progress card on clean completion
             with patch("javorganizer._PluginBase.__init__", return_value=None):
                 plugin = JavOrganizer()
                 plugin._data_dir = root
@@ -2600,8 +2600,7 @@ class TestBatchOfflineV130(unittest.TestCase):
                 plugin._batch_offline = mgr
                 page = plugin.get_page()
                 page_json = json.dumps(page, ensure_ascii=False)
-                self.assertIn("115 批量离线入库进度", page_json)
-                self.assertIn("已完成", page_json)
+                self.assertNotIn("115 批量离线入库进度", page_json)
 
             # Case 2: Cookie expired / errcode=99 pauses immediately and notifies
             alerts.clear()
@@ -2624,6 +2623,18 @@ class TestBatchOfflineV130(unittest.TestCase):
             self.assertEqual(st2["status"], "paused")
             self.assertIn("失效", st2["paused_reason"])
             self.assertTrue(any("暂停" in t for t, _ in alerts))
+
+            # Verify get_page() renders the paused card with dismiss action
+            with patch("javorganizer._PluginBase.__init__", return_value=None):
+                plugin2 = JavOrganizer()
+                plugin2._data_dir = root
+                plugin2._history_db = root / "history.db"
+                plugin2._init_history_db()
+                plugin2._batch_offline = mgr
+                page2_json = json.dumps(plugin2.get_page(), ensure_ascii=False)
+                self.assertIn("115 批量离线入库进度", page2_json)
+                self.assertIn("已暂停", page2_json)
+                self.assertIn("plugin/JavOrganizer/dismiss_progress", page2_json)
 
 
 class V131ScraperAndParserTests(unittest.TestCase):
@@ -3203,7 +3214,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.4.0")
+        self.assertEqual(JavOrganizer.plugin_version, "1.4.1")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -3215,8 +3226,10 @@ class TestV140Enhancements(unittest.TestCase):
         form_str = str(form)
         for forbidden in ("JavAutoOrganizer", "javautoorganizer", "marvin", "/vol3", "/vol4", "艾薇"):
             self.assertNotIn(forbidden, form_str)
-        for tab in ("offline_tab", "dedup_tab", "tgbot_tab", "naming_tab", "scrape_ai_tab", "tools_tab"):
+        for tab in ("base_tab", "ingest_tab", "naming_tab", "scrape_ai_tab", "artwork_sub_tab", "external_tab", "mteam_tab", "tools_tab"):
             self.assertIn(tab, form_str)
+        for old_tab in ("qb_tab", "cloud115_tab", "offline_tab", "dedup_tab", "tgbot_tab"):
+            self.assertNotIn(old_tab, form_str)
         for ctrl in ("extrafanart_enabled", "src_jav321", "dict_pack_enabled", "manual_rescrape_fill_missing", "tg_bot_token", "dedup_scan_dir"):
             self.assertIn(ctrl, form_str)
 
@@ -3235,8 +3248,145 @@ class TestV140Enhancements(unittest.TestCase):
             plugin._add_history("手动整理", "ABF-399", "美臀网红", "/云下载/ABF-399.mp4", "/媒体库/小姐姐/ABF-399/ABF-399.mp4", ["中字", "LTX"], "thunder", "成功", "ok")
             page_str = str(plugin.get_page())
         self.assertIn("组件运行状态", page_str)
-        self.assertIn("手动整理入库进度", page_str)
+        self.assertNotIn("手动整理入库进度", page_str)
+        self.assertNotIn("115 批量离线入库进度", page_str)
         self.assertIn("最近整理记录", page_str)
+
+    def test_progress_cards_auto_hide_and_manual_dismiss(self):
+        import json
+        from javorganizer import JavOrganizer
+
+        with tempfile.TemporaryDirectory() as td:
+            dp = Path(td)
+            plugin = JavOrganizer.__new__(JavOrganizer)
+            plugin._enabled = True
+            plugin._config = {"target_storage": "u115"}
+            plugin._data_dir = dp
+            plugin._history_db = dp / "history.db"
+            plugin._init_history_db()
+
+            # 1) Clean completed states should auto-hide both progress cards
+            (dp / "batch_offline_queue.json").write_text(
+                json.dumps({"items": [{"num": "ABF-001"}], "skipped_owned": 0, "total_bytes": 1000}),
+                encoding="utf-8",
+            )
+            (dp / "batch_offline_state.json").write_text(
+                json.dumps(
+                    {
+                        "total_items": 1,
+                        "next_index": 1,
+                        "batches_done": 1,
+                        "submitted": 1,
+                        "already_in_115": 0,
+                        "failed_items": [],
+                        "status": "completed",
+                        "paused_reason": "",
+                        "updated_at": "2026-12-13 10:00:00",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (dp / "manual_rescrape_status.json").write_text(
+                json.dumps(
+                    {
+                        "running": False,
+                        "total": 3,
+                        "done": 3,
+                        "ok": 3,
+                        "skipped": 0,
+                        "failed": 0,
+                        "stop_reason": "",
+                        "updated_at": "2026-12-13 10:00:00",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            page_clean = str(plugin.get_page())
+            self.assertNotIn("115 批量离线入库进度", page_clean)
+            self.assertNotIn("手动整理入库进度", page_clean)
+
+            # 2) Failed / interrupted states should render both cards with dismiss button
+            (dp / "batch_offline_state.json").write_text(
+                json.dumps(
+                    {
+                        "total_items": 2,
+                        "next_index": 1,
+                        "batches_done": 1,
+                        "submitted": 1,
+                        "failed_items": [{"num": "ABF-002", "error": "err"}],
+                        "status": "paused",
+                        "paused_reason": "风控冷却中",
+                        "updated_at": "2026-12-13 10:05:00",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (dp / "manual_rescrape_status.json").write_text(
+                json.dumps(
+                    {
+                        "running": False,
+                        "total": 4,
+                        "done": 2,
+                        "ok": 1,
+                        "skipped": 0,
+                        "failed": 1,
+                        "stop_reason": "用户手动中止",
+                        "updated_at": "2026-12-13 10:06:00",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            page_issue = str(plugin.get_page())
+            self.assertIn("115 批量离线入库进度", page_issue)
+            self.assertIn("手动整理入库进度", page_issue)
+            self.assertIn("plugin/JavOrganizer/dismiss_progress", page_issue)
+
+            # 3) Manual dismiss hides both cards until updated_at changes
+            res = plugin.api_dismiss_progress(target="all")
+            self.assertTrue(res.get("success"))
+            page_dismissed = str(plugin.get_page())
+            self.assertNotIn("115 批量离线入库进度", page_dismissed)
+            self.assertNotIn("手动整理入库进度", page_dismissed)
+
+            # 4) Newer updated_at on manual task re-shows only manual card
+            (dp / "manual_rescrape_status.json").write_text(
+                json.dumps(
+                    {
+                        "running": False,
+                        "total": 5,
+                        "done": 3,
+                        "ok": 2,
+                        "skipped": 0,
+                        "failed": 1,
+                        "stop_reason": "网络异常",
+                        "updated_at": "2026-12-13 10:10:00",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            page_new = str(plugin.get_page())
+            self.assertNotIn("115 批量离线入库进度", page_new)
+            self.assertIn("手动整理入库进度", page_new)
+
+            # 5) Actively running manual task always renders even without failed items
+            (dp / "manual_rescrape_status.json").write_text(
+                json.dumps(
+                    {
+                        "running": True,
+                        "total": 5,
+                        "done": 1,
+                        "ok": 1,
+                        "skipped": 0,
+                        "failed": 0,
+                        "current": "SSIS-001",
+                        "updated_at": "2026-12-13 10:11:00",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            page_running = str(plugin.get_page())
+            self.assertIn("手动整理入库进度", page_running)
+            self.assertNotIn("plugin/JavOrganizer/dismiss_progress", page_running)
 
 
 if __name__ == "__main__":
