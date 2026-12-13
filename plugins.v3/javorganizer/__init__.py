@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -71,6 +72,7 @@ from .router import (
 )
 from .scrapers import ScraperEngine
 from .subtitles import SUB_EXTS, SubtitleFinder, probe_video_duration_sec
+from .tg_bot import TgOfflineBot
 from .translator import DEFAULT_GEMINI_MODEL, Translator
 
 _RT = getattr(sys, "_javorganizer_runtime_locks", None)
@@ -81,20 +83,24 @@ if not isinstance(_RT, dict):
         "scan_115": threading.Lock(),
         "scan_local": threading.Lock(),
         "ck_alert_ts": 0.0,
+        "manual_stop": threading.Event(),
     }
     setattr(sys, "_javorganizer_runtime_locks", _RT)
+if "manual_stop" not in _RT:
+    _RT["manual_stop"] = threading.Event()
 _POST_LOCK = _RT["post"]
 _U115_LOCK = _RT["u115"]
 _GLOBAL_SCAN_LOCK = _RT["scan_115"]
 _GLOBAL_LOCAL_SCAN_LOCK = _RT["scan_local"]
+_MANUAL_STOP_EVENT: threading.Event = _RT["manual_stop"]
 _U115_DIR_CACHE: Tuple[float, List[str]] = (0.0, [])
 
 
 class JavOrganizer(_PluginBase):
     plugin_name = "JavOrganizer"
-    plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、封面裁切水印、4级字幕同步、特征分流、OneSTRM 与 Emby 联动。"
+    plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、离线 SQLite 词典包、封面角标与剧照、4级字幕同步、Emby 多版本与去重清理、TG 机器人及 OneSTRM / Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.3.4"
+    plugin_version = "1.4.0"
     plugin_author = "town"
     author_url = "https://github.com/town"
     plugin_config_prefix = "javorganizer_"
@@ -115,6 +121,8 @@ class JavOrganizer(_PluginBase):
         self._watcher: Optional[Cloud115Watcher] = None
         self._mteam_store: Optional[MTeamStore] = None
         self._batch_offline: Optional[BatchOfflineManager] = None
+        self._tg_bot: Optional[TgOfflineBot] = None
+        self._tg_last_reported_total_ok: Optional[int] = None
         self._scan_lock = _GLOBAL_SCAN_LOCK
         self._local_scan_lock = _GLOBAL_LOCAL_SCAN_LOCK
         self._mteam_lock = threading.Lock()
@@ -126,6 +134,7 @@ class JavOrganizer(_PluginBase):
         self._dict_pack_lock = threading.Lock()
         self._batch_retranslate_lock = threading.Lock()
         self._batch_retranslate_status: Dict[str, Any] = {"running": False}
+        self._manual_rescrape_status: Dict[str, Any] = {"running": False}
         self._rescue_inflight: set[str] = set()
         self._rescue_fail_ts: Dict[str, float] = {}
         self._last_115_full_scan: float = 0.0
@@ -150,15 +159,20 @@ class JavOrganizer(_PluginBase):
 
         use_mp_proxy = bool(cfg.get("use_mp_proxy", True))
         proxy = str(cfg.get("proxy", "") or "").strip()
-        default_sources = ["r18dev", "dmm", "javbus", "javdb", "avbase", "mgstage", "jav321", "javmenu", "javgg", "fc2", "madou"]
-        sources_raw = cfg.get("sources") or list(default_sources)
-        if isinstance(sources_raw, str):
-            sources_raw = [s.strip() for s in sources_raw.split(",") if s.strip()]
+        source_keys = ("r18dev", "dmm", "javbus", "javdb", "avbase", "mgstage", "jav321", "javmenu", "javgg", "fc2", "madou")
+        if any(f"src_{k}" in cfg for k in source_keys):
+            sources_raw = [k for k in source_keys if bool(cfg.get(f"src_{k}", True))]
+            if not sources_raw:
+                sources_raw = list(source_keys)
         else:
-            sources_raw = list(sources_raw)
-        for new_src in ("jav321", "javmenu", "javgg"):
-            if new_src not in sources_raw:
-                sources_raw.append(new_src)
+            sources_raw = cfg.get("sources") or list(source_keys)
+            if isinstance(sources_raw, str):
+                sources_raw = [s.strip() for s in sources_raw.split(",") if s.strip()]
+            else:
+                sources_raw = list(sources_raw)
+            for new_src in ("jav321", "javmenu", "javgg"):
+                if new_src not in sources_raw:
+                    sources_raw.append(new_src)
 
         self._scraper = ScraperEngine(
             cache_dir=self._data_dir,
@@ -201,6 +215,78 @@ class JavOrganizer(_PluginBase):
         )
         self._watcher = Cloud115Watcher(self._data_dir / "cloud115.db")
         self._batch_offline = self._build_batch_offline_manager()
+        try:
+            mr_file = self._data_dir / "manual_rescrape_status.json"
+            if mr_file.exists() and not self._manual_rescrape_status.get("running"):
+                mr_disk = json.loads(mr_file.read_text(encoding="utf-8"))
+                if mr_disk.get("running"):
+                    mr_disk["running"] = False
+                    mr_file.write_text(json.dumps(mr_disk, ensure_ascii=False), encoding="utf-8")
+                    self._manual_rescrape_status = mr_disk
+        except Exception:
+            pass
+        tg_token = str(cfg.get("tg_bot_token", "") or "").strip()
+        tg_proxies = _resolve_proxy(proxy or None, use_mp_proxy)
+        tg_watch_dir_fn = self._offline_target_dir
+        if bool(cfg.get("manual_rescrape_stop_now", False)):
+            cfg["manual_rescrape_stop_now"] = False
+            self._config = cfg
+            self.update_config(cfg)
+            self._tg_stop_manual_scrape()
+        if bool(cfg.get("manual_rescrape_resume_now", False)):
+            cfg["manual_rescrape_resume_now"] = False
+            self._config = cfg
+            self.update_config(cfg)
+            threading.Thread(target=self.run_resume_manual_rescrape, daemon=True).start()
+
+        if self._enabled and bool(cfg.get("tg_bot_enabled", False)) and tg_token:
+            self._tg_bot = TgOfflineBot(
+                token=tg_token,
+                command=str(cfg.get("tg_bot_command", "/lx") or "/lx"),
+                allowed_chat_ids=str(cfg.get("tg_bot_chat_ids", "") or ""),
+                proxies=tg_proxies,
+                get_batch_manager=lambda: self._batch_offline,
+                get_batch_options=lambda: {
+                    "ed2k_only": bool((self._config or {}).get("batch_offline_ed2k_only", True)),
+                    "dedup": bool((self._config or {}).get("batch_offline_dedup", True)),
+                    "notify": bool((self._config or {}).get("batch_offline_notify", True)),
+                    "batch_size": int((self._config or {}).get("batch_offline_batch_size", 85) or 85),
+                    "cooldown_sec": int((self._config or {}).get("batch_offline_cooldown", 60) or 60),
+                    "zip_pwd": str((self._config or {}).get("batch_offline_zip_pwd", "") or ""),
+                    "keywords": str((self._config or {}).get("batch_offline_keywords", "") or ""),
+                },
+                get_watch_dir=tg_watch_dir_fn,
+                get_logs=self._tg_get_logs,
+                get_scrape_progress=self._tg_get_scrape_progress,
+                get_manual_progress=self._tg_get_manual_progress,
+                trigger_manual_scrape=self._tg_trigger_manual_scrape,
+                stop_manual_scrape=self._tg_stop_manual_scrape,
+                resume_manual_scrape=self._tg_resume_manual_scrape,
+                get_version_info=self._tg_get_version_info,
+                trigger_update=self._tg_trigger_update,
+            )
+            self._tg_bot.start()
+
+        if bool(cfg.get("tg_bot_test_run_once", False)):
+            cfg["tg_bot_test_run_once"] = False
+            self._config = cfg
+            self.update_config(cfg)
+            test_bot = self._tg_bot or TgOfflineBot(
+                token=tg_token,
+                command=str(cfg.get("tg_bot_command", "/lx") or "/lx"),
+                allowed_chat_ids=str(cfg.get("tg_bot_chat_ids", "") or ""),
+                proxies=tg_proxies,
+                get_watch_dir=tg_watch_dir_fn,
+                get_logs=self._tg_get_logs,
+                get_scrape_progress=self._tg_get_scrape_progress,
+                get_manual_progress=self._tg_get_manual_progress,
+                trigger_manual_scrape=self._tg_trigger_manual_scrape,
+                stop_manual_scrape=self._tg_stop_manual_scrape,
+                resume_manual_scrape=self._tg_resume_manual_scrape,
+                get_version_info=self._tg_get_version_info,
+                trigger_update=self._tg_trigger_update,
+            )
+            threading.Thread(target=test_bot.send_test_message, daemon=True).start()
 
         if self._enabled:
             logger.info(
@@ -229,9 +315,13 @@ class JavOrganizer(_PluginBase):
                 manual_dirs = str(cfg.get("manual_rescrape_dir", "") or "").strip()
                 manual_num = str(cfg.get("manual_rescrape_number", "") or "").strip()
                 manual_tag = str(cfg.get("manual_rescrape_forced_tag", "") or "").strip()
-                manual_on_exists = str(cfg.get("manual_rescrape_on_exists", "skip") or "skip").strip().lower()
+                manual_on_exists = str(cfg.get("manual_rescrape_on_exists", "rename_diff_size") or "rename_diff_size").strip().lower()
                 refresh_art = bool(cfg.get("manual_rescrape_refresh_artwork", True))
                 sync_emby = bool(cfg.get("manual_rescrape_sync_emby", True))
+                in_place = bool(cfg.get("manual_rescrape_in_place", False))
+                in_place_mkdir = bool(cfg.get("manual_rescrape_in_place_mkdir", False))
+                fill_missing = bool(cfg.get("manual_rescrape_fill_missing", False))
+                sub_only = bool(cfg.get("manual_rescrape_sub_only", False))
                 cfg["manual_rescrape_run_once"] = False
                 self._config = cfg
                 self.update_config(cfg)
@@ -246,9 +336,31 @@ class JavOrganizer(_PluginBase):
                             "force_scrape": True,
                             "forced_tag": manual_tag,
                             "on_exists": manual_on_exists,
+                            "in_place": in_place,
+                            "in_place_mkdir": in_place_mkdir,
+                            "sub_only": sub_only,
+                            "fill_missing": fill_missing,
                         },
                         daemon=True,
                     ).start()
+            if bool(cfg.get("manual_retry_pending_uploads", False)):
+                cfg["manual_retry_pending_uploads"] = False
+                self._config = cfg
+                self.update_config(cfg)
+                threading.Thread(target=self.run_retry_pending_115_uploads, daemon=True).start()
+            if bool(cfg.get("dedup_run_once", False)):
+                dedup_dirs = str(cfg.get("dedup_scan_dir", "") or "").strip() or self._default_target_root()
+                dedup_empty = bool(cfg.get("dedup_clean_empty_dirs", True))
+                dedup_dry = bool(cfg.get("dedup_dry_run", False))
+                cfg["dedup_run_once"] = False
+                self._config = cfg
+                self.update_config(cfg)
+                threading.Thread(
+                    target=self.run_local_dedup_and_clean_empty,
+                    args=(dedup_dirs,),
+                    kwargs={"clean_empty": dedup_empty, "dry_run": dedup_dry},
+                    daemon=True,
+                ).start()
             if bool(cfg.get("batch_retranslate_run_once", False)):
                 bt_since = str(cfg.get("batch_retranslate_since", "2026-12-01 19:30:00") or "2026-12-01 19:30:00").strip()
                 bt_rescrape = bool(cfg.get("batch_retranslate_rescrape_missing", True))
@@ -301,6 +413,7 @@ class JavOrganizer(_PluginBase):
                                     zip_password=bo_pwd,
                                     ed2k_only=bo_ed2k_only,
                                     dedup=bo_dedup,
+                                    keywords=str(cfg.get("batch_offline_keywords", "") or ""),
                                 )
                             if bo_action == "start":
                                 self._batch_offline.start(
@@ -507,7 +620,7 @@ class JavOrganizer(_PluginBase):
                     "kwargs": {},
                 }
             )
-        if bool(self._config.get("cloud115_enabled", True)):
+        if bool(self._config.get("cloud115_enabled", False)):
             interval_mins = max(1, int(self._config.get("cloud115_interval", 3) or 3))
             services.append(
                 {
@@ -536,6 +649,21 @@ class JavOrganizer(_PluginBase):
                     "name": "qB 已整理成人种自动清理",
                     "trigger": IntervalTrigger(minutes=2),
                     "func": self.run_qb_cleanup,
+                    "kwargs": {},
+                }
+            )
+        progress_mins = int(self._config.get("tg_bot_progress_interval", 30) or 30)
+        if (
+            bool(self._config.get("tg_bot_enabled", False))
+            and bool(self._config.get("tg_bot_progress_enabled", True))
+            and progress_mins > 0
+        ):
+            services.append(
+                {
+                    "id": "JavOrganizerTgProgress",
+                    "name": "TG 离线与刮削进度定时播报",
+                    "trigger": IntervalTrigger(minutes=max(1, progress_mins)),
+                    "func": self.run_tg_progress_report,
                     "kwargs": {},
                 }
             )
@@ -623,13 +751,19 @@ class JavOrganizer(_PluginBase):
         except Exception as e:
             logger.debug(f"写入 JavOrganizer 历史失败: {e}")
 
-    def _get_history(self, limit: int = 30) -> List[Dict[str, Any]]:
+    def _get_history(self, limit: int = 30, entry_type: Optional[str] = None) -> List[Dict[str, Any]]:
         try:
             with sqlite3.connect(self._history_db) as conn:
                 conn.row_factory = sqlite3.Row
-                rows = conn.execute(
-                    "SELECT * FROM organize_history ORDER BY id DESC LIMIT ?", (limit,)
-                ).fetchall()
+                if entry_type:
+                    rows = conn.execute(
+                        "SELECT * FROM organize_history WHERE entry_type = ? ORDER BY id DESC LIMIT ?",
+                        (entry_type, limit),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM organize_history ORDER BY id DESC LIMIT ?", (limit,)
+                    ).fetchall()
             return [dict(r) for r in rows]
         except Exception:
             return []
@@ -676,11 +810,185 @@ class JavOrganizer(_PluginBase):
         return "/" + raw.strip().strip("/")
 
     def _target_storage(self) -> str:
-        raw = str((getattr(self, "_config", None) or {}).get("target_storage", "u115") or "u115").strip().lower()
-        return "local" if raw == "local" else "u115"
+        raw = str((getattr(self, "_config", None) or {}).get("target_storage", "local") or "local").strip()
+        return "local" if raw.lower() == "local" else raw
+
+    @staticmethod
+    def _iter_mp_storages() -> List[Tuple[str, str]]:
+        """Return list of (storage_type, storage_name) from StorageHelper / SystemConfigOper."""
+        found: List[Tuple[str, str]] = []
+        try:
+            from app.helper.storage import StorageHelper
+            raw = StorageHelper().get_storages()
+            items = list(raw.values()) if isinstance(raw, dict) else (list(raw) if isinstance(raw, (list, tuple)) else [])
+            for s in items:
+                if isinstance(s, dict):
+                    stype = str(s.get("type") or s.get("name") or "").strip()
+                    sname = str(s.get("name") or stype).strip()
+                else:
+                    stype = str(getattr(s, "type", "") or getattr(s, "name", "") or "").strip()
+                    sname = str(getattr(s, "name", "") or stype).strip()
+                if stype:
+                    found.append((stype, sname))
+        except Exception as e:
+            logger.debug(f"[JavOrganizer] 读取 StorageHelper.get_storages 失败: {e}")
+
+        if not found:
+            try:
+                from app.db.systemconfig_oper import SystemConfigOper
+                from app.schemas.types import SystemConfigKey
+                raw_cfg = SystemConfigOper().get(SystemConfigKey.Storages)
+                items = list(raw_cfg.values()) if isinstance(raw_cfg, dict) else (list(raw_cfg) if isinstance(raw_cfg, list) else [])
+                for s in items:
+                    if isinstance(s, dict):
+                        stype = str(s.get("type") or s.get("name") or "").strip()
+                        sname = str(s.get("name") or stype).strip()
+                        if stype:
+                            found.append((stype, sname))
+            except Exception as e:
+                logger.debug(f"[JavOrganizer] 读取 SystemConfigKey.Storages 失败: {e}")
+        return found
+
+    def _ensure_cloud_folder(self, sc: Any, folder_path: str, storage_name: Optional[str] = None) -> Optional[Any]:
+        sname = storage_name or self._cloud_storage_name()
+        if sname == "u115":
+            return Cloud115Watcher.ensure_u115_folder(sc, folder_path)
+        return Cloud115Watcher.ensure_u115_folder(sc, folder_path, sname)
+
+    def _get_cloud_oper(self, sc: Any, storage_name: Optional[str] = None) -> Optional[Any]:
+        sname = storage_name or self._cloud_storage_name()
+        if sname == "u115":
+            return Cloud115Watcher.get_u115_oper(sc)
+        return Cloud115Watcher.get_u115_oper(sc, sname)
+
+    def _cloud_storage_name(self) -> str:
+        ts = self._target_storage()
+        if ts and ts != "local":
+            return ts
+        storages = self._iter_mp_storages()
+        for stype, _ in storages:
+            if stype == "u115":
+                return "u115"
+        for stype, sname in storages:
+            if stype and ("115" in stype or "115" in sname):
+                return stype
+        return "u115"
+
+    def _resolve_115_cookie(self) -> str:
+        """Return configured 115 Cookie, falling back to MoviePilot u115 / 115网盘Plus / 115网盘储存 config."""
+        direct = str((getattr(self, "_config", None) or {}).get("cloud115_cookie") or "").strip()
+        if direct:
+            return direct
+
+        def _extract_ck(obj: Any) -> str:
+            if not isinstance(obj, dict):
+                return ""
+            for k in ("cookies", "cookie", "ck", "115_cookie", "u115_cookie", "cookie_str", "user_cookie"):
+                v = str(obj.get(k) or "").strip()
+                low = v.lower()
+                if v and ("uid=" in low or "cid=" in low or "seid=" in low):
+                    return v
+            for v in obj.values():
+                if isinstance(v, dict):
+                    nested = _extract_ck(v)
+                    if nested:
+                        return nested
+                elif isinstance(v, str):
+                    s = v.strip()
+                    low = s.lower()
+                    if "uid=" in low and "cid=" in low and "seid=" in low:
+                        return s
+            return ""
+
+        # 1. Try StorageHelper().get_storages()
+        try:
+            from app.helper.storage import StorageHelper
+            storages = StorageHelper().get_storages() or []
+            for s in storages:
+                stype = str(getattr(s, "type", "") or "").strip()
+                sname = str(getattr(s, "name", "") or "").strip()
+                if "115" not in stype and "115" not in sname:
+                    continue
+                cfg = getattr(s, "config", None) or {}
+                ck = _extract_ck(cfg)
+                if ck:
+                    return ck
+        except Exception:
+            pass
+
+        # 2. Try SystemConfigKey.Storages
+        try:
+            from app.db.systemconfig_oper import SystemConfigOper
+            from app.schemas.types import SystemConfigKey
+            raw_cfg = SystemConfigOper().get(SystemConfigKey.Storages)
+            items = list(raw_cfg.values()) if isinstance(raw_cfg, dict) else (list(raw_cfg) if isinstance(raw_cfg, list) else [])
+            for s in items:
+                if not isinstance(s, dict):
+                    continue
+                stype = str(s.get("type") or s.get("name") or "").strip()
+                sname = str(s.get("name") or "").strip()
+                if "115" not in stype and "115" not in sname:
+                    continue
+                ck = _extract_ck(s.get("config") or s)
+                if ck:
+                    return ck
+        except Exception:
+            pass
+
+        # 3. Try running plugins (e.g. 115网盘储存 / 115网盘Plus / 115网盘STRM助手)
+        try:
+            from app.core.plugin import PluginManager
+            pm = PluginManager()
+            running = getattr(pm, "running_plugins", None) or {}
+            for pid, pinst in running.items():
+                pname = str(getattr(pinst, "plugin_name", "") or "")
+                if "115" not in str(pid) and "115" not in pname:
+                    continue
+                if hasattr(pinst, "get_config"):
+                    ck = _extract_ck(pinst.get_config())
+                    if ck:
+                        return ck
+        except Exception:
+            pass
+
+        # 4. Try SystemConfigOper().all() for any plugin.* config containing a 115 cookie
+        try:
+            from app.db.systemconfig_oper import SystemConfigOper
+            oper = SystemConfigOper()
+            all_cfg = oper.all() if hasattr(oper, "all") else {}
+            if isinstance(all_cfg, dict):
+                for k, val in all_cfg.items():
+                    ks = str(k or "")
+                    if "115" in ks or ks.startswith("plugin."):
+                        ck = _extract_ck(val)
+                        if ck:
+                            return ck
+        except Exception:
+            pass
+
+        return ""
+
+    def _fetch_storage_options(self) -> List[dict]:
+        opts: List[dict] = [
+            {"title": "本地存储 (local，无需 115)", "value": "local"},
+            {"title": "115 网盘 (u115)", "value": "u115"},
+        ]
+        seen = {"local", "u115"}
+        for stype, sname in self._iter_mp_storages():
+            if not stype or stype in seen:
+                continue
+            opts.append({"title": f"{sname} ({stype})" if sname != stype else stype, "value": stype})
+            seen.add(stype)
+        if "115网盘Plus" not in seen:
+            opts.append({"title": "115网盘Plus (第三方存储插件)", "value": "115网盘Plus"})
+            seen.add("115网盘Plus")
+        cur = str((getattr(self, "_config", None) or {}).get("target_storage") or "").strip()
+        if cur and cur not in seen:
+            opts.append({"title": cur, "value": cur})
+        return opts
 
     def _local_transfer_mode(self) -> str:
-        raw = str((getattr(self, "_config", None) or {}).get("local_transfer_mode", "link") or "link").strip().lower()
+        raw = str((getattr(self, "_config", None) or {}).get("local_transfer_mode", "move") or "move").strip().lower()
         return raw if raw in ("link", "move", "copy", "softlink") else "link"
 
     @staticmethod
@@ -749,6 +1057,455 @@ class JavOrganizer(_PluginBase):
     def _cloud115_watch_dirs(self) -> List[str]:
         raw = str(self._config.get("cloud115_watch_dirs", "/云下载") or "/云下载")
         return ["/" + x.strip().strip("/") for x in raw.replace("\n", ",").split(",") if x.strip()]
+
+    def _offline_target_dir(self) -> str:
+        raw = (self._config or {}).get("batch_offline_target_dir")
+        if isinstance(raw, list):
+            raw = raw[0] if raw else ""
+        custom = str(raw or "").strip()
+        if custom:
+            return custom
+        dirs = self._cloud115_watch_dirs()
+        return dirs[0] if dirs else "/云下载"
+
+    def run_tg_progress_report(self) -> Dict[str, Any]:
+        """Periodically push 115 batch offline and scraping progress to TG Bot."""
+        if not self._enabled or not self._tg_bot:
+            return {"sent": 0, "reason": "disabled"}
+        if not getattr(self._tg_bot, "allowed_chat_ids", None):
+            return {"sent": 0, "reason": "no_chat_ids"}
+
+        bo = self._batch_offline.get_status() if self._batch_offline else {}
+        summary = self._get_history_summary()
+        total_items = int(bo.get("total_items", 0) or 0)
+        next_idx = int(bo.get("next_index", 0) or 0)
+        total_ok = int(summary.get("total_ok", 0) or 0)
+        today_ok = int(summary.get("today_ok", 0) or 0)
+        scrape_fail = int(summary.get("fail_count", 0) or 0)
+        watch_now = int(bo.get("watch_items_now", 0) or 0)
+
+        mr = self._load_manual_status()
+        is_bo_active = bool(bo.get("running")) or (str(bo.get("status") or "") in ("paused", "paused_reload") and total_items > 0)
+        is_mr_active = bool(mr.get("running", False))
+        has_new_scrape = self._tg_last_reported_total_ok is not None and total_ok > self._tg_last_reported_total_ok
+        has_pending_watch = total_items > 0 and watch_now > 0
+
+        if not (is_bo_active or is_mr_active or has_new_scrape or has_pending_watch):
+            self._tg_last_reported_total_ok = total_ok
+            return {"sent": 0, "reason": "idle"}
+
+        status_map = {"running": "运行中", "paused": "已暂停", "paused_reload": "重载续跑中", "done": "已全部提交", "idle": "空闲"}
+        st_cn = status_map.get(str(bo.get("status") or "idle"), str(bo.get("status") or "未知"))
+        pct = round((next_idx / total_items) * 100, 1) if total_items > 0 else 0.0
+        interval_mins = max(1, int((self._config or {}).get("tg_bot_progress_interval", 30) or 30))
+        watch_dir = self._offline_target_dir()
+
+        lines = [
+            f"📊 115 离线与刮削进度播报（每 {interval_mins} 分钟）",
+        ]
+        if is_bo_active:
+            lines.extend([
+                "━━━━━━━━━━━━━━",
+                f"📥 批量离线：{st_cn}",
+                f"• 队列进度：{next_idx}/{total_items}（{pct}%，第 {bo.get('batches_done', 0)}/{bo.get('total_batches', 0)} 批）",
+                f"• 已提交：{bo.get('submitted', 0)} | 已存在：{bo.get('already_in_115', 0)} | 失败：{bo.get('failed_count', 0)}",
+                f"• 离线目录：{watch_dir}（当前待处理 {watch_now} 项）",
+            ])
+            paused_reason = str(bo.get("paused_reason") or "").strip()
+            if paused_reason:
+                lines.append(f"⏸ 暂停原因：{paused_reason}")
+        if is_mr_active:
+            mr_total = int(mr.get("total", 0) or 0)
+            mr_done = int(mr.get("done", 0) or 0)
+            mr_pct = round(min(100.0, (mr_done * 100.0) / max(1, mr_total)), 1) if mr_total > 0 else 0.0
+            lines.extend([
+                "━━━━━━━━━━━━━━",
+                "📋 手动整理：进行中",
+                f"• 进度：{mr_done}/{mr_total}（{mr_pct}%） | 成功 {int(mr.get('ok', 0) or 0)} · 跳过 {int(mr.get('skipped', 0) or 0)} · 失败 {int(mr.get('failed', 0) or 0)}",
+            ])
+            if mr.get("current"):
+                lines.append(f"• 当前：{mr.get('current')}")
+        lines.extend([
+            "━━━━━━━━━━━━━━",
+            "🎬 刮削整理进度：",
+            f"• 今日入库：{today_ok} 部 | 累计入库：{total_ok} 部 | 失败：{scrape_fail}",
+        ])
+        recent_rows = self._get_history(limit=5)
+        if recent_rows:
+            lines.append("━━━━━━━━━━━━━━")
+            lines.append("📌 最近 5 条整理记录：")
+            for r in recent_rows:
+                lines.append(f"• {r.get('number', '?')} | {r.get('status', '')} | {r.get('created_at', '')}")
+
+        sent = self._tg_bot.send_broadcast("\n".join(lines))
+        self._tg_last_reported_total_ok = total_ok
+        return {"sent": sent, "total_ok": total_ok, "next_index": next_idx, "total_items": total_items}
+
+    def _detect_115_risk_cooldown(self, u115_oper: Any = None) -> int:
+        """Detect active 115 risk-control cooldown (in seconds) from oper/module attributes or latest log tails."""
+        now_ts = time.time()
+        if u115_oper is not None:
+            for attr in ("_cooldown_until", "cooldown_until", "risk_until", "_risk_until", "block_until"):
+                val = getattr(u115_oper, attr, None)
+                if isinstance(val, (int, float)) and val > now_ts:
+                    return max(1, int(val - now_ts))
+
+        candidates: List[Path] = []
+        for log_dir in (Path("/config/logs"), Path("/config/logs/plugins")):
+            if log_dir.is_dir():
+                try:
+                    for fp in log_dir.iterdir():
+                        if fp.is_file() and fp.suffix.lower() == ".log":
+                            candidates.append(fp)
+                except Exception:
+                    pass
+        candidates.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0.0, reverse=True)
+
+        for lp in candidates[:6]:
+            try:
+                sz = lp.stat().st_size
+                with lp.open("rb") as fp:
+                    if sz > 16384:
+                        fp.seek(sz - 16384)
+                    tail_txt = fp.read().decode("utf-8", errors="ignore")
+                tail_lines = tail_txt.splitlines()[-40:]
+                for line in reversed(tail_lines):
+                    m = re.search(r"风控冷却中\s*[（(]\s*剩余\s*(\d+)\s*秒\s*[）)]", line)
+                    if m:
+                        sec = int(m.group(1))
+                        m_tm = re.search(r"\b(\d{2}):(\d{2}):(\d{2})\b", line)
+                        if m_tm:
+                            hh, mm, ss = int(m_tm.group(1)), int(m_tm.group(2)), int(m_tm.group(3))
+                            now_dt = datetime.now()
+                            log_dt = now_dt.replace(hour=hh, minute=mm, second=ss, microsecond=0)
+                            diff = (now_dt - log_dt).total_seconds()
+                            if diff < -43200:
+                                diff += 86400
+                            if 0 <= diff <= 300 and sec > 0:
+                                return max(1, sec - int(diff))
+                        elif sec > 0:
+                            return sec
+            except Exception:
+                continue
+        return 0
+
+    def _notify_115_risk_cooldown(self, source_label: str, cooldown_sec: int, detail_text: str = "") -> None:
+        """Send TG/MP notification when 115 risk-control cooldown triggers (rate-limited for background watch)."""
+        now_ts = time.time()
+        if source_label == "115转存":
+            last_ts = float(_RT.get("risk_alert_ts", 0.0) or 0.0)
+            if now_ts - last_ts < 1800:
+                return
+            _RT["risk_alert_ts"] = now_ts
+        if cooldown_sec > 0:
+            mins = max(1, round(cooldown_sec / 60))
+            eta_str = (datetime.now() + timedelta(seconds=cooldown_sec)).strftime("%H:%M")
+            cd_desc = f"剩余约 {cooldown_sec} 秒（约 {mins} 分钟，预计 {eta_str} 左右恢复）"
+        else:
+            cd_desc = "连续多次 115 操作失败，疑似触发风控（底层未返回具体倒计时）"
+        body = f"• 来源：{source_label}\n• 状态：{cd_desc}"
+        if detail_text:
+            body += f"\n{detail_text}"
+        body += "\n• 建议：等待风控冷却结束后再重新运行"
+        self._send_plugin_notify("⚠️ JavOrganizer 触发 115 风控冷却，已自动停止", body)
+
+    def _tg_get_logs(self, limit: int = 100) -> str:
+        """Read recent compact JavOrganizer log lines (filtered and trimmed to fit cleanly in TG)."""
+        from collections import deque
+        candidates = [
+            Path("/config/logs/plugins/javorganizer.log"),
+            Path("/config/logs/plugins/JavOrganizer.log"),
+            Path("/config/logs/moviepilot.log"),
+            Path("/config/logs/app.log"),
+        ]
+        max_lines = max(10, int(limit or 100))
+        matched: deque = deque(maxlen=max_lines)
+        noise_keys = ("dispatcher.py", "已触发媒体服务器", "GET /api/", "OSS Token", "SHA1 计算完成", "开始分片上传", "进度:")
+        for lp in candidates:
+            if not lp.is_file():
+                continue
+            try:
+                is_plugin_log = lp.name.lower() == "javorganizer.log"
+                sz = lp.stat().st_size
+                with lp.open("rb") as fp:
+                    if sz > 524288:
+                        fp.seek(sz - 524288)
+                    text_chunk = fp.read().decode("utf-8", errors="ignore")
+                for raw_line in text_chunk.splitlines():
+                    s = raw_line.strip()
+                    if not s:
+                        continue
+                    if not is_plugin_log and ("JavOrganizer" not in s and "javorganizer" not in s.lower()):
+                        continue
+                    if any(nk in s for nk in noise_keys):
+                        continue
+                    lvl = ""
+                    if "ERROR" in s or "【ERROR】" in s:
+                        lvl = "ERR "
+                    elif "WARNING" in s or "【WARNING】" in s:
+                        lvl = "WARN "
+                    m_t = re.search(r"\b(\d{2}:\d{2}:\d{2})\b", s)
+                    tm_s = m_t.group(1) if m_t else ""
+                    body = re.sub(
+                        r"^(?:【?(?:INFO|WARNING|ERROR|DEBUG)】?:?\s*)?(?:\d{4}-\d{2}-\d{2}\s+)?\d{2}:\d{2}:\d{2}(?:[,.]\d+)?\s*(?:\[-\]\s*)?(?:-\s*)?(?:javorganizer\s*-\s*)?(?:\[JavOrganizer\]\s*)?",
+                        "",
+                        s,
+                        flags=re.IGNORECASE,
+                    ).strip()
+                    if not body:
+                        continue
+                    if len(body) > 120:
+                        body = body[:117] + "…"
+                    prefix = f"[{lvl}{tm_s}] " if (lvl or tm_s) else ""
+                    matched.append(f"{prefix}{body}")
+                if matched:
+                    return f"📜 最近日志（{lp.name}，最新 {len(matched)} 条）：\n\n" + "\n".join(matched)
+            except Exception:
+                continue
+
+        rows = self._get_history(limit=min(30, max_lines))
+        if not rows:
+            return "📜 暂无可读取的插件日志文件或整理记录。"
+        lines = ["📜 未找到日志文件，以下为最近整理记录："]
+        for r in rows:
+            lines.append(f"• [{r.get('created_at', '')}] {r.get('number', '')} | {r.get('status', '')} | {r.get('entry_type', '')}")
+        return "\n".join(lines)
+
+    def _load_manual_status(self) -> Dict[str, Any]:
+        """Return the freshest manual organize status between memory and disk."""
+        mem = dict(getattr(self, "_manual_rescrape_status", None) or {})
+        disk: Dict[str, Any] = {}
+        if hasattr(self, "_data_dir"):
+            try:
+                mp_file = self._data_dir / "manual_rescrape_status.json"
+                if mp_file.exists():
+                    disk = json.loads(mp_file.read_text(encoding="utf-8"))
+            except Exception:
+                disk = {}
+        if not disk:
+            return mem
+        if not mem:
+            return disk
+        mem_ts = str(mem.get("updated_at") or "")
+        disk_ts = str(disk.get("updated_at") or "")
+        if disk_ts > mem_ts:
+            return disk
+        if disk_ts == mem_ts and bool(disk.get("running")) and not bool(mem.get("running")):
+            return disk
+        return mem
+
+    def _tg_get_manual_progress(self) -> str:
+        """Return formatted manual organize progress for Telegram bot (only when running)."""
+        mr = self._load_manual_status()
+        mr_running = bool(mr.get("running", False))
+        if not mr_running:
+            return "📭 暂无运行中的手动整理任务。"
+        mr_total = int(mr.get("total", 0) or 0)
+        mr_done = int(mr.get("done", 0) or 0)
+        mr_pct = round(min(100.0, (mr_done * 100.0) / max(1, mr_total)), 1) if mr_total > 0 else 0.0
+        lines = [
+            "📋 手动整理入库进度（进行中）",
+            "━━━━━━━━━━━━━━",
+            f"• 进度：{mr_done} / {mr_total}（{mr_pct}%）",
+            f"• 统计：成功 {int(mr.get('ok', 0) or 0)} · 跳过 {int(mr.get('skipped', 0) or 0)} · 失败 {int(mr.get('failed', 0) or 0)}",
+        ]
+        if mr.get("current"):
+            lines.append(f"• 当前：{mr.get('current')}")
+        if mr.get("updated_at"):
+            lines.append(f"• 更新：{mr.get('updated_at')}")
+        rows = self._get_history(limit=5, entry_type="手动整理")
+        if rows:
+            lines.append("━━━━━━━━━━━━━━")
+            lines.append("📌 最近 5 条整理记录：")
+            for r in rows:
+                lines.append(f"• {r.get('number', '?')} | {r.get('status', '')} | {r.get('created_at', '')}")
+        return "\n".join(lines)
+
+    def _tg_get_scrape_progress(self) -> str:
+        """Return formatted scraping & organization progress for Telegram bot."""
+        summary = self._get_history_summary()
+        bo = self._batch_offline.get_status() if self._batch_offline else {}
+        mr = self._load_manual_status()
+        mr_total = int(mr.get("total", 0) or 0)
+        mr_done = int(mr.get("done", 0) or 0)
+        mr_running = bool(mr.get("running", False))
+        mr_pct = round(min(100.0, (mr_done * 100.0) / max(1, mr_total)), 1) if mr_total > 0 else 0.0
+        mr_state = "进行中" if mr_running else ("已完成" if mr_total > 0 else "空闲")
+        rows = self._get_history(limit=5)
+        lines = [
+            "🎬 刮削整理进度",
+            "━━━━━━━━━━━━━━",
+            f"• 今日入库：{summary.get('today_ok', 0)} 部",
+            f"• 累计入库：{summary.get('total_ok', 0)} 部（失败 {summary.get('fail_count', 0)}）",
+            f"• 115 监控扫描：{'已开启' if self._config.get('cloud115_enabled') else '未开启'} | 离线目录待处理：{bo.get('watch_items_now', 0)} 项",
+            f"• 本地监控扫描：{'已开启' if self._config.get('local_watch_enabled') else '未开启'}",
+            f"• 手动整理：{mr_state}" + (f" ({mr_done}/{mr_total}, {mr_pct}%, 成功 {int(mr.get('ok', 0) or 0)}/跳过 {int(mr.get('skipped', 0) or 0)}/失败 {int(mr.get('failed', 0) or 0)})" if mr_total > 0 or mr_running else ""),
+        ]
+        if mr_running and mr.get("current"):
+            lines.append(f"• 当前处理：{mr.get('current')}")
+        if rows:
+            lines.append("━━━━━━━━━━━━━━")
+            lines.append("📌 最近 5 条整理记录：")
+            for r in rows:
+                lines.append(f"• {r.get('number', '?')} | {r.get('status', '')} | {r.get('created_at', '')}")
+        return "\n".join(lines)
+
+    def _get_manual_resume_info(self) -> Dict[str, Any]:
+        if not hasattr(self, "_data_dir"):
+            return {}
+        rf = self._data_dir / "manual_rescrape_resume.json"
+        if not rf.is_file():
+            return {}
+        try:
+            data = json.loads(rf.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _clear_manual_resume_info(self) -> None:
+        old_t = _RT.pop("manual_resume_timer", None)
+        if old_t is not None:
+            try:
+                old_t.cancel()
+            except Exception:
+                pass
+        if hasattr(self, "_data_dir"):
+            try:
+                (self._data_dir / "manual_rescrape_resume.json").unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    def run_resume_manual_rescrape(self, auto_triggered: bool = False) -> Dict[str, Any]:
+        """Resume the previously interrupted manual scrape/organize task from remaining video paths."""
+        if not self._enabled:
+            return {"success": False, "message": "插件未启用"}
+        mr_now = self._load_manual_status()
+        if bool(mr_now.get("running", False)):
+            return {"success": False, "message": "当前已有手动整理任务正在运行中"}
+        info = self._get_manual_resume_info()
+        rem_paths = [str(p).strip() for p in (info.get("remaining_paths") or []) if str(p).strip()]
+        if not rem_paths:
+            return {"success": False, "message": "暂无可恢复的已中断手动任务"}
+        logger.info(f"[JavOrganizer] {'自动' if auto_triggered else '手动'}恢复上次中断的手动整理任务: 剩余 {len(rem_paths)} 部")
+        self._send_plugin_notify(
+            "▶️ JavOrganizer 115 冷却结束，自动恢复手动任务" if auto_triggered else "▶️ JavOrganizer 已恢复上次中断的手动任务",
+            f"• 剩余待处理：{len(rem_paths)} 部\n• 提示：如需取消可随时发送 /stopmanual",
+        )
+        kwargs = dict(info.get("kwargs") or {})
+        return self.run_manual_rescrape_dirs("\n".join(rem_paths), **kwargs)
+
+    def _tg_resume_manual_scrape(self) -> str:
+        """Resume interrupted manual task via Telegram bot."""
+        mr_now = self._load_manual_status()
+        if bool(mr_now.get("running", False)):
+            return "⏳ 当前已有手动整理任务正在运行中，请先用 📋 手动进度 查看。"
+        info = self._get_manual_resume_info()
+        rem = list(info.get("remaining_paths") or [])
+        if not rem:
+            return "📭 暂无可恢复的已中断手动整理任务。"
+        threading.Thread(target=self.run_resume_manual_rescrape, kwargs={"auto_triggered": False}, daemon=True).start()
+        return f"▶️ 已恢复执行上次中断的手动整理任务（剩余 {len(rem)} 部），可用 📋 手动进度 实时查看！"
+
+    def _tg_stop_manual_scrape(self) -> str:
+        """Request immediate cancellation of any running manual scrape/organize task."""
+        old_t = _RT.pop("manual_resume_timer", None)
+        if old_t is not None:
+            try:
+                old_t.cancel()
+            except Exception:
+                pass
+        _MANUAL_STOP_EVENT.set()
+        mr = self._load_manual_status()
+        if bool(mr.get("running", False)):
+            logger.info("[JavOrganizer] 收到取消指令，正在停止当前手动刮削任务（处理完当前步骤后立即退出）...")
+            return "⏹ 已发送停止信号！当前正在处理的一步完成后会立即安全退出。"
+        return "ℹ️ 已触发停止信号（当前无运行中的手动刮削任务）。"
+
+    def _tg_trigger_manual_scrape(self) -> str:
+        """Trigger an immediate scrape/organize pass from Telegram bot."""
+        if bool((self._config or {}).get("cloud115_enabled", False)) or self._target_storage() == "u115":
+            res = self.run_cloud115_watch(force=True)
+            if isinstance(res, dict) and res.get("skipped"):
+                return f"⏳ 115 刮削整理未执行：{res.get('reason') or res.get('skipped')}"
+            ok_cnt = int((res or {}).get("organized", 0) or 0)
+            fail_cnt = int((res or {}).get("failed", 0) or 0)
+            return f"✅ 115 手动刮削整理完成：本次入库 {ok_cnt} 部，失败 {fail_cnt} 部。"
+        res = self.run_local_watch()
+        if isinstance(res, dict) and res.get("skipped"):
+            return f"⏳ 本地刮削整理未执行：{res.get('reason') or res.get('skipped')}"
+        ok_cnt = int((res or {}).get("organized", 0) or 0)
+        fail_cnt = int((res or {}).get("failed", 0) or 0)
+        return f"✅ 本地手动刮削整理完成：本次入库 {ok_cnt} 部，失败 {fail_cnt} 部。"
+
+    def _fetch_remote_version_info(self) -> Dict[str, Any]:
+        proxy = str((self._config or {}).get("proxy", "") or "").strip()
+        use_mp_proxy = bool((self._config or {}).get("use_mp_proxy", True))
+        proxies = _resolve_proxy(proxy or None, use_mp_proxy)
+        url = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/package.v3.json"
+        r = requests.get(url, proxies=proxies, timeout=12)
+        r.raise_for_status()
+        data = r.json() or {}
+        info = data.get("JavOrganizer") or {}
+        ver = str(info.get("version") or "").strip()
+        hist = info.get("history") or {}
+        changelog = str(hist.get(f"v{ver}") or hist.get(ver) or "").strip()
+        return {"version": ver, "changelog": changelog}
+
+    def _tg_get_version_info(self) -> str:
+        cur = str(getattr(self, "plugin_version", "") or "unknown")
+        try:
+            remote = self._fetch_remote_version_info()
+            rver = remote.get("version") or "未知"
+            clog = remote.get("changelog") or ""
+            status = "✅ 已是最新版本" if rver == cur else f"🆕 发现新版本 v{rver}（可发送 /update 更新）"
+            lines = [
+                "🏷 插件版本信息（JavOrganizer）",
+                "━━━━━━━━━━━━━━",
+                f"• 当前版本：v{cur}",
+                f"• 仓库最新：v{rver}",
+                f"• 状态：{status}",
+            ]
+            if clog:
+                lines.append(f"• 最新说明：{clog}")
+            return "\n".join(lines)
+        except Exception as e:
+            return f"🏷 当前插件版本：v{cur}\n⚠️ 检查仓库最新版本失败: {e}"
+
+    def _tg_trigger_update(self) -> str:
+        cur = str(getattr(self, "plugin_version", "") or "unknown")
+        try:
+            remote = self._fetch_remote_version_info()
+            rver = remote.get("version") or ""
+            clog = remote.get("changelog") or ""
+        except Exception as e:
+            return f"❌ 检查远程仓库版本失败（当前 v{cur}）: {e}"
+
+        if rver and rver == cur:
+            return f"✅ 当前已是最新版本 v{cur}，无需更新。"
+
+        repo_url = "https://github.com/wei9527633/MoviePilot-Plugins/"
+        try:
+            from app.helper.plugin import PluginHelper  # type: ignore
+            ph = PluginHelper()
+            ok, msg = ph.install(pid="JavOrganizer", repo_url=repo_url)
+            if ok:
+                try:
+                    from app.core.plugin import PluginManager  # type: ignore
+                    PluginManager().reload_plugin("JavOrganizer")
+                except Exception:
+                    pass
+                return (
+                    f"✅ 已更新插件：v{cur} → v{rver}\n"
+                    + (f"📝 更新内容：{clog}" if clog else "")
+                )
+            return f"⚠️ 发现新版本 v{rver}，自动更新返回：{msg or '失败'}，请前往 MoviePilot 插件市场手动点更新。"
+        except Exception as e:
+            return (
+                f"🆕 发现新版本 v{rver}（当前 v{cur}）\n"
+                f"⚠️ 调用 MP 自动更新接口失败: {e}\n"
+                f"请前往 MoviePilot 插件列表点击更新。"
+                + (f"\n📝 更新内容：{clog}" if clog else "")
+            )
 
     def _cloud115_exclude_dirs(self) -> List[str]:
         raw = str(
@@ -932,7 +1689,7 @@ class JavOrganizer(_PluginBase):
             return
 
         target_item: FileItem = transferinfo.target_item
-        if target_item.storage not in ("u115", "local"):
+        if target_item.storage != "local" and target_item.storage != self._cloud_storage_name() and "115" not in str(target_item.storage):
             return
 
         src_path = fileitem.path if fileitem else ""
@@ -1013,6 +1770,58 @@ class JavOrganizer(_PluginBase):
                 target_storage = self._target_storage()
                 if target_storage == "local":
                     dest_path_obj = Path(file_abs)
+                    on_exists_mode = self._dest_on_exists_mode()
+                    src_size = self._local_file_size(local_file)
+                    dup_in_lib = None
+                    if not (dest_path_obj.exists() or dest_path_obj.is_symlink()):
+                        dup_in_lib = self._find_local_library_same_num_same_size(parsed.number, src_size, exclude_path=local_file)
+                    same_inode = False
+                    if dest_path_obj.exists() or dest_path_obj.is_symlink() or dup_in_lib is not None:
+                        conflict_target = dest_path_obj if (dest_path_obj.exists() or dest_path_obj.is_symlink()) else dup_in_lib
+                        try:
+                            same_inode = bool(conflict_target and local_file.resolve() == conflict_target.resolve())
+                        except OSError:
+                            same_inode = False
+                        if not same_inode:
+                            if on_exists_mode == "skip" or (dup_in_lib is not None and on_exists_mode == "rename_diff_size"):
+                                if dup_in_lib is not None and on_exists_mode == "rename_diff_size" and str(self._config.get("dup_move_dir") or "").strip():
+                                    moved_dup = self._move_local_dup_to_dir(local_file, parsed_number=parsed.number)
+                                    res_out = {"success": True, "skipped": True, "reason": "moved_to_dup_dir" if moved_dup else "dest_exists_same_size", "number": parsed.number, "dest": moved_dup or str(conflict_target), "storage": "local"}
+                                    return res_out
+                                logger.info(f"[JavOrganizer] 库内已存在同番号同体积视频，跳过本地整理 ({parsed.number}): {conflict_target}")
+                                res_out = {"success": True, "skipped": True, "reason": "dest_exists_same_size" if dup_in_lib else "dest_exists", "number": parsed.number, "dest": str(conflict_target), "storage": "local"}
+                                return res_out
+                            if on_exists_mode == "move_dup":
+                                moved_dup = self._move_local_dup_to_dir(local_file, parsed_number=parsed.number)
+                                res_out = {"success": True, "skipped": True, "reason": "moved_to_dup_dir", "number": parsed.number, "dest": moved_dup or str(conflict_target), "storage": "local"}
+                                return res_out
+                            if on_exists_mode == "overwrite" and (dest_path_obj.exists() or dest_path_obj.is_symlink()):
+                                logger.info(f"[JavOrganizer] 本地整理覆盖删除原目标文件 ({parsed.number}): {file_abs}")
+                                dest_path_obj.unlink()
+                            elif on_exists_mode in ("rename_diff_size", "rename") and (dest_path_obj.exists() or dest_path_obj.is_symlink()):
+                                def _lookup_auto_local(nm: str) -> Tuple[bool, Optional[int]]:
+                                    cand = dest_path_obj.parent / nm
+                                    if not (cand.exists() or cand.is_symlink()):
+                                        return False, None
+                                    return True, self._local_file_size(cand)
+
+                                resolved_name, skip_reason, _ = self._resolve_dest_rename_candidate(
+                                    dest_path_obj.name,
+                                    self._local_file_size(local_file),
+                                    on_exists_mode,
+                                    _lookup_auto_local,
+                                    quality_tag=self._extract_quality_label(local_file.name, parsed),
+                                )
+                                if not resolved_name:
+                                    if on_exists_mode == "rename_diff_size" and str(self._config.get("dup_move_dir") or "").strip():
+                                        moved_dup = self._move_local_dup_to_dir(local_file, parsed_number=parsed.number)
+                                        res_out = {"success": True, "skipped": True, "reason": "moved_to_dup_dir" if moved_dup else "dest_exists_same_size", "number": parsed.number, "dest": moved_dup or file_abs, "storage": "local"}
+                                        return res_out
+                                    logger.info(f"[JavOrganizer] 目标文件已存在且大小相同，跳过本地整理 ({parsed.number}): {file_abs}")
+                                    res_out = {"success": True, "skipped": True, "reason": skip_reason or "dest_exists_same_size", "number": parsed.number, "dest": file_abs, "storage": "local"}
+                                    return res_out
+                                dest_path_obj = dest_path_obj.parent / resolved_name
+                                file_abs = str(dest_path_obj)
                     actual_mode = self._transfer_local_file(
                         local_file, dest_path_obj, mode=self._local_transfer_mode()
                     )
@@ -1050,20 +1859,20 @@ class JavOrganizer(_PluginBase):
 
                 with _U115_LOCK:
                     sc = StorageChain()
-                    dest_dir = Cloud115Watcher.ensure_u115_folder(sc, folder_abs)
+                    dest_dir = self._ensure_cloud_folder(sc, folder_abs)
                     if not dest_dir:
                         logger.warning(f"[JavOrganizer] 自动接管失败 ({parsed.number}): 无法创建 115 目录 {folder_abs}")
                         res_out = {"success": False, "reason": "cannot_create_115_dir", "folder": folder_abs}
                         return res_out
 
                     dest_name = PurePosixPath(file_abs).name
-                    existing = sc.get_item(FileItem(storage="u115", path=file_abs))
+                    existing = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=file_abs))
                     if existing:
                         target_item = existing
                     else:
                         logger.info(f"[JavOrganizer] 接管上传本地影片到 115: {local_file.name} -> {file_abs}")
                         uploaded = sc.upload_file(dest_dir, local_file, dest_name)
-                        target_item = uploaded or sc.get_item(FileItem(storage="u115", path=file_abs))
+                        target_item = uploaded or sc.get_item(FileItem(storage=self._cloud_storage_name(), path=file_abs))
                     if not target_item:
                         logger.warning(f"[JavOrganizer] 自动接管失败 ({parsed.number}): 115 上传未返回目标文件 ({file_abs})")
                         res_out = {"success": False, "reason": "upload_failed", "dest": file_abs}
@@ -1333,9 +2142,9 @@ class JavOrganizer(_PluginBase):
                         logger.warn(f"[JavOrganizer] 本地跨目录分流失败 ({parsed.number}): {le}")
                 elif storagechain is not None:
                     with _U115_LOCK:
-                        u115_oper = Cloud115Watcher.get_u115_oper(storagechain)
+                        u115_oper = self._get_cloud_oper(storagechain)
                         old_dir_item = target_diritem
-                        new_dir_item = Cloud115Watcher.ensure_u115_folder(storagechain, desired_folder)
+                        new_dir_item = self._ensure_cloud_folder(storagechain, desired_folder)
                         if u115_oper and new_dir_item:
                             if u115_oper.move(target_item, Path(desired_folder), target_path.name):
                                 if old_dir_item:
@@ -1350,8 +2159,8 @@ class JavOrganizer(_PluginBase):
                                     except Exception:
                                         pass
                                 target_folder = desired_folder
-                                target_item = storagechain.get_item(FileItem(storage="u115", path=f"{desired_folder}/{target_path.name}")) or FileItem(
-                                    storage="u115",
+                                target_item = storagechain.get_item(FileItem(storage=self._cloud_storage_name(), path=f"{desired_folder}/{target_path.name}")) or FileItem(
+                                    storage=self._cloud_storage_name(),
                                     path=f"{desired_folder}/{target_path.name}",
                                     name=target_path.name,
                                     type="file",
@@ -1370,86 +2179,176 @@ class JavOrganizer(_PluginBase):
 
             if not target_diritem and not is_local and storagechain is not None:
                 with _U115_LOCK:
-                    target_diritem = Cloud115Watcher.ensure_u115_folder(storagechain, target_folder)
+                    target_diritem = self._ensure_cloud_folder(storagechain, target_folder)
 
-            # 3. Artwork + Watermark
+            # Check if target folder already has scraped metadata from another version of the SAME number
+            def _is_same_num_other_meta(fname: str) -> bool:
+                other_stem = ""
+                if fname.lower().endswith(".nfo") and fname != f"{stem}.nfo":
+                    other_stem = fname[:-4]
+                else:
+                    m_art = re.match(r"^(.+)-(poster|fanart|thumb)\.(jpg|jpeg|png)$", fname, re.I)
+                    if m_art and m_art.group(1) != stem:
+                        other_stem = m_art.group(1)
+                if not other_stem:
+                    return False
+                p_other = parse_file(other_stem + ".mp4")
+                return bool(p_other and p_other.number.upper() == parsed.number.upper())
+
+            dir_files_115: Optional[List[Any]] = None
+            has_other_version_meta = False
+            if is_local:
+                local_target_dir_chk = Path(target_folder)
+                if local_target_dir_chk.is_dir():
+                    for lf in local_target_dir_chk.iterdir():
+                        if lf.is_file() and _is_same_num_other_meta(lf.name):
+                            has_other_version_meta = True
+                            break
+            elif target_diritem and storagechain is not None:
+                with _U115_LOCK:
+                    dir_files_115 = storagechain.list_files(target_diritem, recursion=False) or []
+                for it in dir_files_115:
+                    if getattr(it, "type", "") == "file" and _is_same_num_other_meta(str(getattr(it, "name", "") or "")):
+                        has_other_version_meta = True
+                        break
+
             use_crack_model = bool(self._config.get("watermark_crack_model", True))
             badges = self._filter_enabled_badges(parsed.get_watermark_badges(use_crack_model_badge=use_crack_model))
-            art_files = (
-                generate_artwork_files(
-                    out_dir=tmp,
-                    stem=stem,
-                    cover_url=meta.cover_url,
-                    poster_url=meta.poster_url,
-                    badges=badges,
-                    watermark_enabled=bool(self._config.get("watermark_enabled", True)),
-                    watermark_style=str(self._config.get("watermark_style", "pill_row") or "pill_row"),
-                    watermark_position=str(self._config.get("watermark_position", "top_left") or "top_left"),
-                    watermark_thumb=bool(self._config.get("watermark_thumb", True)),
-                    watermark_font=str(self._config.get("watermark_font", "pmzd") or "pmzd"),
-                    watermark_custom_font=str(self._config.get("watermark_custom_font", "") or "").strip(),
-                    proxy=str(self._config.get("proxy", "") or "").strip() or None,
-                    use_mp_proxy=bool(self._config.get("use_mp_proxy", True)),
+            generated_files: List[Path] = []
+            if has_other_version_meta:
+                logger.info(
+                    f"[JavOrganizer] 目标目录已存在其他版本的刮削数据，跳过重复生成/上传 NFO 与封面（仅保留当前版本视频与字幕）: {target_folder}"
                 )
-                if refresh_artwork
-                else {}
-            )
+            else:
+                # 3. Artwork + Watermark
+                art_files = (
+                    generate_artwork_files(
+                        out_dir=tmp,
+                        stem=stem,
+                        cover_url=meta.cover_url,
+                        poster_url=meta.poster_url,
+                        badges=badges,
+                        watermark_enabled=bool(self._config.get("watermark_enabled", True)),
+                        watermark_style=str(self._config.get("watermark_style", "pill_row") or "pill_row"),
+                        watermark_position=str(self._config.get("watermark_position", "top_left") or "top_left"),
+                        watermark_thumb=bool(self._config.get("watermark_thumb", True)),
+                        watermark_font=str(self._config.get("watermark_font", "pmzd") or "pmzd"),
+                        watermark_custom_font=str(self._config.get("watermark_custom_font", "") or "").strip(),
+                        proxy=str(self._config.get("proxy", "") or "").strip() or None,
+                        use_mp_proxy=bool(self._config.get("use_mp_proxy", True)),
+                        sample_urls=list(meta.sample_images or []),
+                        download_extrafanart=bool(self._config.get("extrafanart_enabled", False)),
+                        extrafanart_max=int(self._config.get("extrafanart_max", 6) or 6),
+                    )
+                    if refresh_artwork
+                    else {}
+                )
 
-            # 4. NFO
-            nfo_path = write_nfo(tmp, stem=stem, meta=meta, parsed=parsed)
+                # 4. NFO
+                nfo_path = write_nfo(tmp, stem=stem, meta=meta, parsed=parsed)
 
-            # Collect all files to upload or copy locally
-            generated_files: List[Path] = [nfo_path]
-            generated_files.extend(art_files.values())
+                # Collect all files to upload or copy locally
+                generated_files.append(nfo_path)
+                generated_files.extend(art_files.values())
+
             if sub_res and Path(sub_res.local_path).exists():
                 generated_files.append(Path(sub_res.local_path))
 
-            if is_local:
+            if generated_files and is_local:
                 local_target_dir = Path(target_folder)
                 local_target_dir.mkdir(parents=True, exist_ok=True)
                 for gf in generated_files:
                     try:
-                        shutil.copy2(gf, local_target_dir / gf.name)
+                        if gf.parent.name == "extrafanart":
+                            ef_local = local_target_dir / "extrafanart"
+                            ef_local.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(gf, ef_local / gf.name)
+                        else:
+                            shutil.copy2(gf, local_target_dir / gf.name)
                     except Exception as le:
                         logger.warn(f"[JavOrganizer] 写入本地文件 {gf.name} 失败: {le}")
                 logger.info(f"[JavOrganizer] 已写入本地元数据/封面/字幕: {local_target_dir}")
-            else:
+            elif generated_files:
                 # 5. Upload to 115 target folder
                 if target_diritem and storagechain is not None:
                     with _U115_LOCK:
-                        u115_oper = Cloud115Watcher.get_u115_oper(storagechain) if replace_existing_115_meta else None
+                        u115_oper = self._get_cloud_oper(storagechain) if replace_existing_115_meta else None
                         existing_115 = (
-                            {it.name: it for it in (storagechain.list_files(target_diritem, recursion=False) or [])}
+                            {
+                                it.name: it
+                                for it in (
+                                    dir_files_115
+                                    if dir_files_115 is not None
+                                    else (storagechain.list_files(target_diritem, recursion=False) or [])
+                                )
+                            }
                             if replace_existing_115_meta
                             else {}
                         )
+                        raw_up_delay = (self._config or {}).get("cloud115_upload_delay")
+                        upload_delay = 0.5 if raw_up_delay is None or raw_up_delay == "" else max(0.0, float(raw_up_delay))
+                        upload_failed_files: List[str] = []
+                        ef_diritem = None
+                        ef_existing_115: Dict[str, Any] = {}
+                        ef_inited = False
                         for idx, gf in enumerate(generated_files):
-                            if idx > 0:
-                                time.sleep(0.3)
+                            if idx > 0 and upload_delay > 0:
+                                if _MANUAL_STOP_EVENT.is_set():
+                                    break
+                                time.sleep(upload_delay)
+                            is_ef = gf.parent.name == "extrafanart"
+                            cur_diritem = target_diritem
+                            cur_existing = existing_115
+                            if is_ef:
+                                if not ef_inited:
+                                    ef_inited = True
+                                    ef_diritem = self._ensure_cloud_folder(storagechain, f"{target_folder.rstrip('/')}/extrafanart")
+                                    if ef_diritem and replace_existing_115_meta:
+                                        ef_existing_115 = {
+                                            it.name: it
+                                            for it in (storagechain.list_files(ef_diritem, recursion=False) or [])
+                                        }
+                                if not ef_diritem:
+                                    continue
+                                cur_diritem = ef_diritem
+                                cur_existing = ef_existing_115
                             try:
                                 if (
                                     replace_existing_115_meta
-                                    and gf.name in existing_115
-                                    and existing_115[gf.name].type == "file"
+                                    and gf.name in cur_existing
+                                    and cur_existing[gf.name].type == "file"
                                     and not is_video_file(gf.name)
                                     and u115_oper
                                 ):
                                     try:
-                                        if u115_oper.delete(existing_115[gf.name]):
+                                        if u115_oper.delete(cur_existing[gf.name]):
                                             time.sleep(1.5)
                                     except Exception:
                                         pass
-                                storagechain.upload_file(target_diritem, gf, gf.name)
+                                up_res = storagechain.upload_file(cur_diritem, gf, gf.name)
+                                if not up_res:
+                                    upload_failed_files.append(gf.name)
+                                    logger.warn(f"[JavOrganizer] 上传 {gf.name} 到 115 失败（返回空，可能受 403 风控拦截），已加入待补传队列: {target_folder}")
                             except Exception as ue:
+                                upload_failed_files.append(gf.name)
                                 logger.warn(f"[JavOrganizer] 上传 {gf.name} 到 115 失败: {ue}")
+                        if upload_failed_files:
+                            self._update_pending_115_upload(target_folder, add=True)
+                        else:
+                            self._update_pending_115_upload(target_folder, add=False)
 
                 # 6. Local /媒体库 mirror write (for OneSTRM where download_other_files=no)
-                if bool(self._config.get("mirror_local_media", True)) and target_folder.startswith("/媒体库"):
+                if generated_files and bool(self._config.get("mirror_local_media", True)) and target_folder.startswith("/媒体库"):
                     local_mirror_dir = Path(target_folder)
                     try:
                         local_mirror_dir.mkdir(parents=True, exist_ok=True)
                         for gf in generated_files:
-                            shutil.copy2(gf, local_mirror_dir / gf.name)
+                            if gf.parent.name == "extrafanart":
+                                ef_mirror = local_mirror_dir / "extrafanart"
+                                ef_mirror.mkdir(parents=True, exist_ok=True)
+                                shutil.copy2(gf, ef_mirror / gf.name)
+                            else:
+                                shutil.copy2(gf, local_mirror_dir / gf.name)
                         logger.info(f"[JavOrganizer] 已镜像写入本地元数据/字幕: {local_mirror_dir}")
                     except Exception as me:
                         logger.warn(f"[JavOrganizer] 本地镜像写入失败: {me}")
@@ -1466,7 +2365,7 @@ class JavOrganizer(_PluginBase):
             )
 
         # 8. Delayed Emby Refresh + Actor Portrait Sync
-        do_emby = bool(self._config.get("emby_refresh_enabled", True)) if sync_emby is None else bool(sync_emby)
+        do_emby = bool(self._config.get("emby_refresh_enabled", False)) if sync_emby is None else bool(sync_emby)
         if do_emby:
             delay_sec = max(0, int(self._config.get("emby_refresh_delay", 10) or 10))
             threading.Timer(delay_sec, self._refresh_emby, args=(target_item, meta.actors, meta)).start()
@@ -1852,7 +2751,7 @@ class JavOrganizer(_PluginBase):
 
         summary: Dict[str, Any] = {"scanned": 0, "processed": 0, "errors": 0, "life_events": 0, "items": [], "cleaned_dirs": []}
         try:
-            cookie = str(self._config.get("cloud115_cookie", "") or "").strip()
+            cookie = self._resolve_115_cookie()
             if cookie and not force:
                 evs = self._watcher.poll_life_events(cookie)
                 if getattr(self._watcher, "last_cookie_error", ""):
@@ -1869,7 +2768,7 @@ class JavOrganizer(_PluginBase):
                 return {**summary, "skipped": True, "reason": "u115_busy"}
             try:
                 storagechain = StorageChain()
-                u115_oper = Cloud115Watcher.get_u115_oper(storagechain)
+                u115_oper = self._get_cloud_oper(storagechain)
                 if not u115_oper:
                     return {**summary, "skipped": True, "reason": "u115_not_configured"}
 
@@ -1885,6 +2784,11 @@ class JavOrganizer(_PluginBase):
             finally:
                 _U115_LOCK.release()
             summary["scanned"] = len(candidates)
+            if candidates:
+                self._send_plugin_notify(
+                    "▶️ JavOrganizer 开始 115 转存任务",
+                    f"• 扫描到待整理影片：{len(candidates)} 部\n• 监控目录：{', '.join(self._cloud115_watch_dirs())}",
+                )
             mode = str(self._config.get("cloud115_mode", "move") or "move").lower()
             preserve_suffix = bool(self._config.get("preserve_suffix", True))
             clean_empty = bool(self._config.get("cloud115_clean_empty", True))
@@ -1943,10 +2847,47 @@ class JavOrganizer(_PluginBase):
                     moved_file_abs = file_abs
 
                     with _U115_LOCK:
-                        dest_dir_item = Cloud115Watcher.ensure_u115_folder(storagechain, folder_abs)
+                        dest_dir_item = self._ensure_cloud_folder(storagechain, folder_abs)
                         if not dest_dir_item:
                             summary["errors"] += 1
                             continue
+
+                        on_exists_115 = self._dest_on_exists_mode()
+                        dest_existing_115 = {it.name: it for it in (storagechain.list_files(dest_dir_item, recursion=False) or [])}
+                        conflict_115 = dest_existing_115.get(dest_name) or (
+                            dest_existing_115.get(video_item.name) if video_item.name != dest_name else None
+                        )
+                        if conflict_115 is not None:
+                            if on_exists_115 == "skip":
+                                logger.info(f"[JavOrganizer] 115 监控目标已存在，跳过 ({parsed.number}): {file_abs}")
+                                self._watcher.mark_processed(fkey, video_item.path, conflict_115.path, "skipped_exists")
+                                continue
+                            if on_exists_115 == "move_dup":
+                                moved_dup = self._move_115_dup_to_dir(storagechain, u115_oper, video_item, parsed_number=parsed.number, sibling_subs=sibling_subs)
+                                self._watcher.mark_processed(fkey, video_item.path, moved_dup or conflict_115.path, "moved_to_dup_dir")
+                                continue
+                            if on_exists_115 in ("rename_diff_size", "rename"):
+                                resolved_115, skip_reason_115, _ = self._resolve_dest_rename_candidate(
+                                    dest_name,
+                                    self._item_size(video_item),
+                                    on_exists_115,
+                                    lambda nm: (nm in dest_existing_115, self._item_size(dest_existing_115.get(nm))),
+                                    quality_tag=self._extract_quality_label(video_item.name or video_item.path, parsed),
+                                )
+                                if not resolved_115:
+                                    if on_exists_115 == "rename_diff_size" and str(self._config.get("dup_move_dir") or "").strip():
+                                        moved_dup = self._move_115_dup_to_dir(storagechain, u115_oper, video_item, parsed_number=parsed.number, sibling_subs=sibling_subs)
+                                        self._watcher.mark_processed(fkey, video_item.path, moved_dup or conflict_115.path, "moved_to_dup_dir")
+                                    else:
+                                        logger.info(f"[JavOrganizer] 115 监控目标已存在且同体积，跳过 ({parsed.number}): {file_abs}")
+                                        self._watcher.mark_processed(fkey, video_item.path, conflict_115.path, skip_reason_115 or "dest_exists_same_size")
+                                    continue
+                                dest_name = resolved_115
+                                dest_stem = PurePosixPath(dest_name).stem
+                                moved_file_abs = f"{folder_abs.rstrip('/')}/{dest_name}"
+                            elif on_exists_115 == "overwrite":
+                                if u115_oper.delete(conflict_115):
+                                    time.sleep(1.5)
 
                         ok = (
                             u115_oper.copy(video_item, Path(folder_abs), dest_name)
@@ -1954,14 +2895,21 @@ class JavOrganizer(_PluginBase):
                             else u115_oper.move(video_item, Path(folder_abs), dest_name)
                         )
                         if not ok and mode != "copy":
-                            if storagechain.get_item(FileItem(storage="u115", path=video_item.path)) is None:
+                            if storagechain.get_item(FileItem(storage=self._cloud_storage_name(), path=video_item.path)) is None:
                                 moved_fallback = f"{folder_abs}/{video_item.name}"
-                                if storagechain.get_item(FileItem(storage="u115", path=moved_fallback)):
+                                if storagechain.get_item(FileItem(storage=self._cloud_storage_name(), path=moved_fallback)):
                                     moved_file_abs = moved_fallback
                                 ok = True
                         if not ok:
                             summary["errors"] += 1
+                            cd_sec = self._detect_115_risk_cooldown(u115_oper)
+                            consecutive_115_err = locals().get("consecutive_115_err", 0) + 1
+                            if cd_sec > 0 or consecutive_115_err >= 3:
+                                logger.warning(f"[JavOrganizer] 115 转存遇到风控冷却或连续失败 ({cd_sec}s)，本轮监控提前停止")
+                                self._notify_115_risk_cooldown("115转存", cd_sec, f"• 停在文件：{video_item.path}")
+                                break
                             continue
+                        consecutive_115_err = 0
 
                         # Also move/copy sibling subtitles in 115 folder
                         moved_subs: List[FileItem] = []
@@ -1974,7 +2922,7 @@ class JavOrganizer(_PluginBase):
                                 else u115_oper.move(sub_item, Path(folder_abs), sub_new_name)
                             )
                             if not sub_ok and mode != "copy":
-                                if storagechain.get_item(FileItem(storage="u115", path=f"{folder_abs}/{sub_new_name}")):
+                                if storagechain.get_item(FileItem(storage=self._cloud_storage_name(), path=f"{folder_abs}/{sub_new_name}")):
                                     try:
                                         u115_oper.delete(sub_item)
                                         sub_ok = True
@@ -1984,8 +2932,8 @@ class JavOrganizer(_PluginBase):
                                 moved_subs.append(sub_item)
 
                         moved_name = PurePosixPath(moved_file_abs).name
-                        new_video_item = storagechain.get_item(FileItem(storage="u115", path=moved_file_abs)) or FileItem(
-                            storage="u115", path=moved_file_abs, name=moved_name, type="file"
+                        new_video_item = storagechain.get_item(FileItem(storage=self._cloud_storage_name(), path=moved_file_abs)) or FileItem(
+                            storage=self._cloud_storage_name(), path=moved_file_abs, name=moved_name, type="file"
                         )
 
                     final_file_abs = self._post_process_item(
@@ -1997,6 +2945,7 @@ class JavOrganizer(_PluginBase):
                         cloud_sibling_subs=moved_subs,
                         pre_scraped_meta=meta,
                         pre_sub_res=pre_sub_res,
+                        src_path_override=video_item.path,
                     ) or moved_file_abs
                     self._watcher.mark_processed(fkey, video_item.path, final_file_abs, "done")
 
@@ -2061,6 +3010,11 @@ class JavOrganizer(_PluginBase):
                             pass
         finally:
             scan_lock.release()
+        if summary.get("processed", 0) > 0 or summary.get("errors", 0) > 0:
+            self._send_plugin_notify(
+                "✅ JavOrganizer 本轮 115 转存完成",
+                f"• 成功入库：{summary.get('processed', 0)} 部\n• 失败：{summary.get('errors', 0)} 部",
+            )
         return summary
 
     # ------------------------------------------------------------------
@@ -2296,7 +3250,7 @@ class JavOrganizer(_PluginBase):
                         if p_t:
                             qb_numbers.add(p_t.number.upper())
                         t_tags = str(getattr(t, "tags", "") or "")
-                        if "JavOrganizer" in t_tags:
+                        if "LTX破解" in t_tags or "JavOrganizer" in t_tags:
                             active_qb += 1
                             active_per_qb[qb_name] = active_per_qb.get(qb_name, 0) + 1
                 except Exception as qe:
@@ -2647,9 +3601,17 @@ class JavOrganizer(_PluginBase):
                     candidates.append(f)
 
             summary["scanned"] = len(candidates)
-            for fp in candidates:
+            if candidates:
+                self._send_plugin_notify(
+                    "▶️ JavOrganizer 开始 115 转存任务",
+                    f"• 扫描到待整理影片：{len(candidates)} 部\n• 监控目录：{', '.join(self._cloud115_watch_dirs())}",
+                )
+            item_delay = max(0.0, float((self._config or {}).get("local_watch_item_delay", 0) or 0))
+            for idx, fp in enumerate(candidates):
                 if not self._enabled:
                     break
+                if idx > 0 and item_delay > 0:
+                    time.sleep(item_delay)
                 sp = str(fp)
                 with self._rescue_lock:
                     if sp in self._rescue_inflight:
@@ -2709,6 +3671,11 @@ class JavOrganizer(_PluginBase):
                     candidates.append(f)
 
             summary["scanned"] = len(candidates)
+            if candidates:
+                self._send_plugin_notify(
+                    "▶️ JavOrganizer 开始 115 转存任务",
+                    f"• 扫描到待整理影片：{len(candidates)} 部\n• 监控目录：{', '.join(self._cloud115_watch_dirs())}",
+                )
             for fp in candidates[:max(1, int(max_per_run))]:
                 if not self._enabled:
                     break
@@ -2740,7 +3707,7 @@ class JavOrganizer(_PluginBase):
     def api_list_115_dirs(self, path: str = "/"):
         sc = StorageChain()
         clean = "/" + path.strip().strip("/") if path.strip() != "/" else "/"
-        item = FileItem(storage="u115", path=clean if clean == "/" else clean + "/", type="dir")
+        item = FileItem(storage=self._cloud_storage_name(), path=clean if clean == "/" else clean + "/", type="dir")
         dirs = [f.path.rstrip("/") for f in (sc.list_files(item, recursion=False) or []) if f.type == "dir"]
         return {"success": True, "data": dirs}
 
@@ -2782,9 +3749,9 @@ class JavOrganizer(_PluginBase):
         if not use_local:
             sc = StorageChain()
             with _U115_LOCK:
-                u115_oper = Cloud115Watcher.get_u115_oper(sc)
-                root_item = sc.get_item(FileItem(storage="u115", path=clean_path + "/")) or sc.get_item(
-                    FileItem(storage="u115", path=clean_path)
+                u115_oper = self._get_cloud_oper(sc)
+                root_item = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=clean_path + "/")) or sc.get_item(
+                    FileItem(storage=self._cloud_storage_name(), path=clean_path)
                 )
                 if not root_item or not u115_oper:
                     if not Path(clean_path).exists():
@@ -2892,15 +3859,15 @@ class JavOrganizer(_PluginBase):
 
     def api_move_115(self, src_folder: str, dest_folder: str, only_ext: str = ""):
         sc = StorageChain()
-        u115_oper = Cloud115Watcher.get_u115_oper(sc)
+        u115_oper = self._get_cloud_oper(sc)
         if not u115_oper:
             return {"success": False, "message": "u115 未初始化"}
         src_clean = "/" + src_folder.strip().strip("/")
         dest_clean = "/" + dest_folder.strip().strip("/")
-        src_dir = sc.get_item(FileItem(storage="u115", path=src_clean + "/")) or sc.get_item(FileItem(storage="u115", path=src_clean))
+        src_dir = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=src_clean + "/")) or sc.get_item(FileItem(storage=self._cloud_storage_name(), path=src_clean))
         if not src_dir:
             return {"success": False, "message": f"源目录不存在: {src_clean}"}
-        dest_dir = Cloud115Watcher.ensure_u115_folder(sc, dest_clean)
+        dest_dir = self._ensure_cloud_folder(sc, dest_clean)
         if not dest_dir:
             return {"success": False, "message": f"无法创建目标目录: {dest_clean}"}
         items = sc.list_files(src_dir, recursion=False) or []
@@ -2947,8 +3914,8 @@ class JavOrganizer(_PluginBase):
             if has_strm:
                 continue
             folder_115 = str(sub)
-            dir_item = sc.get_item(FileItem(storage="u115", path=folder_115 + "/")) or sc.get_item(
-                FileItem(storage="u115", path=folder_115)
+            dir_item = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=folder_115 + "/")) or sc.get_item(
+                FileItem(storage=self._cloud_storage_name(), path=folder_115)
             )
             if not dir_item:
                 triggered.append({"folder": folder_115, "status": "not_found_on_115"})
@@ -2972,9 +3939,9 @@ class JavOrganizer(_PluginBase):
 
         with _U115_LOCK:
             sc = StorageChain()
-            item = sc.get_item(FileItem(storage="u115", path=clean))
+            item = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=clean))
             if not item:
-                item = sc.get_item(FileItem(storage="u115", path=clean + "/"))
+                item = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=clean + "/"))
             if not item:
                 return {"success": False, "message": f"115 上未找到路径: {clean}"}
 
@@ -2990,8 +3957,8 @@ class JavOrganizer(_PluginBase):
                 target_item = item
                 target_folder = str(PurePosixPath(item.path).parent)
                 target_diritem = (
-                    sc.get_item(FileItem(storage="u115", path=target_folder.rstrip("/") + "/"))
-                    or sc.get_item(FileItem(storage="u115", path=target_folder))
+                    sc.get_item(FileItem(storage=self._cloud_storage_name(), path=target_folder.rstrip("/") + "/"))
+                    or sc.get_item(FileItem(storage=self._cloud_storage_name(), path=target_folder))
                 )
 
         code = self._send_webhook(
@@ -3082,8 +4049,8 @@ class JavOrganizer(_PluginBase):
         use_stem = stem or parsed.output_stem
         folder_clean = "/" + folder_115.strip().strip("/")
         sc = StorageChain()
-        u115_oper = Cloud115Watcher.get_u115_oper(sc)
-        dir_item = Cloud115Watcher.ensure_u115_folder(sc, folder_clean)
+        u115_oper = self._get_cloud_oper(sc)
+        dir_item = self._ensure_cloud_folder(sc, folder_clean)
 
         with tempfile.TemporaryDirectory(prefix="javorg_re_") as td:
             tmp = Path(td)
@@ -3107,25 +4074,51 @@ class JavOrganizer(_PluginBase):
                     watermark_custom_font=str(self._config.get("watermark_custom_font", "") or "").strip(),
                     proxy=str(self._config.get("proxy", "") or "").strip() or None,
                     use_mp_proxy=bool(self._config.get("use_mp_proxy", True)),
+                    sample_urls=list(meta.sample_images or []),
+                    download_extrafanart=bool(self._config.get("extrafanart_enabled", False)),
+                    extrafanart_max=int(self._config.get("extrafanart_max", 6) or 6),
                 )
                 files_to_upload.extend(art_files.values())
 
             with _U115_LOCK:
                 if dir_item:
                     existing = {it.name: it for it in (sc.list_files(dir_item, recursion=False) or [])}
+                    ef_dir_item = None
+                    ef_existing: Dict[str, Any] = {}
+                    ef_ready = False
                     for gf in files_to_upload:
-                        if gf.name in existing and u115_oper:
-                            try:
-                                u115_oper.delete(existing[gf.name])
-                            except Exception:
-                                pass
-                        sc.upload_file(dir_item, gf, gf.name)
+                        if gf.parent.name == "extrafanart":
+                            if not ef_ready:
+                                ef_ready = True
+                                ef_dir_item = self._ensure_cloud_folder(sc, f"{folder_clean}/extrafanart")
+                                if ef_dir_item:
+                                    ef_existing = {it.name: it for it in (sc.list_files(ef_dir_item, recursion=False) or [])}
+                            if not ef_dir_item:
+                                continue
+                            if gf.name in ef_existing and u115_oper:
+                                try:
+                                    u115_oper.delete(ef_existing[gf.name])
+                                except Exception:
+                                    pass
+                            sc.upload_file(ef_dir_item, gf, gf.name)
+                        else:
+                            if gf.name in existing and u115_oper:
+                                try:
+                                    u115_oper.delete(existing[gf.name])
+                                except Exception:
+                                    pass
+                            sc.upload_file(dir_item, gf, gf.name)
 
             if bool(self._config.get("mirror_local_media", True)) and folder_clean.startswith("/媒体库"):
                 local_dir = Path(folder_clean)
                 local_dir.mkdir(parents=True, exist_ok=True)
                 for gf in files_to_upload:
-                    shutil.copy2(gf, local_dir / gf.name)
+                    if gf.parent.name == "extrafanart":
+                        ef_local = local_dir / "extrafanart"
+                        ef_local.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(gf, ef_local / gf.name)
+                    else:
+                        shutil.copy2(gf, local_dir / gf.name)
 
         # Update latest history row title
         try:
@@ -3140,9 +4133,9 @@ class JavOrganizer(_PluginBase):
 
         # Refresh Emby & sync actress portraits
         actors_sync: Dict[str, Any] = {}
-        if bool(self._config.get("emby_refresh_enabled", True)):
+        if bool(self._config.get("emby_refresh_enabled", False)):
             self._refresh_emby(
-                FileItem(storage="u115", path=f"{folder_clean}/{use_stem}.mp4", name=f"{use_stem}.mp4", type="file"),
+                FileItem(storage=self._cloud_storage_name(), path=f"{folder_clean}/{use_stem}.mp4", name=f"{use_stem}.mp4", type="file"),
                 actors=meta.actors,
                 meta=meta,
             )
@@ -3339,8 +4332,8 @@ class JavOrganizer(_PluginBase):
         if item.type != "dir":
             if is_video_file(item.name) and not is_junk_ad_file(item.name, getattr(item, "size", None)):
                 parent_path = "/" + str(PurePosixPath(item.path).parent).strip("/")
-                parent_item = sc.get_item(FileItem(storage="u115", path=parent_path.rstrip("/") + "/")) or sc.get_item(
-                    FileItem(storage="u115", path=parent_path)
+                parent_item = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=parent_path.rstrip("/") + "/")) or sc.get_item(
+                    FileItem(storage=self._cloud_storage_name(), path=parent_path)
                 )
                 if parent_item:
                     entries = sc.list_files(parent_item, recursion=False) or []
@@ -3438,6 +4431,977 @@ class JavOrganizer(_PluginBase):
             entry["skipped"] = True
         results.append(entry)
 
+    @staticmethod
+    def _item_size(item: Any) -> Optional[int]:
+        sz = getattr(item, "size", None)
+        if isinstance(sz, (int, float)) and sz is not None and int(sz) >= 0:
+            return int(sz)
+        return None
+
+    @staticmethod
+    def _local_file_size(path: Path) -> Optional[int]:
+        try:
+            return int(path.stat().st_size)
+        except OSError:
+            return None
+
+    @staticmethod
+    def _extract_quality_label(filename: str, parsed: Any = None) -> str:
+        s = str(filename or "").upper()
+        if getattr(parsed, "is_4k", False) or re.search(r"(?<![0-9])(4K|2160P)(?![0-9A-Z])", s):
+            return "4K"
+        if re.search(r"(?<![0-9])60FPS(?![0-9A-Z])", s):
+            return "60FPS"
+        if re.search(r"(?<![0-9A-Z])REMUX(?![0-9A-Z])", s):
+            return "REMUX"
+        if re.search(r"(?<![0-9])(1080P|FHD)(?![0-9A-Z])", s):
+            return "1080P"
+        if re.search(r"(?<![0-9])(720P)(?![0-9A-Z])", s):
+            return "720P"
+        if re.search(r"(?<![0-9A-Z])BDRIP(?![0-9A-Z])", s):
+            return "BDRip"
+        return ""
+
+    @staticmethod
+    def _resolve_dest_rename_candidate(
+        dest_name: str,
+        src_size: Optional[int],
+        on_exists_mode: str,
+        lookup_fn: Callable[[str], Tuple[bool, Optional[int]]],
+        quality_tag: str = "",
+    ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+        p = PurePosixPath(dest_name)
+        base_stem = p.stem
+        ext = p.suffix
+        q = str(quality_tag or "").strip()
+
+        def _check(cand_name: str) -> Tuple[bool, bool]:
+            exists, existing_size = lookup_fn(cand_name)
+            if not exists:
+                return True, False
+            if (
+                on_exists_mode == "rename_diff_size"
+                and src_size is not None
+                and existing_size is not None
+                and int(src_size) == int(existing_size)
+            ):
+                return False, True
+            return False, False
+
+        ok, same_sz = _check(dest_name)
+        if ok:
+            return dest_name, None, None
+        if same_sz:
+            return None, "dest_exists_same_size", dest_name
+
+        if q:
+            q_cand = f"{base_stem} - {q}{ext}"
+            ok, same_sz = _check(q_cand)
+            if ok:
+                return q_cand, None, None
+            if same_sz:
+                return None, "dest_exists_same_size", q_cand
+
+        prefix = f"{base_stem} - {q}" if q else base_stem
+        for idx in range(2, 1000):
+            cand_name = f"{prefix} - 版本{idx}{ext}"
+            ok, same_sz = _check(cand_name)
+            if ok:
+                return cand_name, None, None
+            if same_sz:
+                return None, "dest_exists_same_size", cand_name
+        return None, "dest_exists", dest_name
+
+    def _local_library_roots(self) -> List[Path]:
+        roots: List[Path] = []
+        seen = set()
+        candidates = [self._default_target_root()]
+        for ln in (self._routing_rules_text() or "").splitlines():
+            if "=>" in ln:
+                rhs = ln.split("=>", 1)[1].strip()
+                base = rhs.split("{", 1)[0].rstrip("/")
+                if base:
+                    candidates.append(base)
+        for c in candidates:
+            p = Path(c)
+            key = str(p)
+            if key not in seen and p.exists() and p.is_dir():
+                seen.add(key)
+                roots.append(p)
+        return roots
+
+    def _find_local_library_same_num_same_size(
+        self, parsed_number: str, src_size: Optional[int], exclude_path: Optional[Path] = None
+    ) -> Optional[Path]:
+        """Search local library roots for a video file with the same parsed number and exact same byte size."""
+        if not parsed_number or src_size is None:
+            return None
+        target_num = parsed_number.strip().upper()
+        ex_resolved = None
+        if exclude_path is not None:
+            try:
+                ex_resolved = exclude_path.resolve()
+            except OSError:
+                ex_resolved = exclude_path
+        for root in self._local_library_roots():
+            try:
+                for fp in root.rglob("*"):
+                    if not fp.is_file() or not is_video_file(fp):
+                        continue
+                    try:
+                        if ex_resolved is not None and fp.resolve() == ex_resolved:
+                            continue
+                        if fp.stat().st_size != int(src_size):
+                            continue
+                    except OSError:
+                        continue
+                    p = parse_file(fp)
+                    if p and p.number.upper() == target_num:
+                        return fp
+            except Exception:
+                continue
+        return None
+
+    def run_local_dedup_and_clean_empty(
+        self,
+        scan_dirs_text: str,
+        clean_empty: bool = True,
+        dry_run: bool = False,
+    ) -> Dict[str, Any]:
+        """Deduplicate local videos sharing same parsed number & exact byte size, then remove folders without videos."""
+        raw_dirs = [d.strip() for d in str(scan_dirs_text or "").replace("\n", ",").split(",") if d.strip()]
+        if not raw_dirs:
+            raw_dirs = [self._default_target_root()]
+
+        logger.info(f"[JavOrganizer] 收到去重与空目录清理任务: dirs={raw_dirs}, clean_empty={clean_empty}, dry_run={dry_run}")
+
+        cache_file = self._data_dir / "dedup_preview_cache.json"
+        req_delay_cfg = max(0.0, float((self._config or {}).get("dedup_115_delay", 0.5) or 0.5))
+
+        def _fi_to_dict(fi: Any, storage_name: str) -> Dict[str, Any]:
+            return {
+                "storage": str(getattr(fi, "storage", "") or storage_name),
+                "path": str(getattr(fi, "path", "") or ""),
+                "fileid": str(getattr(fi, "fileid", "") or ""),
+                "type": str(getattr(fi, "type", "") or "file"),
+                "name": str(getattr(fi, "name", "") or ""),
+                "size": int(getattr(fi, "size", 0) or 0),
+            }
+
+        def _find_redundant_meta_names(file_names: List[str], active_video_stems: set[str]) -> Tuple[Optional[str], List[str]]:
+            """Find redundant multi-version .nfo / artwork filenames in a single movie folder, keeping one main set."""
+            meta_by_stem: Dict[str, List[str]] = {}
+            nfo_stems: set[str] = set()
+            art_re = re.compile(r"^(.+)-(poster|fanart|thumb|backdrop)\.(jpg|jpeg|png)$", re.I)
+            for fn in file_names:
+                low = fn.lower()
+                if low.endswith(".nfo") and low not in ("tvshow.nfo", "movie.nfo"):
+                    st = fn[:-4]
+                    nfo_stems.add(st)
+                    meta_by_stem.setdefault(st, []).append(fn)
+                else:
+                    m = art_re.match(fn)
+                    if m:
+                        st = m.group(1)
+                        meta_by_stem.setdefault(st, []).append(fn)
+            if len(meta_by_stem) <= 1:
+                return None, []
+            # Safety guard: only clean if all stems with parseable JAV numbers belong to the same number
+            nums = set()
+            for st in meta_by_stem:
+                p_st = parse_file(st + ".mp4")
+                if p_st:
+                    nums.add(p_st.number.upper())
+            if len(nums) > 1:
+                return None, []
+            keep_stem = min(
+                meta_by_stem.keys(),
+                key=lambda st: (
+                    0 if st in nfo_stems else 1,
+                    0 if st in active_video_stems else 1,
+                    1 if re.search(r"(?: - 版本\d+|\s*[\(（]\d+[\)）])$", st) else 0,
+                    1 if re.search(r" - (?:4K|8K|2160P|1080P|720P|60FPS|REMUX|HEVC|H265)$", st, re.I) else 0,
+                    len(st),
+                    st,
+                ),
+            )
+            redundant: List[str] = []
+            for st, fns in meta_by_stem.items():
+                if st != keep_stem:
+                    redundant.extend(fns)
+            return keep_stem, redundant
+
+        # Fast-path: if dry_run=False and a recent (<2h) preview cache matches the exact same scan_dirs, execute directly without re-scanning
+        if not dry_run and cache_file.exists():
+            try:
+                cached = json.loads(cache_file.read_text(encoding="utf-8"))
+                if (
+                    cached.get("scan_dirs") == raw_dirs
+                    and (time.time() - float(cached.get("ts") or 0)) <= 7200
+                ):
+                    dup_plan = list(cached.get("dup_plan") or [])
+                    empty_plan = list(cached.get("empty_plan") or []) if clean_empty else []
+                    extra_meta_plan = list(cached.get("extra_meta_plan") or [])
+                    logger.info(
+                        f"[JavOrganizer] 命中试运行预览缓存（重复视频={len(dup_plan)}, 空目录={len(empty_plan)}, 多余刮削={len(extra_meta_plan)}），跳过重新扫描直接执行清理..."
+                    )
+                    dup_deleted = 0
+                    empty_deleted = 0
+                    extra_meta_deleted = 0
+                    dup_items_out: List[dict] = []
+                    empty_dirs_out: List[str] = []
+                    sc_cached = None
+                    oper_cache: Dict[str, Any] = {}
+
+                    def _get_oper(sname: str) -> Any:
+                        nonlocal sc_cached
+                        if sname in oper_cache:
+                            return oper_cache[sname]
+                        if sc_cached is None:
+                            sc_cached = StorageChain()
+                        op = self._get_cloud_oper(sc_cached, sname)
+                        oper_cache[sname] = op
+                        return op
+
+                    with _U115_LOCK:
+                        for entry in dup_plan:
+                            if entry.get("is_115"):
+                                sname = str(entry.get("storage_name") or self._cloud_storage_name())
+                                op = _get_oper(sname)
+                                if not op:
+                                    continue
+                                if req_delay_cfg > 0:
+                                    time.sleep(req_delay_cfg)
+                                d_item = FileItem(**entry["dup_item"])
+                                try:
+                                    if not op.delete(d_item):
+                                        logger.warning(f"[JavOrganizer] 删除 115 重复视频失败: {d_item.path}")
+                                        continue
+                                    for sf_d in (entry.get("sibling_items") or []):
+                                        try:
+                                            op.delete(FileItem(**sf_d))
+                                        except Exception:
+                                            pass
+                                except Exception as e:
+                                    logger.warning(f"[JavOrganizer] 删除 115 重复视频异常 ({d_item.path}): {e}")
+                                    continue
+                            else:
+                                dup_fp = Path(str(entry.get("dup_path") or ""))
+                                try:
+                                    if dup_fp.exists():
+                                        dup_fp.unlink()
+                                    for sf_p in (entry.get("sibling_paths") or []):
+                                        try:
+                                            Path(sf_p).unlink(missing_ok=True)
+                                        except Exception:
+                                            pass
+                                except Exception as e:
+                                    logger.warning(f"[JavOrganizer] 删除重复视频失败 ({dup_fp}): {e}")
+                                    continue
+                            dup_deleted += 1
+                            dup_items_out.append({
+                                "number": entry.get("number", ""),
+                                "size": entry.get("size", 0),
+                                "deleted": entry.get("dup_path", ""),
+                                "kept": entry.get("keep_path", ""),
+                            })
+                            logger.info(
+                                f"[JavOrganizer] 删除同番号同体积重复视频 ({entry.get('number')}, {entry.get('size')}B): "
+                                f"{entry.get('dup_path')} (保留: {entry.get('keep_path')})"
+                            )
+
+                        for entry in empty_plan:
+                            if entry.get("is_115"):
+                                sname = str(entry.get("storage_name") or self._cloud_storage_name())
+                                op = _get_oper(sname)
+                                if not op:
+                                    continue
+                                if req_delay_cfg > 0:
+                                    time.sleep(req_delay_cfg)
+                                try:
+                                    op.delete(FileItem(**entry["dir_item"]))
+                                except Exception as e:
+                                    logger.warning(f"[JavOrganizer] 清理 115 空目录失败 ({entry.get('dir_path')}): {e}")
+                                    continue
+                            else:
+                                dp = Path(str(entry.get("dir_path") or ""))
+                                if dp.exists():
+                                    shutil.rmtree(dp, ignore_errors=True)
+                            empty_deleted += 1
+                            empty_dirs_out.append(str(entry.get("dir_path") or ""))
+                            logger.info(f"[JavOrganizer] 清理无视频空目录: {entry.get('dir_path')}")
+
+                        for entry in extra_meta_plan:
+                            if entry.get("is_115"):
+                                sname = str(entry.get("storage_name") or self._cloud_storage_name())
+                                op = _get_oper(sname)
+                                if not op:
+                                    continue
+                                if req_delay_cfg > 0:
+                                    time.sleep(req_delay_cfg)
+                                try:
+                                    op.delete(FileItem(**entry["meta_item"]))
+                                except Exception as e:
+                                    logger.warning(f"[JavOrganizer] 清理 115 多余刮削文件失败 ({entry.get('meta_path')}): {e}")
+                                    continue
+                            else:
+                                mp_fp = Path(str(entry.get("meta_path") or ""))
+                                try:
+                                    mp_fp.unlink(missing_ok=True)
+                                except Exception as e:
+                                    logger.warning(f"[JavOrganizer] 清理多余刮削文件失败 ({mp_fp}): {e}")
+                                    continue
+                            extra_meta_deleted += 1
+                            logger.info(f"[JavOrganizer] 清理多余多版本刮削文件: {entry.get('meta_path')} (保留: {entry.get('keep_stem')})")
+
+                    try:
+                        cache_file.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                    logger.info(
+                        f"[JavOrganizer] 库内去重与空目录清理完成 (缓存直清): 清理重复={dup_deleted}, 清理空目录={empty_deleted}, 清理多余刮削={extra_meta_deleted}"
+                    )
+                    self._send_plugin_notify(
+                        "🧹 JavOrganizer 去重与空目录清理完成",
+                        f"📁 目录：{', '.join(raw_dirs)}\n"
+                        f"⚡ 模式：命中预览缓存直清\n"
+                        f"🗑 清理重复视频：{dup_deleted} 个\n"
+                        f"📂 清理无视频空目录：{empty_deleted} 个\n"
+                        f"🖼 清理多余刮削文件：{extra_meta_deleted} 个",
+                    )
+                    return {
+                        "success": True,
+                        "dry_run": False,
+                        "from_cache": True,
+                        "total_videos": int(cached.get("total_videos") or 0),
+                        "dup_deleted": dup_deleted,
+                        "empty_deleted": empty_deleted,
+                        "extra_meta_deleted": extra_meta_deleted,
+                        "dup_items": dup_items_out[:100],
+                        "empty_dirs": empty_dirs_out[:100],
+                    }
+            except Exception as ce:
+                logger.debug(f"[JavOrganizer] 读取去重预览缓存失败，回退正常扫描: {ce}")
+
+        total_videos = 0
+        dup_deleted = 0
+        empty_deleted = 0
+        extra_meta_deleted = 0
+        renamed_count = 0
+        dup_items: List[dict] = []
+        empty_dirs: List[str] = []
+        dup_plan_save: List[dict] = []
+        empty_plan_save: List[dict] = []
+        extra_meta_plan_save: List[dict] = []
+
+        for d_str in raw_dirs:
+            root = Path(d_str)
+            if not root.exists() or not root.is_dir():
+                # Fallback: try resolving as 115 cloud directory via StorageChain
+                handled_115 = False
+                storage_name = self._cloud_storage_name()
+                if storage_name and storage_name != "local":
+                    try:
+                        sc = StorageChain()
+                        clean_115 = "/" + d_str.strip().strip("/")
+                        root_115 = sc.get_item(FileItem(storage=storage_name, path=clean_115 + "/")) or sc.get_item(
+                            FileItem(storage=storage_name, path=clean_115)
+                        )
+                        if root_115 and getattr(root_115, "type", "") == "dir":
+                            handled_115 = True
+                            logger.info(f"[JavOrganizer] 开始扫描 115 去重目录 (dry_run={dry_run}): {clean_115}")
+                            with _U115_LOCK:
+                                u115_oper = self._get_cloud_oper(sc, storage_name)
+                                if not u115_oper:
+                                    logger.warning(f"[JavOrganizer] 115 存储操作器未就绪，跳过: {clean_115}")
+                                    continue
+
+                                # Walk 115 directory tree collecting files & dirs in bottom-up order
+                                req_delay = max(0.0, float((self._config or {}).get("dedup_115_delay", 0.5) or 0.5))
+                                max_dirs = max(0, int((self._config or {}).get("dedup_max_dirs", 200) or 0))
+                                scanned_dirs = 0
+                                cap_reached = False
+                                dir_children: Dict[str, List[Any]] = {}
+                                dir_items: Dict[str, Any] = {}
+                                dir_order: List[str] = []
+                                video_by_dir: Dict[str, List[Any]] = {}
+                                groups_115: Dict[Tuple[str, int], List[Tuple[Any, str]]] = {}
+
+                                def _walk_115(cur_item: Any, cur_p: str) -> None:
+                                    nonlocal total_videos, scanned_dirs, cap_reached
+                                    if max_dirs > 0 and scanned_dirs >= max_dirs:
+                                        if not cap_reached:
+                                            cap_reached = True
+                                            logger.info(f"[JavOrganizer] 已达单次 115 最多扫描目录数上限 ({max_dirs})，停止继续递归以防风控")
+                                        return
+                                    if scanned_dirs > 0 and req_delay > 0:
+                                        time.sleep(req_delay)
+                                    scanned_dirs += 1
+                                    entries = sc.list_files(cur_item, recursion=False) or []
+                                    dir_items[cur_p] = cur_item
+                                    dir_children[cur_p] = entries
+                                    for ent in entries:
+                                        ep = "/" + str(getattr(ent, "path", "") or "").strip("/")
+                                        if getattr(ent, "type", "") == "dir":
+                                            _walk_115(ent, ep)
+                                        elif getattr(ent, "type", "") == "file" and is_video_file(getattr(ent, "name", "") or ""):
+                                            sz = int(getattr(ent, "size", 0) or 0)
+                                            total_videos += 1
+                                            video_by_dir.setdefault(cur_p, []).append(ent)
+                                            if sz > 0:
+                                                p = parse_file(getattr(ent, "name", "") or "")
+                                                if p:
+                                                    groups_115.setdefault((p.number.upper(), sz), []).append((ent, cur_p))
+                                    dir_order.append(cur_p)
+
+                                _walk_115(root_115, clean_115)
+                                deleted_115_paths: set[str] = set()
+
+                                for (num, sz), pairs in groups_115.items():
+                                    if len(pairs) <= 1:
+                                        continue
+                                    pairs_sorted = sorted(
+                                        pairs,
+                                        key=lambda x: (
+                                            1 if re.search(r"\(\d+\)", str(getattr(x[0], "path", "") or "")) else 0,
+                                            len(str(getattr(x[0], "path", "") or "")),
+                                            str(getattr(x[0], "name", "") or ""),
+                                        ),
+                                    )
+                                    keep_item, _ = pairs_sorted[0]
+                                    for dup_item, parent_p in pairs_sorted[1:]:
+                                        dup_path = str(getattr(dup_item, "path", "") or "")
+                                        if not dry_run:
+                                            try:
+                                                if not u115_oper.delete(dup_item):
+                                                    logger.warning(f"[JavOrganizer] 删除 115 重复视频失败: {dup_path}")
+                                                    continue
+                                                deleted_115_paths.add("/" + dup_path.strip("/"))
+                                                dup_stem = PurePosixPath(dup_path).stem
+                                                siblings = dir_children.get(parent_p) or []
+                                                other_same_stem = any(
+                                                    getattr(v, "type", "") == "file"
+                                                    and is_video_file(getattr(v, "name", "") or "")
+                                                    and ("/" + str(getattr(v, "path", "") or "").strip("/")) not in deleted_115_paths
+                                                    and PurePosixPath(getattr(v, "name", "") or "").stem == dup_stem
+                                                    for v in siblings
+                                                )
+                                                if not other_same_stem:
+                                                    for sf in siblings:
+                                                        sf_name = str(getattr(sf, "name", "") or "")
+                                                        if (
+                                                            getattr(sf, "type", "") == "file"
+                                                            and not is_video_file(sf_name)
+                                                            and PurePosixPath(sf_name).stem.startswith(dup_stem)
+                                                        ):
+                                                            try:
+                                                                u115_oper.delete(sf)
+                                                            except Exception:
+                                                                pass
+                                            except Exception as e:
+                                                logger.warning(f"[JavOrganizer] 删除 115 重复视频异常 ({dup_path}): {e}")
+                                                continue
+                                        else:
+                                            deleted_115_paths.add("/" + dup_path.strip("/"))
+                                            dup_stem = PurePosixPath(dup_path).stem
+                                            siblings = dir_children.get(parent_p) or []
+                                            other_same_stem = any(
+                                                getattr(v, "type", "") == "file"
+                                                and is_video_file(getattr(v, "name", "") or "")
+                                                and ("/" + str(getattr(v, "path", "") or "").strip("/")) not in deleted_115_paths
+                                                and PurePosixPath(getattr(v, "name", "") or "").stem == dup_stem
+                                                for v in siblings
+                                            )
+                                            sib_dicts = []
+                                            if not other_same_stem:
+                                                for sf in siblings:
+                                                    sf_name = str(getattr(sf, "name", "") or "")
+                                                    if (
+                                                        getattr(sf, "type", "") == "file"
+                                                        and not is_video_file(sf_name)
+                                                        and PurePosixPath(sf_name).stem.startswith(dup_stem)
+                                                    ):
+                                                        sib_dicts.append(_fi_to_dict(sf, storage_name))
+                                            dup_plan_save.append({
+                                                "is_115": True,
+                                                "storage_name": storage_name,
+                                                "number": num,
+                                                "size": sz,
+                                                "dup_path": dup_path,
+                                                "keep_path": str(getattr(keep_item, "path", "") or ""),
+                                                "dup_item": _fi_to_dict(dup_item, storage_name),
+                                                "sibling_items": sib_dicts,
+                                            })
+                                        dup_deleted += 1
+                                        dup_items.append({"number": num, "size": sz, "deleted": dup_path, "kept": str(getattr(keep_item, "path", "") or "")})
+                                        logger.info(f"[JavOrganizer] {'[试运行] ' if dry_run else ''}删除 115 同番号同体积重复视频 ({num}, {sz}B): {dup_path} (保留: {getattr(keep_item, 'path', '')})")
+
+                                if clean_empty:
+                                    # Bottom-up check whether each subfolder subtree still contains any remaining video
+                                    subtree_has_video: Dict[str, bool] = {}
+                                    for dp in dir_order:
+                                        has_own_vid = any(
+                                            ("/" + str(getattr(v, "path", "") or "").strip("/")) not in deleted_115_paths
+                                            for v in (video_by_dir.get(dp) or [])
+                                        )
+                                        has_child_vid = any(
+                                            subtree_has_video.get("/" + str(getattr(ch, "path", "") or "").strip("/"), True)
+                                            for ch in (dir_children.get(dp) or [])
+                                            if getattr(ch, "type", "") == "dir"
+                                        )
+                                        has_v = has_own_vid or has_child_vid
+                                        subtree_has_video[dp] = has_v
+                                        if not has_v and dp != clean_115:
+                                            if not dry_run:
+                                                try:
+                                                    u115_oper.delete(dir_items[dp])
+                                                except Exception as e:
+                                                    logger.warning(f"[JavOrganizer] 清理 115 空目录失败 ({dp}): {e}")
+                                                    continue
+                                            else:
+                                                empty_plan_save.append({
+                                                    "is_115": True,
+                                                    "storage_name": storage_name,
+                                                    "dir_path": dp,
+                                                    "dir_item": _fi_to_dict(dir_items[dp], storage_name),
+                                                })
+                                            empty_deleted += 1
+                                            empty_dirs.append(dp)
+                                            deleted_115_paths.add(dp)
+                                            logger.info(f"[JavOrganizer] {'[试运行] ' if dry_run else ''}清理 115 无视频空目录: {dp}")
+
+                                # Clean redundant multi-version .nfo / artwork in each 115 folder (keep one main set)
+                                for dp in dir_order:
+                                    if dp in deleted_115_paths:
+                                        continue
+                                    siblings = [
+                                        s for s in (dir_children.get(dp) or [])
+                                        if getattr(s, "type", "") == "file"
+                                        and ("/" + str(getattr(s, "path", "") or "").strip("/")) not in deleted_115_paths
+                                    ]
+                                    if not siblings:
+                                        continue
+                                    active_v_stems = {
+                                        PurePosixPath(str(getattr(s, "name", "") or "")).stem
+                                        for s in siblings
+                                        if is_video_file(str(getattr(s, "name", "") or ""))
+                                    }
+                                    file_by_name = {str(getattr(s, "name", "") or ""): s for s in siblings}
+                                    keep_st, red_names = _find_redundant_meta_names(list(file_by_name.keys()), active_v_stems)
+                                    for rname in red_names:
+                                        ent = file_by_name.get(rname)
+                                        if not ent:
+                                            continue
+                                        ep = "/" + str(getattr(ent, "path", "") or "").strip("/")
+                                        if not dry_run:
+                                            if req_delay > 0:
+                                                time.sleep(req_delay)
+                                            try:
+                                                if not u115_oper.delete(ent):
+                                                    logger.warning(f"[JavOrganizer] 清理 115 多余刮削文件失败: {ep}")
+                                                    continue
+                                            except Exception as me:
+                                                logger.warning(f"[JavOrganizer] 清理 115 多余刮削文件异常 ({ep}): {me}")
+                                                continue
+                                        else:
+                                            extra_meta_plan_save.append({
+                                                "is_115": True,
+                                                "storage_name": storage_name,
+                                                "meta_path": ep,
+                                                "keep_stem": keep_st or "",
+                                                "meta_item": _fi_to_dict(ent, storage_name),
+                                            })
+                                        deleted_115_paths.add(ep)
+                                        extra_meta_deleted += 1
+                                        logger.info(f"[JavOrganizer] {'[试运行] ' if dry_run else ''}清理 115 多余刮削文件: {ep} (保留: {keep_st})")
+
+                                # Strip trailing (1)/(2) suffix on remaining 115 files & folders when clean name does not exist
+                                for dp in dir_order:
+                                    if dp in deleted_115_paths:
+                                        continue
+                                    siblings = dir_children.get(dp) or []
+                                    active_names = {
+                                        str(getattr(s, "name", "") or "")
+                                        for s in siblings
+                                        if ("/" + str(getattr(s, "path", "") or "").strip("/")) not in deleted_115_paths
+                                    }
+                                    for ent in siblings:
+                                        ep = "/" + str(getattr(ent, "path", "") or "").strip("/")
+                                        if ep in deleted_115_paths:
+                                            continue
+                                        old_name = str(getattr(ent, "name", "") or "")
+                                        if not old_name:
+                                            continue
+                                        if getattr(ent, "type", "") == "dir":
+                                            clean_name = re.sub(r"\s*[\(（]\d+[\)）]$", "", old_name).strip()
+                                        else:
+                                            p_ent = PurePosixPath(old_name)
+                                            clean_stem = re.sub(r"\s*[\(（]\d+[\)）]$", "", p_ent.stem).strip()
+                                            clean_name = f"{clean_stem}{p_ent.suffix}" if clean_stem else old_name
+                                        if not clean_name or clean_name == old_name or clean_name in active_names:
+                                            continue
+                                        if not dry_run:
+                                            if req_delay > 0:
+                                                time.sleep(req_delay)
+                                            try:
+                                                if not u115_oper.rename(ent, clean_name):
+                                                    logger.warning(f"[JavOrganizer] 115 重命名去除 (1) 失败: {ep} -> {clean_name}")
+                                                    continue
+                                            except Exception as re_err:
+                                                logger.warning(f"[JavOrganizer] 115 重命名去除 (1) 异常 ({ep}): {re_err}")
+                                                continue
+                                        active_names.discard(old_name)
+                                        active_names.add(clean_name)
+                                        renamed_count += 1
+                                        logger.info(f"[JavOrganizer] {'[试运行] ' if dry_run else ''}115 重命名去除 (1) 后缀: {ep} -> {clean_name}")
+                    except Exception as e:
+                        logger.warning(f"[JavOrganizer] 扫描 115 去重目录异常 ({d_str}): {e}")
+                if not handled_115:
+                    logger.warning(f"[JavOrganizer] 去重目录不存在（本地与 115 均未找到），跳过: {d_str}")
+                continue
+
+            groups: Dict[Tuple[str, int], List[Path]] = {}
+            for fp in root.rglob("*"):
+                if not fp.is_file() or not is_video_file(fp):
+                    continue
+                sz = self._local_file_size(fp)
+                if sz is None:
+                    continue
+                total_videos += 1
+                p = parse_file(fp)
+                if not p:
+                    continue
+                groups.setdefault((p.number.upper(), sz), []).append(fp)
+
+            def _keep_score(fp: Path) -> Tuple[int, int, float]:
+                has_nfo = 1 if any(fp.parent.glob("*.nfo")) else 0
+                has_poster = 1 if any(fp.parent.glob("*poster*.jpg")) else 0
+                try:
+                    mtime = fp.stat().st_mtime
+                except OSError:
+                    mtime = 0.0
+                return (-(has_nfo + has_poster), len(str(fp)), mtime)
+
+            for (num, sz), files in groups.items():
+                if len(files) <= 1:
+                    continue
+                files_sorted = sorted(files, key=_keep_score)
+                keep_fp = files_sorted[0]
+                for dup_fp in files_sorted[1:]:
+                    if not dry_run:
+                        try:
+                            stem = dup_fp.stem
+                            dup_fp.unlink()
+                            if not self._has_other_local_video_with_stem(dup_fp.parent, stem):
+                                for sf in list(dup_fp.parent.iterdir()):
+                                    if sf.is_file() and not is_video_file(sf) and sf.stem.startswith(stem):
+                                        try:
+                                            sf.unlink()
+                                        except OSError:
+                                            pass
+                        except Exception as e:
+                            logger.warning(f"[JavOrganizer] 删除重复视频失败 ({dup_fp}): {e}")
+                            continue
+                    else:
+                        sib_paths = []
+                        stem = dup_fp.stem
+                        if not self._has_other_local_video_with_stem(dup_fp.parent, stem):
+                            for sf in list(dup_fp.parent.iterdir()):
+                                if sf.is_file() and not is_video_file(sf) and sf.stem.startswith(stem):
+                                    sib_paths.append(str(sf))
+                        dup_plan_save.append({
+                            "is_115": False,
+                            "number": num,
+                            "size": sz,
+                            "dup_path": str(dup_fp),
+                            "keep_path": str(keep_fp),
+                            "sibling_paths": sib_paths,
+                        })
+                    dup_deleted += 1
+                    dup_items.append({"number": num, "size": sz, "deleted": str(dup_fp), "kept": str(keep_fp)})
+                    logger.info(f"[JavOrganizer] {'[试运行] ' if dry_run else ''}删除同番号同体积重复视频 ({num}, {sz}B): {dup_fp} (保留: {keep_fp})")
+
+            if clean_empty:
+                for dirpath, _, _ in os.walk(root, topdown=False):
+                    dp = Path(dirpath)
+                    try:
+                        if dp.resolve() == root.resolve():
+                            continue
+                    except OSError:
+                        continue
+                    try:
+                        has_video = any(x.is_file() and is_video_file(x) for x in dp.rglob("*"))
+                    except OSError:
+                        has_video = True
+                    if not has_video:
+                        if not dry_run:
+                            shutil.rmtree(dp, ignore_errors=True)
+                        else:
+                            empty_plan_save.append({"is_115": False, "dir_path": str(dp)})
+                        empty_deleted += 1
+                        empty_dirs.append(str(dp))
+                        logger.info(f"[JavOrganizer] {'[试运行] ' if dry_run else ''}清理无视频空目录: {dp}")
+
+            # Clean redundant multi-version .nfo / artwork in each local folder (keep one main set)
+            for dirpath, _, filenames in os.walk(root, topdown=False):
+                dp = Path(dirpath)
+                if not dp.exists():
+                    continue
+                active_files = [fn for fn in filenames if (dp / fn).is_file()]
+                if not active_files:
+                    continue
+                active_v_stems = {Path(fn).stem for fn in active_files if is_video_file(fn)}
+                keep_st, red_names = _find_redundant_meta_names(active_files, active_v_stems)
+                for rname in red_names:
+                    rfp = dp / rname
+                    if not dry_run:
+                        try:
+                            rfp.unlink(missing_ok=True)
+                        except OSError as e:
+                            logger.warning(f"[JavOrganizer] 清理本地多余刮削文件失败 ({rfp}): {e}")
+                            continue
+                    else:
+                        extra_meta_plan_save.append({
+                            "is_115": False,
+                            "meta_path": str(rfp),
+                            "keep_stem": keep_st or "",
+                        })
+                    extra_meta_deleted += 1
+                    logger.info(f"[JavOrganizer] {'[试运行] ' if dry_run else ''}清理本地多余刮削文件: {rfp} (保留: {keep_st})")
+
+            # Strip trailing (1)/(2) suffix on remaining local files & folders when clean name does not exist
+            for dirpath, dirnames, filenames in os.walk(root, topdown=False):
+                dp = Path(dirpath)
+                if not dp.exists():
+                    continue
+                for fname in filenames:
+                    fp = dp / fname
+                    if not fp.exists():
+                        continue
+                    clean_stem = re.sub(r"\s*[\(（]\d+[\)）]$", "", fp.stem).strip()
+                    clean_name = f"{clean_stem}{fp.suffix}" if clean_stem else fname
+                    if clean_name and clean_name != fname and not (dp / clean_name).exists():
+                        if not dry_run:
+                            try:
+                                fp.rename(dp / clean_name)
+                            except OSError as e:
+                                logger.warning(f"[JavOrganizer] 重命名去除 (1) 失败 ({fp}): {e}")
+                                continue
+                        renamed_count += 1
+                        logger.info(f"[JavOrganizer] {'[试运行] ' if dry_run else ''}重命名去除 (1) 后缀: {fp} -> {clean_name}")
+                for dname in dirnames:
+                    sub_dp = dp / dname
+                    if not sub_dp.exists():
+                        continue
+                    clean_dname = re.sub(r"\s*[\(（]\d+[\)）]$", "", dname).strip()
+                    if clean_dname and clean_dname != dname and not (dp / clean_dname).exists():
+                        if not dry_run:
+                            try:
+                                sub_dp.rename(dp / clean_dname)
+                            except OSError as e:
+                                logger.warning(f"[JavOrganizer] 重命名去除 (1) 失败 ({sub_dp}): {e}")
+                                continue
+                        renamed_count += 1
+                        logger.info(f"[JavOrganizer] {'[试运行] ' if dry_run else ''}重命名去除 (1) 后缀: {sub_dp} -> {clean_dname}")
+
+        if dry_run:
+            try:
+                cache_payload = {
+                    "ts": time.time(),
+                    "scan_dirs": raw_dirs,
+                    "clean_empty": clean_empty,
+                    "total_videos": total_videos,
+                    "dup_plan": dup_plan_save,
+                    "empty_plan": empty_plan_save,
+                    "extra_meta_plan": extra_meta_plan_save,
+                }
+                cache_file.write_text(json.dumps(cache_payload, ensure_ascii=False), encoding="utf-8")
+            except Exception as ce:
+                logger.debug(f"[JavOrganizer] 保存去重预览缓存失败: {ce}")
+
+        logger.info(
+            f"[JavOrganizer] 库内去重与空目录清理完成 (dry_run={dry_run}): 扫描视频={total_videos}, 清理重复={dup_deleted}, 清理空目录={empty_deleted}, 清理多余刮削={extra_meta_deleted}, 重命名去(1)={renamed_count}"
+        )
+        self._send_plugin_notify(
+            "🧹 JavOrganizer 去重预览完成（试运行）" if dry_run else "🧹 JavOrganizer 去重与空目录清理完成",
+            f"📁 目录：{', '.join(raw_dirs)}\n"
+            f"🎬 扫描视频：{total_videos} 部\n"
+            f"🗑 {'预计清理重复' if dry_run else '清理重复视频'}：{dup_deleted} 个\n"
+            f"📂 {'预计清理空目录' if dry_run else '清理无视频空目录'}：{empty_deleted} 个\n"
+            f"🖼 {'预计清理多余刮削' if dry_run else '清理多余刮削文件'}：{extra_meta_deleted} 个\n"
+            f"✏️ {'预计重命名去(1)' if dry_run else '重命名去(1)后缀'}：{renamed_count} 个",
+        )
+        return {
+            "success": True,
+            "dry_run": dry_run,
+            "total_videos": total_videos,
+            "dup_deleted": dup_deleted,
+            "empty_deleted": empty_deleted,
+            "extra_meta_deleted": extra_meta_deleted,
+            "renamed_count": renamed_count,
+            "dup_items": dup_items[:100],
+            "empty_dirs": empty_dirs[:100],
+        }
+
+    def _move_local_dup_to_dir(self, src_local: Path, parsed_number: str = "", sibling_subs: Optional[List[Any]] = None) -> Optional[str]:
+        """Move a duplicate local source video (and sibling subtitles) to the configured duplicate directory."""
+        dup_dir_raw = str((getattr(self, "_config", None) or {}).get("dup_move_dir", "") or "").strip()
+        if not dup_dir_raw:
+            logger.warning(f"[JavOrganizer] 未配置「重复文件移至目录」，无法移动重复文件 ({parsed_number}): {src_local}")
+            return None
+        dup_dir = Path(dup_dir_raw)
+        try:
+            dup_dir.mkdir(parents=True, exist_ok=True)
+            cand = dup_dir / src_local.name
+            if cand.exists() or cand.is_symlink():
+                for idx in range(1, 1000):
+                    cand = dup_dir / f"{src_local.stem} ({idx}){src_local.suffix}"
+                    if not (cand.exists() or cand.is_symlink()):
+                        break
+            shutil.move(str(src_local), str(cand))
+            for sub_item in (sibling_subs or []):
+                sp = Path(getattr(sub_item, "path", sub_item))
+                if sp.exists():
+                    s_cand = dup_dir / sp.name
+                    if s_cand.exists():
+                        s_cand = dup_dir / f"{cand.stem}{sp.suffix}"
+                    shutil.move(str(sp), str(s_cand))
+            if self._is_cleanable_local_dir(src_local.parent):
+                shutil.rmtree(src_local.parent, ignore_errors=True)
+            logger.info(f"[JavOrganizer] 目标库已存在，已将重复源文件移至指定目录 ({parsed_number}): {src_local} -> {cand}")
+            return str(cand)
+        except Exception as e:
+            logger.warning(f"[JavOrganizer] 移动重复源文件失败 ({src_local}): {e}")
+            return None
+
+    def _move_115_dup_to_dir(
+        self,
+        sc: Any,
+        u115_oper: Any,
+        video_item: FileItem,
+        parsed_number: str = "",
+        sibling_subs: Optional[List[Any]] = None,
+    ) -> Optional[str]:
+        """Move a duplicate 115 source video (and sibling subtitles) to the configured 115 duplicate directory."""
+        dup_dir_raw = str((getattr(self, "_config", None) or {}).get("dup_move_dir", "") or "").strip()
+        if not dup_dir_raw:
+            logger.warning(f"[JavOrganizer] 未配置「重复文件移至目录」，无法移动 115 重复文件 ({parsed_number}): {video_item.path}")
+            return None
+        clean_dup = "/" + dup_dir_raw.strip("/")
+        storage_name = self._cloud_storage_name()
+        try:
+            dup_dir_item = self._ensure_cloud_folder(sc, clean_dup, storage_name)
+            if not dup_dir_item:
+                logger.warning(f"[JavOrganizer] 无法创建 115 重复文件目录: {clean_dup}")
+                return None
+            existing_names = {it.name for it in (sc.list_files(dup_dir_item, recursion=False) or [])}
+            p_src = PurePosixPath(video_item.name or video_item.path)
+            target_name = p_src.name
+            if target_name in existing_names:
+                for idx in range(1, 1000):
+                    cand = f"{p_src.stem} ({idx}){p_src.suffix}"
+                    if cand not in existing_names:
+                        target_name = cand
+                        break
+            moved_ok = bool(u115_oper.move(video_item, Path(clean_dup), target_name))
+            if not moved_ok:
+                refreshed_dup = {it.name for it in (sc.list_files(dup_dir_item, recursion=False) or [])}
+                if target_name in refreshed_dup:
+                    moved_ok = True
+                elif sc.get_item(FileItem(storage=storage_name, path=video_item.path)) is None:
+                    if sc.get_item(FileItem(storage=storage_name, path=f"{clean_dup}/{target_name}")):
+                        moved_ok = True
+                    elif sc.get_item(FileItem(storage=storage_name, path=f"{clean_dup}/{p_src.name}")):
+                        target_name = p_src.name
+                        moved_ok = True
+            if moved_ok:
+                for sub_it in (sibling_subs or []):
+                    try:
+                        sub_p = PurePosixPath(sub_it.name or sub_it.path)
+                        sub_name = sub_p.name if sub_p.name not in existing_names else f"{PurePosixPath(target_name).stem}{sub_p.suffix}"
+                        u115_oper.move(sub_it, Path(clean_dup), sub_name)
+                    except Exception:
+                        pass
+                dest_show = f"{clean_dup}/{target_name}"
+                logger.info(f"[JavOrganizer] 目标库已存在同体积文件，已将 115 重复源文件移至指定目录 ({parsed_number}): {video_item.path} -> {dest_show}")
+                return dest_show
+            logger.warning(f"[JavOrganizer] 移动 115 重复源文件返回失败 ({parsed_number}): {video_item.path} -> {clean_dup}/{target_name}")
+        except Exception as e:
+            logger.warning(f"[JavOrganizer] 移动 115 重复源文件失败 ({video_item.path}): {e}")
+        return None
+
+    def _get_pending_115_uploads(self) -> List[str]:
+        if not hasattr(self, "_data_dir"):
+            return []
+        pf = self._data_dir / "pending_115_uploads.json"
+        if not pf.exists():
+            return []
+        try:
+            data = json.loads(pf.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return [str(x).strip() for x in data if str(x).strip()]
+        except Exception:
+            pass
+        return []
+
+    def _update_pending_115_upload(self, folder_path: str, add: bool = True) -> None:
+        fp_clean = "/" + str(folder_path or "").strip().strip("/")
+        if fp_clean == "/" or not hasattr(self, "_data_dir"):
+            return
+        pf = self._data_dir / "pending_115_uploads.json"
+        cur = self._get_pending_115_uploads()
+        if add:
+            if fp_clean not in cur:
+                cur.append(fp_clean)
+                try:
+                    pf.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+                except Exception:
+                    pass
+        else:
+            if fp_clean in cur:
+                cur = [x for x in cur if x != fp_clean]
+                try:
+                    pf.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+                except Exception:
+                    pass
+
+    def run_retry_pending_115_uploads(self) -> Dict[str, Any]:
+        """Retry uploading metadata/artwork/subtitles for 115 directories that previously failed upload."""
+        pending = self._get_pending_115_uploads()
+        if not pending:
+            logger.info("[JavOrganizer] 当前没有待补传的 115 上传失败目录")
+            return {"success": True, "total": 0, "message": "暂无待补传目录"}
+        logger.info(f"[JavOrganizer] 开始一键补传 115 失败元数据/封面: 共 {len(pending)} 个目录")
+        refresh_art = bool((self._config or {}).get("manual_rescrape_refresh_artwork", True))
+        sync_emby = bool((self._config or {}).get("manual_rescrape_sync_emby", True))
+        res = self.run_manual_rescrape_dirs(
+            "\n".join(pending),
+            refresh_artwork=refresh_art,
+            sync_emby=sync_emby,
+            force_scrape=False,
+            in_place=True,
+            fill_missing=False,
+        )
+        rem = len(self._get_pending_115_uploads())
+        logger.info(f"[JavOrganizer] 115 失败补传任务结束: 剩余待补传目录 {rem} 个")
+        return {"success": True, "remaining": rem, "detail": res}
+
+    def _dest_on_exists_mode(self) -> str:
+        raw = str(self._config.get("dest_on_exists", "rename_diff_size") or "rename_diff_size").strip().lower()
+        return raw if raw in ("skip", "rename_diff_size", "rename", "move_dup", "overwrite") else "skip"
+
+    def _save_manual_status(self, **fields: Any) -> None:
+        st = dict(getattr(self, "_manual_rescrape_status", {}) or {})
+        st.update(fields)
+        st["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        self._manual_rescrape_status = st
+        try:
+            p = getattr(self, "_data_dir", None)
+            if p:
+                (p / "manual_rescrape_status.json").write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+
     def run_manual_rescrape_dirs(
         self,
         dirs_text: str,
@@ -3447,6 +5411,10 @@ class JavOrganizer(_PluginBase):
         force_scrape: bool = True,
         forced_tag: str = "",
         on_exists: str = "skip",
+        in_place: bool = False,
+        in_place_mkdir: bool = False,
+        sub_only: bool = False,
+        fill_missing: bool = False,
     ) -> Dict[str, Any]:
         """Scan specified local or 115 directories and organize/route videos into target library with metadata, artwork & cleanup."""
         if not self._scraper or not self._translator:
@@ -3456,8 +5424,8 @@ class JavOrganizer(_PluginBase):
         if not raw_lines:
             return {"success": False, "message": "请输入至少一个待整理的目录或文件路径"}
 
-        raw_oe = str(on_exists or "skip").strip().lower()
-        on_exists_mode = raw_oe if raw_oe in ("skip", "refresh", "overwrite") else "skip"
+        raw_oe = str(on_exists or "rename_diff_size").strip().lower()
+        on_exists_mode = raw_oe if raw_oe in ("skip", "rename_diff_size", "rename", "move_dup", "refresh", "overwrite") else "skip"
 
         raw_min = self._config.get("cloud115_min_size_mb")
         min_mb = 50 if raw_min is None or raw_min == "" else max(0, int(raw_min))
@@ -3506,8 +5474,8 @@ class JavOrganizer(_PluginBase):
                 item = None
                 u115_found: List[Tuple[str, FileItem, FileItem, List[FileItem], bool]] = []
                 with _U115_LOCK:
-                    item = sc.get_item(FileItem(storage="u115", path=clean_path + "/")) or sc.get_item(
-                        FileItem(storage="u115", path=clean_path)
+                    item = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=clean_path + "/")) or sc.get_item(
+                        FileItem(storage=self._cloud_storage_name(), path=clean_path)
                     )
                     if item:
                         u115_found = self._scan_u115_manual_targets(sc, item, clean_path, min_bytes=cloud_min_bytes)
@@ -3545,409 +5513,1003 @@ class JavOrganizer(_PluginBase):
             logger.info(
                 f"[JavOrganizer] 启动手动整理入库: 共 {len(targets)} 个待处理视频 (forced_tag={forced_tag or 'auto'}, on_exists={on_exists_mode})"
             )
+            self._save_manual_status(
+                running=True,
+                total=len(targets),
+                done=0,
+                ok=0,
+                skipped=0,
+                failed=0,
+                current="",
+                stop_reason="",
+                target_dirs=str(dirs_text or "")[:120],
+            )
+            task_label = "仅下字幕" if sub_only else ("原地重刮(仅补缺)" if (in_place and fill_missing) else ("原地重刮" if in_place else "手动整理"))
+            if targets:
+                dirs_preview = raw_lines[0][:80] + (f" 等 {len(raw_lines)} 项" if len(raw_lines) > 1 else "")
+                self._send_plugin_notify(
+                    f"▶️ JavOrganizer 开始{task_label}任务",
+                    f"• 待处理：{len(targets)} 部\n• 目标：{dirs_preview}",
+                )
 
             override_clean = override_number.strip().upper()
             apply_override = bool(override_clean and len(targets) == 1)
 
-            for idx, (src_folder, src_diritem, video_item, all_subs, is_local_source, is_single_video_dir) in enumerate(targets):
-                if idx > 0 and not is_local_source:
-                    time.sleep(0.5)
-
-                src_folder_name = PurePosixPath(src_folder).name
-                parsed = parse_file(video_item.path, extra_context=src_folder_name)
-                if not parsed:
-                    parsed = parse_file(f"{src_folder_name}{PurePosixPath(video_item.name).suffix or '.mp4'}")
-                if apply_override:
-                    ov = parse_file(f"{override_clean}.mp4")
-                    if parsed:
-                        parsed.number = ov.number if ov else override_clean
-                        if ov:
-                            parsed.category = ov.category
-                    else:
-                        parsed = ov or ParsedFile(
-                            raw_name=video_item.name,
-                            number=override_clean,
-                            category="censored",
-                            ext=PurePosixPath(video_item.name).suffix or ".mp4",
-                        )
-
-                if not parsed:
-                    msg = f"无法识别番号，请在“强制指定番号”中填写后重试: {video_item.name}"
-                    self._record_manual_outcome(
-                        results, "失败", src_folder_name, "", video_item.path, video_item.path, src_folder, "unrecognized", msg
+            manual_delay = max(0.0, float((self._config or {}).get("manual_rescrape_delay", 0) or 0))
+            if (fill_missing or in_place_mkdir) and not sub_only:
+                in_place = True
+            dir_files_cache: Dict[str, List[str]] = {}
+            _MANUAL_STOP_EVENT.clear()
+            old_t = _RT.pop("manual_resume_timer", None)
+            if old_t is not None:
+                try:
+                    old_t.cancel()
+                except Exception:
+                    pass
+            stop_reason = ""
+            consecutive_115_fail = 0
+            saved_resume_on_stop = False
+            try:
+                for idx, (src_folder, src_diritem, video_item, all_subs, is_local_source, is_single_video_dir) in enumerate(targets):
+                    if _MANUAL_STOP_EVENT.is_set():
+                        stop_reason = "用户手动取消/停止"
+                        logger.info("[JavOrganizer] 收到手动停止信号，手动刮削任务已安全退出")
+                        break
+                    if not self._enabled:
+                        stop_reason = "插件停用或配置保存重载，安全退出"
+                        logger.info("[JavOrganizer] 插件已停用或重载，手动整理任务提前退出")
+                        break
+                    _ok_now = sum(1 for r in results if r.get("success"))
+                    _sk_now = sum(1 for r in results if r.get("skipped"))
+                    _fl_now = len(results) - _ok_now - _sk_now
+                    _cur_name = PurePosixPath(video_item.path).name[:60]
+                    self._save_manual_status(
+                        running=True,
+                        total=len(targets),
+                        done=idx,
+                        ok=_ok_now,
+                        skipped=_sk_now,
+                        failed=_fl_now,
+                        current=_cur_name,
                     )
-                    continue
+                    logger.info(f"[JavOrganizer] 手动整理进度 ({idx + 1}/{len(targets)}): {_cur_name}")
 
-                sibling_subs = self._match_manual_sibling_subs(video_item.name, parsed.number, all_subs, is_single_video_dir)
-                parsed = self._enrich_parsed_from_mteam(parsed)
-                self._apply_sibling_sub_badge(parsed, sibling_subs)
-                if forced_tag:
-                    apply_forced_feature_tag(parsed, forced_tag)
-
-                meta = self._scrape_and_translate(parsed, force_refresh=force_scrape)
-                if not meta or meta.source == "local":
-                    msg = f"未匹配到在线元数据 ({parsed.number})"
-                    self._record_manual_outcome(
-                        results, "失败", parsed.number, "", video_item.path, video_item.path, src_folder, "no_online_meta", msg
-                    )
-                    continue
-
-                default_root = (
-                    str(self._config.get("target_local_root") or self._default_target_root())
-                    if (is_local_source and self._target_storage() == "local")
-                    else self._default_target_root()
-                )
-                dest_folder, dest_file_abs, _ = build_target_paths(
-                    parsed=parsed,
-                    default_root=default_root,
-                    raw_rules=self._routing_rules_text(),
-                    preserve_suffix=preserve_suffix,
-                    meta=meta,
-                    **self._naming_kwargs(),
-                )
-                if is_local_source and self._target_storage() == "local" and not has_explicit_local_dest:
-                    dest_folder = src_folder
-                    dest_file_abs = str(Path(src_folder) / PurePosixPath(dest_file_abs).name)
-                dest_name = PurePosixPath(dest_file_abs).name
-                dest_stem = PurePosixPath(dest_file_abs).stem
-                old_stem = PurePosixPath(video_item.name).stem
-                use_crack_model = bool(self._config.get("watermark_crack_model", True))
-
-                # Branch A: 115 source -> 115 target library
-                if not is_local_source:
-                    if sc is None:
-                        sc = StorageChain()
-                    same_dir = src_folder.rstrip("/") == dest_folder.rstrip("/")
-                    target_video_item: Optional[FileItem] = None
-                    dest_dir_item: Optional[FileItem] = None
-                    moved_subs: List[FileItem] = []
-                    conflict_err = ""
-                    refreshed_only = False
-
-                    with _U115_LOCK:
-                        u115_oper = Cloud115Watcher.get_u115_oper(sc)
-                        if not u115_oper:
-                            conflict_err = "u115_not_configured"
-                        elif same_dir:
-                            dest_dir_item = src_diritem or Cloud115Watcher.ensure_u115_folder(sc, dest_folder)
-                            src_entries = sc.list_files(dest_dir_item, recursion=False) or []
-                            conflict_item = (
-                                next(
-                                    (
-                                        it for it in src_entries
-                                        if it.name == dest_name and getattr(it, "fileid", None) != getattr(video_item, "fileid", None)
-                                    ),
-                                    None,
-                                )
-                                if video_item.name != dest_name
-                                else None
-                            )
-                            if conflict_item is not None and on_exists_mode == "skip":
-                                conflict_err = "dest_exists"
-                            elif conflict_item is not None and on_exists_mode == "refresh":
-                                target_video_item = conflict_item
-                                refreshed_only = True
-                                logger.info(f"[JavOrganizer] 手动整理目标已存在，仅刷新 115 元数据与角标 ({parsed.number}): {dest_file_abs}")
-                            elif video_item.name != dest_name:
-                                if conflict_item is not None and on_exists_mode == "overwrite":
-                                    logger.info(f"[JavOrganizer] 手动整理覆盖删除 115 原文件 ({parsed.number}): {dest_file_abs}")
-                                    if u115_oper.delete(conflict_item):
-                                        time.sleep(1.5)
-                                if not u115_oper.rename(video_item, dest_name):
-                                    conflict_err = "rename_failed"
-                                else:
-                                    used_sub_names: set[str] = set()
-                                    for sub_item in sibling_subs:
-                                        sub_ext = Path(sub_item.name).suffix.lower()
-                                        sub_new_name = f"{dest_stem}.chs{sub_ext}"
-                                        if sub_new_name in used_sub_names or any(
-                                            it.name == sub_new_name and getattr(it, "fileid", None) != getattr(sub_item, "fileid", None)
-                                            for it in src_entries
-                                        ):
-                                            continue
-                                        if sub_item.name != sub_new_name:
-                                            if u115_oper.rename(sub_item, sub_new_name):
-                                                used_sub_names.add(sub_new_name)
-                                                moved_subs.append(
-                                                    FileItem(
-                                                        storage="u115",
-                                                        type="file",
-                                                        path=f"{dest_folder}/{sub_new_name}",
-                                                        name=sub_new_name,
-                                                        fileid=getattr(sub_item, "fileid", None),
-                                                    )
-                                                )
-                                        else:
-                                            used_sub_names.add(sub_new_name)
-                                            moved_subs.append(sub_item)
-                                    if old_stem != dest_stem:
-                                        refreshed_entries = sc.list_files(dest_dir_item, recursion=False) or []
-                                        self._cleanup_115_old_entries(u115_oper, refreshed_entries, old_stem=old_stem, clean_junk=clean_junk)
-                                    target_video_item = sc.get_item(FileItem(storage="u115", path=dest_file_abs)) or FileItem(
-                                        storage="u115",
-                                        type="file",
-                                        path=dest_file_abs,
-                                        name=dest_name,
-                                        fileid=getattr(video_item, "fileid", None),
-                                        pickcode=getattr(video_item, "pickcode", None),
-                                        size=getattr(video_item, "size", None),
-                                    )
+                    if fill_missing and not sub_only:
+                        dir_fnames = dir_files_cache.get(src_folder)
+                        if dir_fnames is None:
+                            dir_fnames = []
+                            if is_local_source:
+                                lp_dir = Path(src_folder)
+                                if lp_dir.is_dir():
+                                    dir_fnames = [lf.name for lf in lp_dir.iterdir() if lf.is_file()]
+                            elif src_diritem and sc is not None:
+                                with _U115_LOCK:
+                                    dir_fnames = [
+                                        str(getattr(cf, "name", "") or "")
+                                        for cf in (sc.list_files(src_diritem, recursion=False) or [])
+                                        if getattr(cf, "type", "") == "file"
+                                    ]
+                            dir_files_cache[src_folder] = dir_fnames
+                        cur_stem = PurePosixPath(video_item.path).stem
+                        p_cur = parse_file(video_item.path, extra_context=PurePosixPath(src_folder).name)
+                        cur_num = p_cur.number.upper() if p_cur else ""
+                        has_nfo_f = False
+                        has_poster_f = False
+                        for fn in dir_fnames:
+                            if fn.lower().endswith(".nfo"):
+                                st_fn = fn[:-4]
+                                if st_fn == cur_stem:
+                                    has_nfo_f = True
+                                elif cur_num:
+                                    pf_n = parse_file(st_fn + ".mp4")
+                                    if pf_n and pf_n.number.upper() == cur_num:
+                                        has_nfo_f = True
                             else:
-                                target_video_item = video_item
-                                moved_subs = list(sibling_subs)
+                                m_pf = re.match(r"^(.+)-poster\.(jpg|jpeg|png)$", fn, re.I)
+                                if m_pf:
+                                    st_fn = m_pf.group(1)
+                                    if st_fn == cur_stem:
+                                        has_poster_f = True
+                                    elif cur_num:
+                                        pf_p = parse_file(st_fn + ".mp4")
+                                        if pf_p and pf_p.number.upper() == cur_num:
+                                            has_poster_f = True
+                        if has_nfo_f and has_poster_f:
+                            need_ef_fill = False
+                            if bool((self._config or {}).get("extrafanart_enabled", False)):
+                                if is_local_source:
+                                    need_ef_fill = not (Path(src_folder) / "extrafanart").is_dir()
+                                elif src_diritem and sc is not None:
+                                    with _U115_LOCK:
+                                        sub_dirs = [
+                                            str(getattr(cf, "name", "") or "").lower()
+                                            for cf in (sc.list_files(src_diritem, recursion=False) or [])
+                                            if getattr(cf, "type", "") == "dir"
+                                        ]
+                                    need_ef_fill = "extrafanart" not in sub_dirs
+                            if not need_ef_fill:
+                                self._record_manual_outcome(
+                                    results, "跳过", cur_num or cur_stem, "", video_item.path, video_item.path, src_folder, "fill_missing_skip", "已有 NFO 与封面，补缺跳过"
+                                )
+                                continue
+
+                    if idx > 0:
+                        wait_s = manual_delay if manual_delay > 0 else (0.5 if not is_local_source else 0.0)
+                        if wait_s > 0:
+                            if _MANUAL_STOP_EVENT.wait(wait_s):
+                                stop_reason = "用户手动取消/停止"
+                                logger.info("[JavOrganizer] 收到手动停止信号，手动刮削任务已安全退出")
+                                break
+
+                    src_folder_name = PurePosixPath(src_folder).name
+                    parsed = parse_file(video_item.path, extra_context=src_folder_name)
+                    if not parsed:
+                        parsed = parse_file(f"{src_folder_name}{PurePosixPath(video_item.name).suffix or '.mp4'}")
+                    if apply_override:
+                        ov = parse_file(f"{override_clean}.mp4")
+                        if parsed:
+                            parsed.number = ov.number if ov else override_clean
+                            if ov:
+                                parsed.category = ov.category
                         else:
-                            dest_dir_item = Cloud115Watcher.ensure_u115_folder(sc, dest_folder)
-                            if not dest_dir_item:
-                                conflict_err = "cannot_create_115_dir"
-                            else:
-                                dest_existing = {it.name: it for it in (sc.list_files(dest_dir_item, recursion=False) or [])}
-                                conflict_dest = dest_existing.get(dest_name) or (
-                                    dest_existing.get(video_item.name) if video_item.name != dest_name else None
-                                )
-                                if conflict_dest is not None and on_exists_mode == "skip":
-                                    conflict_err = "dest_exists"
-                                elif conflict_dest is not None and on_exists_mode == "refresh":
-                                    target_video_item = conflict_dest
-                                    refreshed_only = True
-                                    logger.info(f"[JavOrganizer] 手动整理目标已存在，仅刷新 115 元数据与角标 ({parsed.number}): {conflict_dest.path}")
-                                else:
-                                    if conflict_dest is not None and on_exists_mode == "overwrite":
-                                        for c_name in list(dict.fromkeys([dest_name, video_item.name])):
-                                            c_it = dest_existing.get(c_name)
-                                            if c_it is not None:
-                                                logger.info(f"[JavOrganizer] 手动整理覆盖删除 115 目标文件 ({parsed.number}): {c_it.path}")
-                                                if u115_oper.delete(c_it):
-                                                    time.sleep(1.5)
-                                                dest_existing.pop(c_name, None)
-                                    moved_file_abs = dest_file_abs
-                                    ok = u115_oper.move(video_item, Path(dest_folder), dest_name)
-                                    if not ok:
-                                        if sc.get_item(FileItem(storage="u115", path=video_item.path)) is None:
-                                            fallback = f"{dest_folder}/{video_item.name}"
-                                            if sc.get_item(FileItem(storage="u115", path=fallback)):
-                                                moved_file_abs = fallback
-                                                ok = True
-                                    if not ok:
-                                        conflict_err = "move_failed"
-                                    else:
-                                        if mirror_local and dest_folder.startswith("/媒体库") and src_folder.startswith("/媒体库"):
-                                            local_src = Path(src_folder)
-                                            if local_src.is_dir():
-                                                for lsub in sorted(local_src.iterdir()):
-                                                    if lsub.is_file() and lsub.suffix.lower() in SUB_EXTS:
-                                                        target_sub = Path(dest_folder) / f"{dest_stem}.chs{lsub.suffix.lower()}"
-                                                        if not target_sub.exists():
-                                                            Path(dest_folder).mkdir(parents=True, exist_ok=True)
-                                                            shutil.copy2(lsub, target_sub)
-                                        used_sub_names = set()
-                                        for sub_item in sibling_subs:
-                                            sub_ext = Path(sub_item.name).suffix.lower()
-                                            sub_new_name = f"{dest_stem}.chs{sub_ext}"
-                                            if sub_new_name in used_sub_names or sub_new_name in dest_existing:
-                                                if is_cleanable_manual_source_dir(src_folder_name, [sub_item]):
-                                                    try:
-                                                        if u115_oper.delete(sub_item):
-                                                            time.sleep(1.5)
-                                                    except Exception:
-                                                        pass
-                                                continue
-                                            sub_ok = u115_oper.move(sub_item, Path(dest_folder), sub_new_name)
-                                            if not sub_ok and sc.get_item(FileItem(storage="u115", path=f"{dest_folder}/{sub_new_name}")):
-                                                try:
-                                                    u115_oper.delete(sub_item)
-                                                    sub_ok = True
-                                                except Exception:
-                                                    pass
-                                            if sub_ok:
-                                                used_sub_names.add(sub_new_name)
-                                                moved_sub = sc.get_item(FileItem(storage="u115", path=f"{dest_folder}/{sub_new_name}")) or FileItem(
-                                                    storage="u115", type="file", path=f"{dest_folder}/{sub_new_name}", name=sub_new_name
-                                                )
-                                                moved_subs.append(moved_sub)
-                                                if mirror_local and dest_folder.startswith("/媒体库"):
-                                                    local_sub = Path(dest_folder) / sub_new_name
-                                                    if not local_sub.exists():
-                                                        try:
-                                                            Path(dest_folder).mkdir(parents=True, exist_ok=True)
-                                                            dl = sc.download_file(moved_sub, Path(dest_folder))
-                                                            if dl and Path(dl).exists() and Path(dl) != local_sub:
-                                                                shutil.move(str(dl), str(local_sub))
-                                                        except Exception:
-                                                            pass
-                                        moved_name = PurePosixPath(moved_file_abs).name
-                                        target_video_item = sc.get_item(FileItem(storage="u115", path=moved_file_abs)) or FileItem(
-                                            storage="u115",
-                                            type="file",
-                                            path=moved_file_abs,
-                                            name=moved_name,
-                                            fileid=getattr(video_item, "fileid", None),
-                                            pickcode=getattr(video_item, "pickcode", None),
-                                            size=getattr(video_item, "size", None),
-                                        )
+                            parsed = ov or ParsedFile(
+                                raw_name=video_item.name,
+                                number=override_clean,
+                                category="censored",
+                                ext=PurePosixPath(video_item.name).suffix or ".mp4",
+                            )
 
-                    if conflict_err or not target_video_item or not dest_dir_item:
-                        reason = conflict_err or "move_failed"
-                        is_skip = reason == "dest_exists"
-                        msg = (
-                            f"目标文件已存在，跳过防止覆盖: {dest_file_abs}"
-                            if is_skip
-                            else f"115 文件迁移失败 ({reason}): {video_item.path} -> {dest_file_abs}"
-                        )
+                    if not parsed:
+                        msg = f"无法识别番号，请在“强制指定番号”中填写后重试: {video_item.name}"
                         self._record_manual_outcome(
-                            results,
-                            "跳过" if is_skip else "失败",
-                            parsed.number,
-                            meta.display_title,
-                            video_item.path,
-                            dest_file_abs,
-                            src_folder,
-                            reason,
-                            msg,
+                            results, "失败", src_folder_name, "", video_item.path, video_item.path, src_folder, "unrecognized", msg
                         )
                         continue
 
-                    if not refreshed_only and same_dir and old_stem != dest_stem and mirror_local and src_folder.startswith("/媒体库"):
-                        local_dir = Path(src_folder)
-                        if local_dir.is_dir():
-                            for lsub in list(local_dir.iterdir()):
-                                if lsub.is_file() and lsub.suffix.lower() in SUB_EXTS and lsub.name.startswith(old_stem):
-                                    t_sub = local_dir / f"{dest_stem}.chs{lsub.suffix.lower()}"
-                                    if not t_sub.exists():
-                                        lsub.rename(t_sub)
-                            self._cleanup_local_old_prefix(local_dir, old_stem=old_stem, remove_strm=True)
+                    sibling_subs = self._match_manual_sibling_subs(video_item.name, parsed.number, all_subs, is_single_video_dir)
+                    parsed = self._enrich_parsed_from_mteam(parsed)
+                    self._apply_sibling_sub_badge(parsed, sibling_subs)
+                    if forced_tag:
+                        apply_forced_feature_tag(parsed, forced_tag)
 
-                    final_file_abs = self._post_process_item(
-                        entry_type="手动整理",
-                        parsed=parsed,
-                        source_video=None,
-                        target_item=target_video_item,
-                        target_diritem=dest_dir_item,
-                        cloud_sibling_subs=moved_subs,
-                        refresh_artwork=refresh_artwork,
-                        sync_emby=sync_emby,
-                        pre_scraped_meta=meta,
-                        replace_existing_115_meta=True,
-                        src_path_override=video_item.path,
-                    )
-                    final_folder = "/" + str(PurePosixPath(final_file_abs).parent).strip("/")
+                    old_stem = PurePosixPath(video_item.name).stem
+                    use_crack_model = bool(self._config.get("watermark_crack_model", True))
 
-                    if not refreshed_only and src_folder.rstrip("/") != final_folder.rstrip("/"):
-                        with _U115_LOCK:
-                            u115_oper = Cloud115Watcher.get_u115_oper(sc)
-                            if u115_oper and src_diritem:
+                    # Branch 0A: 仅下载字幕（不重刮封面与 NFO，不移动改名）
+                    if sub_only:
+                        if fill_missing and sibling_subs:
+                            self._record_manual_outcome(
+                                results, "跳过", parsed.number, "", video_item.path, video_item.path, src_folder, "fill_missing_sub_skip", "已有同级字幕，补缺跳过"
+                            )
+                            continue
+                        sub_finder = getattr(self, "_sub_finder", None)
+                        if not sub_finder:
+                            self._record_manual_outcome(
+                                results, "失败", parsed.number, "", video_item.path, video_item.path, src_folder, "no_sub_finder", "字幕模块未初始化"
+                            )
+                            continue
+                        local_video_p = Path(video_item.path) if is_local_source else None
+                        exp_dur = probe_video_duration_sec(local_video_p) if (local_video_p and local_video_p.exists()) else None
+                        if not exp_dur:
+                            cached_meta = self._scraper.get_cached(parsed.number)
+                            if cached_meta and getattr(cached_meta, "runtime", 0):
                                 try:
-                                    rem = sc.list_files(src_diritem, recursion=False) or []
-                                    if (
-                                        clean_empty
-                                        and not self._is_protected_manual_dir(src_folder)
-                                        and is_cleanable_manual_source_dir(src_diritem.name, rem)
-                                    ):
-                                        if u115_oper.delete(src_diritem):
-                                            time.sleep(1.5)
-                                            logger.info(f"[JavOrganizer] 手动整理已清理 115 旧源目录: {src_folder}")
-                                    else:
-                                        self._cleanup_115_old_entries(u115_oper, rem, old_stem=old_stem, clean_junk=clean_junk)
+                                    if int(cached_meta.runtime) > 0:
+                                        exp_dur = float(int(cached_meta.runtime) * 60)
                                 except Exception:
                                     pass
-                        if mirror_local and src_folder.startswith("/媒体库"):
-                            local_src = Path(src_folder)
-                            if local_src.is_dir():
-                                if self._is_cleanable_local_dir(local_src, keep_names={f"{old_stem}.strm"}):
-                                    shutil.rmtree(local_src, ignore_errors=True)
-                                    logger.info(f"[JavOrganizer] 手动整理已清理旧本地镜像目录: {src_folder}")
-                                else:
-                                    self._cleanup_local_old_prefix(local_src, old_stem=old_stem, remove_strm=True)
+                        with tempfile.TemporaryDirectory(prefix="javsub_") as sub_tmp:
+                            sub_res = sub_finder.find_and_prepare(
+                                parsed=parsed,
+                                out_dir=Path(sub_tmp),
+                                stem=old_stem,
+                                source_video=local_video_p,
+                                expected_duration_sec=exp_dur,
+                            )
+                            if not sub_res or not sub_res.local_path or not Path(sub_res.local_path).exists():
+                                self._record_manual_outcome(
+                                    results, "跳过", parsed.number, parsed.number, video_item.path, video_item.path, src_folder, "sub_not_found", f"未找到匹配中文字幕 ({parsed.number})"
+                                )
+                                continue
+                            sub_file_p = Path(sub_res.local_path)
+                            dest_sub_abs = f"{src_folder.rstrip('/')}/{sub_file_p.name}"
+                            if is_local_source:
+                                shutil.copy2(sub_file_p, Path(src_folder) / sub_file_p.name)
+                            else:
+                                if sc is None:
+                                    sc = StorageChain()
+                                with _U115_LOCK:
+                                    u115_oper = self._get_cloud_oper(sc)
+                                    target_dir = src_diritem or self._ensure_cloud_folder(sc, src_folder)
+                                    if not u115_oper or not target_dir:
+                                        self._record_manual_outcome(
+                                            results, "失败", parsed.number, "", video_item.path, dest_sub_abs, src_folder, "upload_sub_failed", "115 未配置或无法定位目录"
+                                        )
+                                        continue
+                                    u115_oper.upload(target_dir, sub_file_p, sub_file_p.name)
+                            logger.info(f"[JavOrganizer] 仅下载字幕完成 ({parsed.number}): {dest_sub_abs} (source={sub_res.source})")
+                            results.append({
+                                "dir": src_folder,
+                                "src": video_item.path,
+                                "dest": dest_sub_abs,
+                                "number": parsed.number,
+                                "badges": [b for b in [sub_res.source] if b],
+                                "success": True,
+                                "refreshed": True,
+                                "title_zh": f"字幕({sub_res.source})",
+                                "plot_zh": "",
+                                "cover_url": "",
+                                "sources_used": [sub_res.source],
+                            })
+                        continue
 
-                    badges = self._filter_enabled_badges(parsed.get_watermark_badges(use_crack_model_badge=use_crack_model))
-                    results.append(
-                        {
-                            "dir": final_folder,
+                    meta = self._scrape_and_translate(parsed, force_refresh=force_scrape)
+                    if not meta or meta.source == "local":
+                        msg = f"未匹配到在线元数据 ({parsed.number})"
+                        self._record_manual_outcome(
+                            results, "失败", parsed.number, "", video_item.path, video_item.path, src_folder, "no_online_meta", msg
+                        )
+                        continue
+
+                    # Branch 0B: 原地重刮（更新封面、NFO 与字幕，不移动或改名视频）
+                    if in_place:
+                        orig_video_src = video_item.path
+                        video_stem_folder = PurePosixPath(video_item.name).stem
+                        if (
+                            in_place_mkdir
+                            and not is_single_video_dir
+                            and video_stem_folder
+                            and PurePosixPath(src_folder).name != video_stem_folder
+                            and PurePosixPath(src_folder).name.upper() != parsed.number.upper()
+                        ):
+                            if not is_local_source:
+                                if sc is None:
+                                    sc = StorageChain()
+                                sub_folder = f"{src_folder.rstrip('/')}/{video_stem_folder}"
+                                with _U115_LOCK:
+                                    u115_oper = self._get_cloud_oper(sc)
+                                    sub_diritem = self._ensure_cloud_folder(sc, sub_folder)
+                                    if u115_oper and sub_diritem:
+                                        mv_ok = bool(u115_oper.move(video_item, Path(sub_folder), video_item.name))
+                                        if not mv_ok:
+                                            chk_dst = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=f"{sub_folder}/{video_item.name}"))
+                                            if chk_dst:
+                                                mv_ok = True
+                                        if mv_ok:
+                                            for sub_it in (sibling_subs or []):
+                                                try:
+                                                    u115_oper.move(sub_it, Path(sub_folder), sub_it.name)
+                                                except Exception:
+                                                    pass
+                                            src_folder = sub_folder
+                                            src_diritem = sub_diritem
+                                            video_item = sc.get_item(
+                                                FileItem(storage=self._cloud_storage_name(), path=f"{sub_folder}/{video_item.name}")
+                                            ) or FileItem(
+                                                storage=self._cloud_storage_name(),
+                                                path=f"{sub_folder}/{video_item.name}",
+                                                name=video_item.name,
+                                                type="file",
+                                                fileid=getattr(video_item, "fileid", None),
+                                                pickcode=getattr(video_item, "pickcode", None),
+                                                size=getattr(video_item, "size", None),
+                                            )
+                                            logger.info(f"[JavOrganizer] 原地重刮就地建子目录 ({parsed.number}): {video_item.path}")
+                            else:
+                                sub_dir = Path(src_folder) / video_stem_folder
+                                try:
+                                    sub_dir.mkdir(parents=True, exist_ok=True)
+                                    src_lp = Path(video_item.path)
+                                    dst_lp = sub_dir / src_lp.name
+                                    if src_lp.exists() and not dst_lp.exists():
+                                        shutil.move(str(src_lp), str(dst_lp))
+                                    for sub_p in (sibling_subs or []):
+                                        sp = Path(getattr(sub_p, "path", str(sub_p)))
+                                        if sp.exists() and not (sub_dir / sp.name).exists():
+                                            shutil.move(str(sp), str(sub_dir / sp.name))
+                                    src_folder = str(sub_dir)
+                                    video_item = FileItem(
+                                        storage="local",
+                                        type="file",
+                                        path=str(dst_lp),
+                                        name=dst_lp.name,
+                                        basename=dst_lp.stem,
+                                        extension=dst_lp.suffix.lstrip("."),
+                                        size=dst_lp.stat().st_size if dst_lp.exists() else None,
+                                    )
+                                    logger.info(f"[JavOrganizer] 原地重刮就地建子目录 ({parsed.number}): {dst_lp}")
+                                except Exception as mke:
+                                    logger.warn(f"[JavOrganizer] 原地建子目录失败 ({parsed.number}): {mke}")
+
+                        if not is_local_source:
+                            if sc is None:
+                                sc = StorageChain()
+                            final_file_abs = self._post_process_item(
+                                entry_type="手动重刮",
+                                parsed=parsed,
+                                source_video=None,
+                                target_item=video_item,
+                                target_diritem=src_diritem,
+                                cloud_sibling_subs=sibling_subs,
+                                refresh_artwork=refresh_artwork,
+                                sync_emby=sync_emby,
+                                pre_scraped_meta=meta,
+                                replace_existing_115_meta=refresh_artwork,
+                                src_path_override=orig_video_src,
+                            ) or video_item.path
+                        else:
+                            local_dir_item = FileItem(storage="local", type="dir", path=src_folder, name=PurePosixPath(src_folder).name)
+                            final_file_abs = self._post_process_item(
+                                entry_type="手动重刮",
+                                parsed=parsed,
+                                source_video=Path(video_item.path),
+                                target_item=video_item,
+                                target_diritem=local_dir_item,
+                                cloud_sibling_subs=[],
+                                refresh_artwork=refresh_artwork,
+                                sync_emby=sync_emby,
+                                pre_scraped_meta=meta,
+                                replace_existing_115_meta=refresh_artwork,
+                                src_path_override=orig_video_src,
+                            ) or video_item.path
+                        badges = self._filter_enabled_badges(parsed.get_watermark_badges(use_crack_model_badge=use_crack_model))
+                        results.append({
+                            "dir": src_folder,
                             "src": video_item.path,
                             "dest": final_file_abs,
                             "number": parsed.number,
                             "badges": badges,
                             "success": True,
-                            "refreshed": refreshed_only,
+                            "refreshed": True,
                             "title_zh": meta.display_title,
                             "plot_zh": meta.display_plot[:120],
                             "cover_url": meta.cover_url,
                             "sources_used": meta.sources_used,
-                        }
-                    )
-                    continue
+                        })
+                        continue
 
-                # Branch B: Local source -> 115 target library (keep local source safe for seeding)
-                src_local_path = Path(video_item.path)
-                if self._target_storage() != "local":
-                    if sc is None:
-                        sc = StorageChain()
-                    uploaded_item: Optional[FileItem] = None
-                    dest_dir_item = None
-                    err_reason = ""
-                    refreshed_only = False
-                    with _U115_LOCK:
-                        existing_115 = sc.get_item(FileItem(storage="u115", path=dest_file_abs))
-                        if existing_115 and on_exists_mode == "skip":
-                            err_reason = "dest_exists"
-                        elif existing_115 and on_exists_mode == "refresh":
-                            dest_dir_item = Cloud115Watcher.ensure_u115_folder(sc, dest_folder)
-                            if not dest_dir_item:
-                                err_reason = "cannot_create_115_dir"
-                            else:
-                                uploaded_item = existing_115
-                                refreshed_only = True
-                                logger.info(f"[JavOrganizer] 手动整理 115 目标已存在，仅刷新元数据与角标 ({parsed.number}): {dest_file_abs}")
-                        else:
-                            if existing_115 and on_exists_mode == "overwrite":
-                                u115_oper = Cloud115Watcher.get_u115_oper(sc)
-                                if u115_oper:
-                                    logger.info(f"[JavOrganizer] 手动整理覆盖删除 115 原文件 ({parsed.number}): {dest_file_abs}")
-                                    if u115_oper.delete(existing_115):
-                                        time.sleep(1.5)
-                            dest_dir_item = Cloud115Watcher.ensure_u115_folder(sc, dest_folder)
-                            if not dest_dir_item:
-                                err_reason = "cannot_create_115_dir"
-                            else:
-                                logger.info(f"[JavOrganizer] 手动整理上传本地影片到 115: {src_local_path.name} -> {dest_file_abs}")
-                                uploaded_item = sc.upload_file(dest_dir_item, src_local_path, dest_name) or sc.get_item(
-                                    FileItem(storage="u115", path=dest_file_abs)
+                    default_root = (
+                        str(self._config.get("target_local_root") or self._default_target_root())
+                        if (is_local_source and self._target_storage() == "local")
+                        else self._default_target_root()
+                    )
+                    dest_folder, dest_file_abs, _ = build_target_paths(
+                        parsed=parsed,
+                        default_root=default_root,
+                        raw_rules=self._routing_rules_text(),
+                        preserve_suffix=preserve_suffix,
+                        meta=meta,
+                        **self._naming_kwargs(),
+                    )
+                    if is_local_source and self._target_storage() == "local" and not has_explicit_local_dest:
+                        dest_folder = src_folder
+                        dest_file_abs = str(Path(src_folder) / PurePosixPath(dest_file_abs).name)
+                    dest_name = PurePosixPath(dest_file_abs).name
+                    dest_stem = PurePosixPath(dest_file_abs).stem
+
+                    # Branch A: 115 source -> 115 target library
+                    if not is_local_source:
+                        if sc is None:
+                            sc = StorageChain()
+                        same_dir = src_folder.rstrip("/") == dest_folder.rstrip("/")
+                        target_video_item: Optional[FileItem] = None
+                        dest_dir_item: Optional[FileItem] = None
+                        moved_subs: List[FileItem] = []
+                        conflict_err = ""
+                        refreshed_only = False
+
+                        with _U115_LOCK:
+                            u115_oper = self._get_cloud_oper(sc)
+                            if not u115_oper:
+                                conflict_err = "u115_not_configured"
+                            elif same_dir:
+                                dest_dir_item = src_diritem or self._ensure_cloud_folder(sc, dest_folder)
+                                src_entries = sc.list_files(dest_dir_item, recursion=False) or []
+                                conflict_item = (
+                                    next(
+                                        (
+                                            it for it in src_entries
+                                            if it.name == dest_name and getattr(it, "fileid", None) != getattr(video_item, "fileid", None)
+                                        ),
+                                        None,
+                                    )
+                                    if video_item.name != dest_name
+                                    else None
                                 )
-                                if not uploaded_item:
-                                    err_reason = "upload_failed"
-                    if err_reason or not uploaded_item or not dest_dir_item:
-                        reason = err_reason or "upload_failed"
-                        is_skip = reason == "dest_exists"
-                        msg = (
-                            f"目标文件已存在，跳过防止覆盖: {dest_file_abs}"
-                            if is_skip
-                            else f"上传 115 失败 ({reason}): {dest_file_abs}"
+                                if conflict_item is not None and on_exists_mode == "skip":
+                                    conflict_err = "dest_exists"
+                                elif conflict_item is not None and on_exists_mode == "refresh":
+                                    target_video_item = conflict_item
+                                    refreshed_only = True
+                                    logger.info(f"[JavOrganizer] 手动整理目标已存在，仅刷新 115 元数据与角标 ({parsed.number}): {dest_file_abs}")
+                                elif video_item.name != dest_name:
+                                    if conflict_item is not None and on_exists_mode == "overwrite":
+                                        logger.info(f"[JavOrganizer] 手动整理覆盖删除 115 原文件 ({parsed.number}): {dest_file_abs}")
+                                        if u115_oper.delete(conflict_item):
+                                            time.sleep(1.5)
+                                    if not u115_oper.rename(video_item, dest_name):
+                                        conflict_err = "rename_failed"
+                                    else:
+                                        used_sub_names: set[str] = set()
+                                        for sub_item in sibling_subs:
+                                            sub_ext = Path(sub_item.name).suffix.lower()
+                                            sub_new_name = f"{dest_stem}.chs{sub_ext}"
+                                            if sub_new_name in used_sub_names or any(
+                                                it.name == sub_new_name and getattr(it, "fileid", None) != getattr(sub_item, "fileid", None)
+                                                for it in src_entries
+                                            ):
+                                                continue
+                                            if sub_item.name != sub_new_name:
+                                                if u115_oper.rename(sub_item, sub_new_name):
+                                                    used_sub_names.add(sub_new_name)
+                                                    moved_subs.append(
+                                                        FileItem(
+                                                            storage=self._cloud_storage_name(),
+                                                            type="file",
+                                                            path=f"{dest_folder}/{sub_new_name}",
+                                                            name=sub_new_name,
+                                                            fileid=getattr(sub_item, "fileid", None),
+                                                        )
+                                                    )
+                                            else:
+                                                used_sub_names.add(sub_new_name)
+                                                moved_subs.append(sub_item)
+                                        if old_stem != dest_stem:
+                                            refreshed_entries = sc.list_files(dest_dir_item, recursion=False) or []
+                                            self._cleanup_115_old_entries(u115_oper, refreshed_entries, old_stem=old_stem, clean_junk=clean_junk)
+                                        target_video_item = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=dest_file_abs)) or FileItem(
+                                            storage=self._cloud_storage_name(),
+                                            type="file",
+                                            path=dest_file_abs,
+                                            name=dest_name,
+                                            fileid=getattr(video_item, "fileid", None),
+                                            pickcode=getattr(video_item, "pickcode", None),
+                                            size=getattr(video_item, "size", None),
+                                        )
+                                else:
+                                    target_video_item = video_item
+                                    moved_subs = list(sibling_subs)
+                            else:
+                                dest_dir_item = self._ensure_cloud_folder(sc, dest_folder)
+                                if not dest_dir_item:
+                                    conflict_err = "cannot_create_115_dir"
+                                else:
+                                    dest_existing = {it.name: it for it in (sc.list_files(dest_dir_item, recursion=False) or [])}
+                                    conflict_dest = dest_existing.get(dest_name) or (
+                                        dest_existing.get(video_item.name) if video_item.name != dest_name else None
+                                    )
+                                    rename_skip_reason = ""
+                                    if conflict_dest is not None and on_exists_mode in ("rename_diff_size", "rename"):
+                                        resolved_115, skip_reason_115, _ = self._resolve_dest_rename_candidate(
+                                            dest_name,
+                                            self._item_size(video_item),
+                                            on_exists_mode,
+                                            lambda nm: (nm in dest_existing, self._item_size(dest_existing.get(nm))),
+                                            quality_tag=self._extract_quality_label(video_item.name or video_item.path, parsed),
+                                        )
+                                        if resolved_115:
+                                            dest_name = resolved_115
+                                            dest_stem = PurePosixPath(dest_name).stem
+                                            dest_file_abs = f"{dest_folder.rstrip('/')}/{dest_name}"
+                                        else:
+                                            rename_skip_reason = skip_reason_115 or "dest_exists_same_size"
+
+                                    if conflict_dest is not None and on_exists_mode == "skip":
+                                        conflict_err = "dest_exists"
+                                    elif conflict_dest is not None and on_exists_mode == "move_dup":
+                                        moved_115 = self._move_115_dup_to_dir(sc, u115_oper, video_item, parsed_number=parsed.number, sibling_subs=sibling_subs)
+                                        conflict_err = "moved_to_dup_dir" if moved_115 else "dest_exists"
+                                    elif conflict_dest is not None and rename_skip_reason:
+                                        if on_exists_mode == "rename_diff_size" and str(self._config.get("dup_move_dir") or "").strip():
+                                            moved_115 = self._move_115_dup_to_dir(sc, u115_oper, video_item, parsed_number=parsed.number, sibling_subs=sibling_subs)
+                                            conflict_err = "moved_to_dup_dir" if moved_115 else rename_skip_reason
+                                        else:
+                                            conflict_err = rename_skip_reason
+                                    elif conflict_dest is not None and on_exists_mode == "refresh":
+                                        target_video_item = conflict_dest
+                                        refreshed_only = True
+                                        logger.info(f"[JavOrganizer] 手动整理目标已存在，仅刷新 115 元数据与角标 ({parsed.number}): {conflict_dest.path}")
+                                    else:
+                                        if conflict_dest is not None and on_exists_mode == "overwrite":
+                                            for c_name in list(dict.fromkeys([dest_name, video_item.name])):
+                                                c_it = dest_existing.get(c_name)
+                                                if c_it is not None:
+                                                    logger.info(f"[JavOrganizer] 手动整理覆盖删除 115 目标文件 ({parsed.number}): {c_it.path}")
+                                                    if u115_oper.delete(c_it):
+                                                        time.sleep(1.5)
+                                                    dest_existing.pop(c_name, None)
+                                        src_gone = False
+                                        sname_now = self._cloud_storage_name()
+                                        if sc.get_item(FileItem(storage=sname_now, path=video_item.path)) is None:
+                                            p_it = sc.get_item(FileItem(storage=sname_now, path=src_folder))
+                                            if p_it is None:
+                                                src_gone = True
+                                            else:
+                                                try:
+                                                    p_names = {getattr(x, "name", "") for x in (sc.list_files(p_it, recursion=False) or [])}
+                                                    src_gone = video_item.name not in p_names
+                                                except Exception:
+                                                    src_gone = False
+                                        if src_gone:
+                                            conflict_err = "already_moved"
+                                        else:
+                                            moved_file_abs = dest_file_abs
+                                            ok = u115_oper.move(video_item, Path(dest_folder), dest_name)
+                                            if not ok:
+                                                if sc.get_item(FileItem(storage=self._cloud_storage_name(), path=dest_file_abs)):
+                                                    moved_file_abs = dest_file_abs
+                                                    ok = True
+                                                elif sc.get_item(FileItem(storage=self._cloud_storage_name(), path=video_item.path)) is None:
+                                                    fallback = f"{dest_folder}/{video_item.name}"
+                                                    if sc.get_item(FileItem(storage=self._cloud_storage_name(), path=fallback)):
+                                                        moved_file_abs = fallback
+                                                        ok = True
+                                            if not ok:
+                                                conflict_err = "move_failed"
+                                        if not conflict_err:
+                                            if mirror_local and dest_folder.startswith("/媒体库") and src_folder.startswith("/媒体库"):
+                                                local_src = Path(src_folder)
+                                                if local_src.is_dir():
+                                                    for lsub in sorted(local_src.iterdir()):
+                                                        if lsub.is_file() and lsub.suffix.lower() in SUB_EXTS:
+                                                            target_sub = Path(dest_folder) / f"{dest_stem}.chs{lsub.suffix.lower()}"
+                                                            if not target_sub.exists():
+                                                                Path(dest_folder).mkdir(parents=True, exist_ok=True)
+                                                                shutil.copy2(lsub, target_sub)
+                                            used_sub_names = set()
+                                            for sub_item in sibling_subs:
+                                                sub_ext = Path(sub_item.name).suffix.lower()
+                                                sub_new_name = f"{dest_stem}.chs{sub_ext}"
+                                                if sub_new_name in used_sub_names or sub_new_name in dest_existing:
+                                                    if is_cleanable_manual_source_dir(src_folder_name, [sub_item]):
+                                                        try:
+                                                            if u115_oper.delete(sub_item):
+                                                                time.sleep(1.5)
+                                                        except Exception:
+                                                            pass
+                                                    continue
+                                                sub_ok = u115_oper.move(sub_item, Path(dest_folder), sub_new_name)
+                                                if not sub_ok and sc.get_item(FileItem(storage=self._cloud_storage_name(), path=f"{dest_folder}/{sub_new_name}")):
+                                                    try:
+                                                        u115_oper.delete(sub_item)
+                                                        sub_ok = True
+                                                    except Exception:
+                                                        pass
+                                                if sub_ok:
+                                                    used_sub_names.add(sub_new_name)
+                                                    moved_sub = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=f"{dest_folder}/{sub_new_name}")) or FileItem(
+                                                        storage=self._cloud_storage_name(), type="file", path=f"{dest_folder}/{sub_new_name}", name=sub_new_name
+                                                    )
+                                                    moved_subs.append(moved_sub)
+                                                    if mirror_local and dest_folder.startswith("/媒体库"):
+                                                        local_sub = Path(dest_folder) / sub_new_name
+                                                        if not local_sub.exists():
+                                                            try:
+                                                                Path(dest_folder).mkdir(parents=True, exist_ok=True)
+                                                                dl = sc.download_file(moved_sub, Path(dest_folder))
+                                                                if dl and Path(dl).exists() and Path(dl) != local_sub:
+                                                                    shutil.move(str(dl), str(local_sub))
+                                                            except Exception:
+                                                                pass
+                                            moved_name = PurePosixPath(moved_file_abs).name
+                                            target_video_item = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=moved_file_abs)) or FileItem(
+                                                storage=self._cloud_storage_name(),
+                                                type="file",
+                                                path=moved_file_abs,
+                                                name=moved_name,
+                                                fileid=getattr(video_item, "fileid", None),
+                                                pickcode=getattr(video_item, "pickcode", None),
+                                                size=getattr(video_item, "size", None),
+                                            )
+
+                        if conflict_err or not target_video_item or not dest_dir_item:
+                            reason = conflict_err or "move_failed"
+                            is_skip = reason in ("dest_exists", "dest_exists_same_size", "moved_to_dup_dir", "already_moved")
+                            if reason == "moved_to_dup_dir":
+                                msg = f"目标已存在同体积文件，已移至指定目录: {self._config.get('dup_move_dir', '')}"
+                            elif reason == "already_moved":
+                                msg = f"源文件已被其他任务整理移走，跳过: {video_item.path}"
+                            elif is_skip:
+                                msg = f"目标文件已存在，跳过防止覆盖: {dest_file_abs}"
+                            else:
+                                msg = f"115 文件迁移失败 ({reason}): {video_item.path} -> {dest_file_abs}"
+                            self._record_manual_outcome(
+                                results,
+                                "跳过" if is_skip else "失败",
+                                parsed.number,
+                                meta.display_title,
+                                video_item.path,
+                                dest_file_abs,
+                                src_folder,
+                                reason,
+                                msg,
+                            )
+                            if not is_skip and reason in ("cannot_create_115_dir", "move_failed", "upload_failed"):
+                                consecutive_115_fail += 1
+                                cd_sec = self._detect_115_risk_cooldown()
+                                if cd_sec > 0 or consecutive_115_fail >= 3:
+                                    stop_reason = (
+                                        f"触发 115 风控冷却（剩余约 {cd_sec} 秒），已自动停止"
+                                        if cd_sec > 0
+                                        else f"连续 {consecutive_115_fail} 部 115 操作失败（{reason}），已自动停止保护"
+                                    )
+                                    logger.warning(f"[JavOrganizer] {stop_reason}")
+                                    ok_now = sum(1 for r in results if r.get("success"))
+                                    sk_now = sum(1 for r in results if r.get("skipped"))
+                                    fl_now = len(results) - ok_now - sk_now
+                                    start_rem_idx = max(0, idx - max(0, consecutive_115_fail - 1))
+                                    rem_paths = [t[2].path for t in targets[start_rem_idx:]]
+                                    auto_note = ""
+                                    if rem_paths and hasattr(self, "_data_dir"):
+                                        try:
+                                            resume_payload = {
+                                                "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                                                "remaining_paths": rem_paths,
+                                                "kwargs": {
+                                                    "override_number": override_number,
+                                                    "refresh_artwork": refresh_artwork,
+                                                    "sync_emby": sync_emby,
+                                                    "force_scrape": force_scrape,
+                                                    "forced_tag": forced_tag,
+                                                    "on_exists": on_exists,
+                                                    "in_place": in_place,
+                                                    "in_place_mkdir": in_place_mkdir,
+                                                    "sub_only": sub_only,
+                                                    "fill_missing": fill_missing,
+                                                },
+                                            }
+                                            (self._data_dir / "manual_rescrape_resume.json").write_text(
+                                                json.dumps(resume_payload, ensure_ascii=False), encoding="utf-8"
+                                            )
+                                            saved_resume_on_stop = True
+                                        except Exception:
+                                            pass
+                                    if cd_sec > 0 and rem_paths:
+                                        wait_resume = cd_sec + 1800
+                                        eta_resume = (datetime.now() + timedelta(seconds=wait_resume)).strftime("%H:%M")
+                                        t_res = threading.Timer(wait_resume, self.run_resume_manual_rescrape, kwargs={"auto_triggered": True})
+                                        t_res.daemon = True
+                                        t_res.start()
+                                        _RT["manual_resume_timer"] = t_res
+                                        auto_note = f"\n• 自动续跑：已预约于 {eta_resume}（冷却结束再等 30 分钟）自动接着跑剩余 {len(rem_paths)} 部（发 /stopmanual 可取消）"
+                                    elif rem_paths:
+                                        auto_note = f"\n• 续跑提示：剩余 {len(rem_paths)} 部已保存断点，冷却后发 /resumemanual 即可一键接着跑"
+                                    self._notify_115_risk_cooldown(
+                                        "手动整理",
+                                        cd_sec,
+                                        f"• 当前进度：{len(results)} / {len(targets)}（成功 {ok_now} · 跳过 {sk_now} · 失败 {fl_now}）\n• 停在影片：{PurePosixPath(video_item.path).name}{auto_note}",
+                                    )
+                                    break
+                            elif is_skip:
+                                consecutive_115_fail = 0
+                            continue
+                        consecutive_115_fail = 0
+
+                        if not refreshed_only and same_dir and old_stem != dest_stem and mirror_local and src_folder.startswith("/媒体库"):
+                            local_dir = Path(src_folder)
+                            if local_dir.is_dir():
+                                for lsub in list(local_dir.iterdir()):
+                                    if lsub.is_file() and lsub.suffix.lower() in SUB_EXTS and lsub.name.startswith(old_stem):
+                                        t_sub = local_dir / f"{dest_stem}.chs{lsub.suffix.lower()}"
+                                        if not t_sub.exists():
+                                            lsub.rename(t_sub)
+                                self._cleanup_local_old_prefix(local_dir, old_stem=old_stem, remove_strm=True)
+
+                        final_file_abs = self._post_process_item(
+                            entry_type="手动整理",
+                            parsed=parsed,
+                            source_video=None,
+                            target_item=target_video_item,
+                            target_diritem=dest_dir_item,
+                            cloud_sibling_subs=moved_subs,
+                            refresh_artwork=refresh_artwork,
+                            sync_emby=sync_emby,
+                            pre_scraped_meta=meta,
+                            replace_existing_115_meta=True,
+                            src_path_override=video_item.path,
                         )
-                        self._record_manual_outcome(
-                            results,
-                            "跳过" if is_skip else "失败",
-                            parsed.number,
-                            meta.display_title,
-                            str(src_local_path),
-                            dest_file_abs,
-                            src_folder,
-                            reason,
-                            msg,
+                        final_folder = "/" + str(PurePosixPath(final_file_abs).parent).strip("/")
+
+                        if not refreshed_only and src_folder.rstrip("/") != final_folder.rstrip("/"):
+                            with _U115_LOCK:
+                                u115_oper = self._get_cloud_oper(sc)
+                                if u115_oper and src_diritem:
+                                    try:
+                                        rem = sc.list_files(src_diritem, recursion=False) or []
+                                        if (
+                                            clean_empty
+                                            and not self._is_protected_manual_dir(src_folder)
+                                            and is_cleanable_manual_source_dir(src_diritem.name, rem)
+                                        ):
+                                            if u115_oper.delete(src_diritem):
+                                                time.sleep(1.5)
+                                                logger.info(f"[JavOrganizer] 手动整理已清理 115 旧源目录: {src_folder}")
+                                        else:
+                                            self._cleanup_115_old_entries(u115_oper, rem, old_stem=old_stem, clean_junk=clean_junk)
+                                    except Exception:
+                                        pass
+                            if mirror_local and src_folder.startswith("/媒体库"):
+                                local_src = Path(src_folder)
+                                if local_src.is_dir():
+                                    if self._is_cleanable_local_dir(local_src, keep_names={f"{old_stem}.strm"}):
+                                        shutil.rmtree(local_src, ignore_errors=True)
+                                        logger.info(f"[JavOrganizer] 手动整理已清理旧本地镜像目录: {src_folder}")
+                                    else:
+                                        self._cleanup_local_old_prefix(local_src, old_stem=old_stem, remove_strm=True)
+
+                        badges = self._filter_enabled_badges(parsed.get_watermark_badges(use_crack_model_badge=use_crack_model))
+                        results.append(
+                            {
+                                "dir": final_folder,
+                                "src": video_item.path,
+                                "dest": final_file_abs,
+                                "number": parsed.number,
+                                "badges": badges,
+                                "success": True,
+                                "refreshed": refreshed_only,
+                                "title_zh": meta.display_title,
+                                "plot_zh": meta.display_plot[:120],
+                                "cover_url": meta.cover_url,
+                                "sources_used": meta.sources_used,
+                            }
                         )
                         continue
 
+                    # Branch B: Local source -> 115 target library (keep local source safe for seeding)
+                    src_local_path = Path(video_item.path)
+                    if self._target_storage() != "local":
+                        if sc is None:
+                            sc = StorageChain()
+                        uploaded_item: Optional[FileItem] = None
+                        dest_dir_item = None
+                        err_reason = ""
+                        refreshed_only = False
+                        with _U115_LOCK:
+                            existing_115 = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=dest_file_abs))
+                            if existing_115 and on_exists_mode == "skip":
+                                err_reason = "dest_exists"
+                            elif existing_115 and on_exists_mode == "refresh":
+                                dest_dir_item = self._ensure_cloud_folder(sc, dest_folder)
+                                if not dest_dir_item:
+                                    err_reason = "cannot_create_115_dir"
+                                else:
+                                    uploaded_item = existing_115
+                                    refreshed_only = True
+                                    logger.info(f"[JavOrganizer] 手动整理 115 目标已存在，仅刷新元数据与角标 ({parsed.number}): {dest_file_abs}")
+                            else:
+                                if existing_115 and on_exists_mode == "overwrite":
+                                    u115_oper = self._get_cloud_oper(sc)
+                                    if u115_oper:
+                                        logger.info(f"[JavOrganizer] 手动整理覆盖删除 115 原文件 ({parsed.number}): {dest_file_abs}")
+                                        if u115_oper.delete(existing_115):
+                                            time.sleep(1.5)
+                                dest_dir_item = self._ensure_cloud_folder(sc, dest_folder)
+                                if not dest_dir_item:
+                                    err_reason = "cannot_create_115_dir"
+                                elif existing_115 and on_exists_mode in ("rename_diff_size", "rename"):
+                                    dest_existing = {it.name: it for it in (sc.list_files(dest_dir_item, recursion=False) or [])}
+                                    if dest_name not in dest_existing:
+                                        dest_existing[dest_name] = existing_115
+                                    resolved_name, skip_reason, _ = self._resolve_dest_rename_candidate(
+                                        dest_name,
+                                        self._local_file_size(src_local_path),
+                                        on_exists_mode,
+                                        lambda nm: (nm in dest_existing, self._item_size(dest_existing.get(nm))),
+                                        quality_tag=self._extract_quality_label(src_local_path.name, parsed),
+                                    )
+                                    if not resolved_name:
+                                        err_reason = skip_reason or "dest_exists"
+                                    else:
+                                        dest_name = resolved_name
+                                        dest_stem = PurePosixPath(dest_name).stem
+                                        dest_file_abs = f"{dest_folder.rstrip('/')}/{dest_name}"
+                                        logger.info(f"[JavOrganizer] 手动整理上传本地影片到 115: {src_local_path.name} -> {dest_file_abs}")
+                                        uploaded_item = sc.upload_file(dest_dir_item, src_local_path, dest_name) or sc.get_item(
+                                            FileItem(storage=self._cloud_storage_name(), path=dest_file_abs)
+                                        )
+                                        if not uploaded_item:
+                                            err_reason = "upload_failed"
+                                else:
+                                    logger.info(f"[JavOrganizer] 手动整理上传本地影片到 115: {src_local_path.name} -> {dest_file_abs}")
+                                    uploaded_item = sc.upload_file(dest_dir_item, src_local_path, dest_name) or sc.get_item(
+                                        FileItem(storage=self._cloud_storage_name(), path=dest_file_abs)
+                                    )
+                                    if not uploaded_item:
+                                        err_reason = "upload_failed"
+                        if err_reason or not uploaded_item or not dest_dir_item:
+                            reason = err_reason or "upload_failed"
+                            is_skip = reason in ("dest_exists", "dest_exists_same_size", "moved_to_dup_dir", "already_moved")
+                            msg = (
+                                f"目标文件已存在，跳过防止覆盖: {dest_file_abs}"
+                                if is_skip
+                                else f"上传 115 失败 ({reason}): {dest_file_abs}"
+                            )
+                            self._record_manual_outcome(
+                                results,
+                                "跳过" if is_skip else "失败",
+                                parsed.number,
+                                meta.display_title,
+                                str(src_local_path),
+                                dest_file_abs,
+                                src_folder,
+                                reason,
+                                msg,
+                            )
+                            continue
+
+                        final_file_abs = self._post_process_item(
+                            entry_type="手动整理",
+                            parsed=parsed,
+                            source_video=src_local_path,
+                            target_item=uploaded_item,
+                            target_diritem=dest_dir_item,
+                            refresh_artwork=refresh_artwork,
+                            sync_emby=sync_emby,
+                            pre_scraped_meta=meta,
+                            replace_existing_115_meta=True,
+                            src_path_override=str(src_local_path),
+                        )
+                        final_folder = "/" + str(PurePosixPath(final_file_abs).parent).strip("/")
+                        badges = self._filter_enabled_badges(parsed.get_watermark_badges(use_crack_model_badge=use_crack_model))
+                        results.append(
+                            {
+                                "dir": final_folder,
+                                "src": str(src_local_path),
+                                "dest": final_file_abs,
+                                "number": parsed.number,
+                                "badges": badges,
+                                "success": True,
+                                "refreshed": refreshed_only,
+                                "title_zh": meta.display_title,
+                                "plot_zh": meta.display_plot[:120],
+                                "cover_url": meta.cover_url,
+                                "sources_used": meta.sources_used,
+                            }
+                        )
+                        continue
+
+                    # Branch C: Local source -> Local target library
+                    same_local_dir = Path(src_folder).resolve() == Path(dest_folder).resolve()
+                    dst_local_path = Path(dest_file_abs)
+                    local_transfer_mode = "exists"
+                    refreshed_only = False
+                    is_same_file_rename_noop = same_local_dir and src_local_path.name == dst_local_path.name
+                    dest_occupied = (not is_same_file_rename_noop) and (dst_local_path.exists() or dst_local_path.is_symlink())
+                    dup_in_lib = None
+                    if not dest_occupied:
+                        dup_in_lib = self._find_local_library_same_num_same_size(
+                            parsed.number, self._local_file_size(src_local_path), exclude_path=src_local_path
+                        )
+                    if dest_occupied or dup_in_lib is not None:
+                        conflict_show = dest_file_abs if dest_occupied else str(dup_in_lib)
+                        if dup_in_lib is not None and on_exists_mode == "rename_diff_size" and str(self._config.get("dup_move_dir") or "").strip():
+                            moved_dup = self._move_local_dup_to_dir(src_local_path, parsed_number=parsed.number, sibling_subs=sibling_subs)
+                            msg = f"库内已存在同番号同体积视频，已移至指定目录: {moved_dup or conflict_show}"
+                            self._record_manual_outcome(
+                                results, "跳过", parsed.number, meta.display_title, str(src_local_path), moved_dup or conflict_show, src_folder, "moved_to_dup_dir" if moved_dup else "dest_exists_same_size", msg
+                            )
+                            continue
+                        if on_exists_mode == "skip" or (dup_in_lib is not None and on_exists_mode == "rename_diff_size"):
+                            msg = (
+                                f"目标文件已存在，跳过防止重复: {conflict_show}"
+                                if dest_occupied
+                                else f"库内已存在同番号同体积视频，跳过防止重复: {conflict_show}"
+                            )
+                            self._record_manual_outcome(
+                                results, "跳过", parsed.number, meta.display_title, str(src_local_path), conflict_show, src_folder, "dest_exists_same_size" if dup_in_lib else "dest_exists", msg
+                            )
+                            continue
+                        if on_exists_mode == "move_dup":
+                            moved_dup = self._move_local_dup_to_dir(src_local_path, parsed_number=parsed.number, sibling_subs=sibling_subs)
+                            msg = (
+                                f"目标已存在，已将重复源文件移至: {moved_dup}"
+                                if moved_dup
+                                else f"目标已存在且未配置「重复文件移至目录」，跳过: {conflict_show}"
+                            )
+                            self._record_manual_outcome(
+                                results, "跳过", parsed.number, meta.display_title, str(src_local_path), moved_dup or conflict_show, src_folder, "moved_to_dup_dir" if moved_dup else "dest_exists", msg
+                            )
+                            continue
+                        if dest_occupied and on_exists_mode == "refresh":
+                            refreshed_only = True
+                            logger.info(f"[JavOrganizer] 手动整理目标已存在，仅刷新本地元数据与角标 ({parsed.number}): {dest_file_abs}")
+                        elif on_exists_mode == "overwrite":
+                            try:
+                                same_inode = src_local_path.resolve() == dst_local_path.resolve()
+                            except OSError:
+                                same_inode = False
+                            if not same_inode:
+                                logger.info(f"[JavOrganizer] 手动整理覆盖删除原本地文件 ({parsed.number}): {dest_file_abs}")
+                                dst_local_path.unlink()
+                        elif on_exists_mode in ("rename_diff_size", "rename"):
+                            def _lookup_local(nm: str) -> Tuple[bool, Optional[int]]:
+                                cand = dst_local_path.parent / nm
+                                if not (cand.exists() or cand.is_symlink()):
+                                    return False, None
+                                return True, self._local_file_size(cand)
+
+                            resolved_name, skip_reason, _ = self._resolve_dest_rename_candidate(
+                                dst_local_path.name,
+                                self._local_file_size(src_local_path),
+                                on_exists_mode,
+                                _lookup_local,
+                                quality_tag=self._extract_quality_label(src_local_path.name, parsed),
+                            )
+                            if not resolved_name:
+                                if on_exists_mode == "rename_diff_size" and str(self._config.get("dup_move_dir") or "").strip():
+                                    moved_dup = self._move_local_dup_to_dir(src_local_path, parsed_number=parsed.number, sibling_subs=sibling_subs)
+                                    msg = f"目标文件已存在且大小相同，已移至指定目录: {moved_dup or dest_file_abs}"
+                                    self._record_manual_outcome(
+                                        results, "跳过", parsed.number, meta.display_title, str(src_local_path), moved_dup or dest_file_abs, src_folder, "moved_to_dup_dir" if moved_dup else "dest_exists_same_size", msg
+                                    )
+                                    continue
+                                msg = f"目标文件已存在且大小相同，跳过整理: {dest_file_abs}"
+                                self._record_manual_outcome(
+                                    results, "跳过", parsed.number, meta.display_title, str(src_local_path), dest_file_abs, src_folder, skip_reason or "dest_exists_same_size", msg
+                                )
+                                continue
+                            dest_name = resolved_name
+                            dest_stem = PurePosixPath(dest_name).stem
+                            dst_local_path = dst_local_path.parent / dest_name
+                            dest_file_abs = str(dst_local_path)
+
+                    if not refreshed_only:
+                        if same_local_dir:
+                            if src_local_path.name != dst_local_path.name:
+                                shutil.move(str(src_local_path), str(dst_local_path))
+                                local_transfer_mode = "move"
+                                for sub_item in sibling_subs:
+                                    sp = Path(sub_item.path)
+                                    t_sub = dst_local_path.parent / f"{dest_stem}.chs{sp.suffix.lower()}"
+                                    if sp.exists() and not t_sub.exists():
+                                        shutil.move(str(sp), str(t_sub))
+                                if old_stem != dest_stem:
+                                    self._cleanup_local_old_prefix(dst_local_path.parent, old_stem=old_stem, remove_strm=True)
+                            else:
+                                local_transfer_mode = "same"
+                        else:
+                            local_transfer_mode = self._transfer_local_file(src_local_path, dst_local_path, mode=self._local_transfer_mode())
+                            for sub_item in sibling_subs:
+                                sp = Path(sub_item.path)
+                                t_sub = dst_local_path.parent / f"{dest_stem}.chs{sp.suffix.lower()}"
+                                if sp.exists() and not t_sub.exists():
+                                    if local_transfer_mode == "move":
+                                        shutil.move(str(sp), str(t_sub))
+                                    else:
+                                        shutil.copy2(str(sp), str(t_sub))
+
+                    dest_local_dir_item = FileItem(storage="local", type="dir", path=dest_folder, name=dst_local_path.parent.name)
+                    dest_local_file_item = FileItem(
+                        storage="local",
+                        type="file",
+                        path=dest_file_abs,
+                        name=dst_local_path.name,
+                        basename=dst_local_path.stem,
+                        extension=dst_local_path.suffix.lstrip("."),
+                        size=dst_local_path.stat().st_size if dst_local_path.exists() else None,
+                    )
+                    sub_lookup_video = dst_local_path if (refreshed_only or same_local_dir or local_transfer_mode == "move") else src_local_path
                     final_file_abs = self._post_process_item(
                         entry_type="手动整理",
                         parsed=parsed,
-                        source_video=src_local_path,
-                        target_item=uploaded_item,
-                        target_diritem=dest_dir_item,
+                        source_video=sub_lookup_video,
+                        target_item=dest_local_file_item,
+                        target_diritem=dest_local_dir_item,
                         refresh_artwork=refresh_artwork,
                         sync_emby=sync_emby,
                         pre_scraped_meta=meta,
-                        replace_existing_115_meta=True,
                         src_path_override=str(src_local_path),
                     )
-                    final_folder = "/" + str(PurePosixPath(final_file_abs).parent).strip("/")
+                    final_folder = str(Path(final_file_abs).parent)
+
+                    if not refreshed_only and not same_local_dir and local_transfer_mode == "move":
+                        src_dir_p = Path(src_folder)
+                        if clean_empty and self._is_cleanable_local_dir(src_dir_p, keep_names={f"{old_stem}.strm"}):
+                            shutil.rmtree(src_dir_p, ignore_errors=True)
+                            logger.info(f"[JavOrganizer] 手动整理已清理本地旧源目录: {src_folder}")
+                        elif old_stem != dest_stem:
+                            self._cleanup_local_old_prefix(src_dir_p, old_stem=old_stem, remove_strm=True)
+
                     badges = self._filter_enabled_badges(parsed.get_watermark_badges(use_crack_model_badge=use_crack_model))
                     results.append(
                         {
@@ -3964,114 +6526,39 @@ class JavOrganizer(_PluginBase):
                             "sources_used": meta.sources_used,
                         }
                     )
-                    continue
+            except Exception as loop_err:
+                stop_reason = f"异常中断: {loop_err}"
+                logger.exception(f"[JavOrganizer] 手动整理任务异常中断: {loop_err}")
 
-                # Branch C: Local source -> Local target library
-                same_local_dir = Path(src_folder).resolve() == Path(dest_folder).resolve()
-                dst_local_path = Path(dest_file_abs)
-                local_transfer_mode = "exists"
-                refreshed_only = False
-                is_same_file_rename_noop = same_local_dir and src_local_path.name == dst_local_path.name
-                dest_occupied = (not is_same_file_rename_noop) and (dst_local_path.exists() or dst_local_path.is_symlink())
-                if dest_occupied:
-                    if on_exists_mode == "skip":
-                        msg = f"目标文件已存在，跳过防止覆盖: {dest_file_abs}"
-                        self._record_manual_outcome(
-                            results, "跳过", parsed.number, meta.display_title, str(src_local_path), dest_file_abs, src_folder, "dest_exists", msg
-                        )
-                        continue
-                    if on_exists_mode == "refresh":
-                        refreshed_only = True
-                        logger.info(f"[JavOrganizer] 手动整理目标已存在，仅刷新本地元数据与角标 ({parsed.number}): {dest_file_abs}")
-                    elif on_exists_mode == "overwrite":
-                        try:
-                            same_inode = src_local_path.resolve() == dst_local_path.resolve()
-                        except OSError:
-                            same_inode = False
-                        if not same_inode:
-                            logger.info(f"[JavOrganizer] 手动整理覆盖删除原本地文件 ({parsed.number}): {dest_file_abs}")
-                            dst_local_path.unlink()
-
-                if not refreshed_only:
-                    if same_local_dir:
-                        if src_local_path.name != dst_local_path.name:
-                            shutil.move(str(src_local_path), str(dst_local_path))
-                            local_transfer_mode = "move"
-                            for sub_item in sibling_subs:
-                                sp = Path(sub_item.path)
-                                t_sub = dst_local_path.parent / f"{dest_stem}.chs{sp.suffix.lower()}"
-                                if sp.exists() and not t_sub.exists():
-                                    shutil.move(str(sp), str(t_sub))
-                            if old_stem != dest_stem:
-                                self._cleanup_local_old_prefix(dst_local_path.parent, old_stem=old_stem, remove_strm=True)
-                        else:
-                            local_transfer_mode = "same"
-                    else:
-                        local_transfer_mode = self._transfer_local_file(src_local_path, dst_local_path, mode=self._local_transfer_mode())
-                        for sub_item in sibling_subs:
-                            sp = Path(sub_item.path)
-                            t_sub = dst_local_path.parent / f"{dest_stem}.chs{sp.suffix.lower()}"
-                            if sp.exists() and not t_sub.exists():
-                                if local_transfer_mode == "move":
-                                    shutil.move(str(sp), str(t_sub))
-                                else:
-                                    shutil.copy2(str(sp), str(t_sub))
-
-                dest_local_dir_item = FileItem(storage="local", type="dir", path=dest_folder, name=dst_local_path.parent.name)
-                dest_local_file_item = FileItem(
-                    storage="local",
-                    type="file",
-                    path=dest_file_abs,
-                    name=dst_local_path.name,
-                    basename=dst_local_path.stem,
-                    extension=dst_local_path.suffix.lstrip("."),
-                    size=dst_local_path.stat().st_size if dst_local_path.exists() else None,
-                )
-                sub_lookup_video = dst_local_path if (refreshed_only or same_local_dir or local_transfer_mode == "move") else src_local_path
-                final_file_abs = self._post_process_item(
-                    entry_type="手动整理",
-                    parsed=parsed,
-                    source_video=sub_lookup_video,
-                    target_item=dest_local_file_item,
-                    target_diritem=dest_local_dir_item,
-                    refresh_artwork=refresh_artwork,
-                    sync_emby=sync_emby,
-                    pre_scraped_meta=meta,
-                    src_path_override=str(src_local_path),
-                )
-                final_folder = str(Path(final_file_abs).parent)
-
-                if not refreshed_only and not same_local_dir and local_transfer_mode == "move":
-                    src_dir_p = Path(src_folder)
-                    if clean_empty and self._is_cleanable_local_dir(src_dir_p, keep_names={f"{old_stem}.strm"}):
-                        shutil.rmtree(src_dir_p, ignore_errors=True)
-                        logger.info(f"[JavOrganizer] 手动整理已清理本地旧源目录: {src_folder}")
-                    elif old_stem != dest_stem:
-                        self._cleanup_local_old_prefix(src_dir_p, old_stem=old_stem, remove_strm=True)
-
-                badges = self._filter_enabled_badges(parsed.get_watermark_badges(use_crack_model_badge=use_crack_model))
-                results.append(
-                    {
-                        "dir": final_folder,
-                        "src": str(src_local_path),
-                        "dest": final_file_abs,
-                        "number": parsed.number,
-                        "badges": badges,
-                        "success": True,
-                        "refreshed": refreshed_only,
-                        "title_zh": meta.display_title,
-                        "plot_zh": meta.display_plot[:120],
-                        "cover_url": meta.cover_url,
-                        "sources_used": meta.sources_used,
-                    }
-                )
-
+        if not stop_reason and not saved_resume_on_stop:
+            self._clear_manual_resume_info()
         ok_count = sum(1 for r in results if r.get("success"))
         skip_count = sum(1 for r in results if r.get("skipped"))
         fail_count = len(results) - ok_count - skip_count
+        self._save_manual_status(
+            running=False,
+            total=len(targets),
+            done=len(results),
+            ok=ok_count,
+            skipped=skip_count,
+            failed=fail_count,
+            current="",
+            stop_reason=stop_reason,
+        )
         logger.info(
             f"[JavOrganizer] 手动整理入库完成: 成功 {ok_count} 部, 跳过 {skip_count} 部, 失败 {fail_count} 部 (共 {len(results)} 项)"
         )
+        if targets and not saved_resume_on_stop:
+            if not stop_reason:
+                self._send_plugin_notify(
+                    f"✅ JavOrganizer {task_label}任务完成",
+                    f"• 成功：{ok_count} 部 · 跳过：{skip_count} 部 · 失败：{fail_count} 部\n• 总计：{len(results)} / {len(targets)} 部",
+                )
+            else:
+                self._send_plugin_notify(
+                    f"⏹ JavOrganizer {task_label}任务已停止",
+                    f"• 原因：{stop_reason}\n• 进度：{len(results)} / {len(targets)}（成功 {ok_count} · 跳过 {skip_count} · 失败 {fail_count}）",
+                )
         return {
             "success": ok_count > 0 or len(results) == 0,
             "total": len(results),
@@ -4249,9 +6736,9 @@ class JavOrganizer(_PluginBase):
                         if sc is None:
                             sc = StorageChain()
                         with _U115_LOCK:
-                            u115_oper = Cloud115Watcher.get_u115_oper(sc)
-                            dir_item = sc.get_item(FileItem(storage="u115", path=folder_clean + "/")) or sc.get_item(
-                                FileItem(storage="u115", path=folder_clean)
+                            u115_oper = self._get_cloud_oper(sc)
+                            dir_item = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=folder_clean + "/")) or sc.get_item(
+                                FileItem(storage=self._cloud_storage_name(), path=folder_clean)
                             )
                             if dir_item:
                                 existing = {it.name: it for it in (sc.list_files(dir_item, recursion=False) or [])}
@@ -4272,7 +6759,7 @@ class JavOrganizer(_PluginBase):
                 except Exception:
                     pass
 
-                if sync_emby and bool(self._config.get("emby_refresh_enabled", True)):
+                if sync_emby and bool(self._config.get("emby_refresh_enabled", False)):
                     self._sync_emby_item_metadata(
                         FileItem(storage="local" if is_local_item else "u115", path=dest_path, name=dest_p.name, type="file"),
                         meta,
@@ -4342,6 +6829,14 @@ class JavOrganizer(_PluginBase):
     # 115 Cookie Alert & Batch Offline Engine Helpers
     # ------------------------------------------------------------------
     def _send_plugin_notify(self, title: str, text: str) -> None:
+        tg_bot = getattr(self, "_tg_bot", None)
+        if tg_bot and getattr(tg_bot, "token", "") and getattr(tg_bot, "allowed_chat_ids", None):
+            try:
+                msg = f"{title}\n{text}".strip()
+                if tg_bot.send_broadcast(msg) > 0:
+                    return
+            except Exception as e:
+                logger.debug(f"[JavOrganizer] 插件内 TG 通知发送失败，回退系统通知: {e}")
         try:
             mtype = NotificationType.Plugin if NotificationType is not None else None
             kwargs: Dict[str, Any] = {"title": title, "text": text}
@@ -4389,9 +6884,18 @@ class JavOrganizer(_PluginBase):
 
     def _build_batch_offline_manager(self) -> BatchOfflineManager:
         data_dir = getattr(self, "_data_dir", Path("/config/plugins/JavOrganizer"))
+
+        def _get_bo_cfg() -> Dict[str, Any]:
+            c = dict(getattr(self, "_config", {}) or {})
+            if not str(c.get("cloud115_cookie") or "").strip():
+                resolved_ck = self._resolve_115_cookie()
+                if resolved_ck:
+                    c["cloud115_cookie"] = resolved_ck
+            return c
+
         return BatchOfflineManager(
             data_dir=data_dir,
-            get_config_fn=lambda: dict(getattr(self, "_config", {}) or {}),
+            get_config_fn=_get_bo_cfg,
             get_owned_numbers_fn=self._collect_owned_numbers_for_batch,
             trigger_scan_fn=lambda: self.run_cloud115_watch(force=True),
             notify_fn=self._send_plugin_notify,
@@ -4429,6 +6933,7 @@ class JavOrganizer(_PluginBase):
                         zip_password=zip_password,
                         ed2k_only=ed2k_only,
                         dedup=dedup,
+                        keywords=str((self._config or {}).get("batch_offline_keywords", "") or ""),
                     )
                 except Exception as e:
                     return {"success": False, "message": str(e)}
@@ -4512,8 +7017,7 @@ class JavOrganizer(_PluginBase):
     # ------------------------------------------------------------------
     # Dynamic 115 directory options for UI form
     # ------------------------------------------------------------------
-    @staticmethod
-    def _fetch_u115_dir_options() -> List[str]:
+    def _fetch_u115_dir_options(self) -> List[str]:
         global _U115_DIR_CACHE
         now = time.time()
         cached_ts, cached_opts = _U115_DIR_CACHE
@@ -4535,7 +7039,7 @@ class JavOrganizer(_PluginBase):
         try:
             sc = StorageChain()
             for base in ("/媒体库", "/媒体库/小姐姐", "/媒体库/小姐姐/岛国AV"):
-                it = sc.get_item(FileItem(storage="u115", path=base))
+                it = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=base))
                 if not it:
                     continue
                 for sub in sc.list_files(it, recursion=False) or []:
@@ -4567,6 +7071,7 @@ class JavOrganizer(_PluginBase):
         else:
             dir_options = self._fetch_u115_dir_options()
         qb_options = self._fetch_qb_downloader_options()
+        storage_options = self._fetch_storage_options()
 
         def _col(item: dict, md: int = 6, sm: Optional[int] = None) -> dict:
             props: Dict[str, Any] = {"cols": 12, "md": md}
@@ -4574,9 +7079,28 @@ class JavOrganizer(_PluginBase):
                 props["sm"] = sm
             return {"component": "VCol", "props": props, "content": [item]}
 
-        def _switch(model: str, label: str, md: int = 6) -> dict:
+        def _switch(model: str, label: str, md: int = 6, tip: str = "", color: str = "primary") -> dict:
+            sw_props: Dict[str, Any] = {"model": model, "label": label, "color": color, "hideDetails": "auto"}
+            if not tip:
+                return _col({"component": "VSwitch", "props": sw_props}, md=md, sm=6)
+            sw_props["class"] = "flex-grow-0"
             return _col(
-                {"component": "VSwitch", "props": {"model": model, "label": label, "color": "primary", "hideDetails": "auto"}},
+                {
+                    "component": "div",
+                    "props": {"class": "d-flex align-center", "title": tip, "style": "cursor: help;"},
+                    "content": [
+                        {"component": "VSwitch", "props": sw_props},
+                        {
+                            "component": "VIcon",
+                            "props": {
+                                "icon": "mdi-help-circle-outline",
+                                "size": "16",
+                                "color": "medium-emphasis",
+                                "class": "ms-1",
+                            },
+                        },
+                    ],
+                },
                 md=md,
                 sm=6,
             )
@@ -4636,6 +7160,9 @@ class JavOrganizer(_PluginBase):
             ("external_tab", "外部联动", "mdi-connection"),
             ("mteam_tab", "馒头与清理", "mdi-download-box-outline"),
             ("tools_tab", "手动工具", "mdi-wrench-outline"),
+            ("offline_tab", "115 批量离线", "mdi-cloud-upload-outline"),
+            ("dedup_tab", "去重与清理", "mdi-broom"),
+            ("tgbot_tab", "TG 机器人", "mdi-robot-outline"),
         ]
 
         preview_cards = [
@@ -4684,6 +7211,33 @@ class JavOrganizer(_PluginBase):
                 _field("VCombobox", "target_115_root", "默认目标入库目录", md=6, items=dir_options, hint="115 或本地入库未命中特征规则时的兜底目录，可下拉选择或手填", persistentHint=True),
                 _field("VTextField", "proxy", "自定义代理地址", md=6, placeholder="http://127.0.0.1:7890", hint="关闭「复用 MP 系统代理」时生效", persistentHint=True),
             ),
+            _row(
+                _field(
+                    "VSelect",
+                    "dest_on_exists",
+                    "自动整理目标已存在处理",
+                    md=6,
+                    items=[
+                        {"title": "跳过刮削与整理（目标存在即跳过）", "value": "skip"},
+                        {"title": "同大小移入指定目录(未填则跳过)，不同大小保留 Emby 多版本", "value": "rename_diff_size"},
+                        {"title": "总是重命名保留 Emby 多版本 ( - 画质/版本2)", "value": "rename"},
+                        {"title": "跳过入库并将源文件移至指定目录", "value": "move_dup"},
+                        {"title": "覆盖替换目标视频", "value": "overwrite"},
+                    ],
+                    hint="qB/本地自动整理时若目标目录已存在同名视频的处理方式",
+                    persistentHint=True,
+                ),
+                _field(
+                    "VCombobox",
+                    "dup_move_dir",
+                    "重复文件移至目录（可选）",
+                    md=6,
+                    items=dir_options,
+                    placeholder="/媒体库/小姐姐/重复待处理 或 /LTX999去重",
+                    hint="当选择「同大小跳过 / 跳过入库并将源文件移至指定目录」时，遇到同大小重复文件将自动移入此目录（支持本地或 115 路径）",
+                    persistentHint=True,
+                ),
+            ),
         ]
 
         qb_tab_panel = [
@@ -4694,11 +7248,8 @@ class JavOrganizer(_PluginBase):
                     "target_storage",
                     "入库存储位置",
                     md=6,
-                    items=[
-                        {"title": "115 网盘 (u115)", "value": "u115"},
-                        {"title": "本地存储 (local，无需 115)", "value": "local"},
-                    ],
-                    hint="没有 115 网盘请选择「本地存储」，将直接通过硬链接/移动/复制整理到本地媒体库目录",
+                    items=storage_options,
+                    hint="没有 115 网盘请选择「本地存储」；已配置 115 网盘 / 115网盘Plus 等云存储可直接在此选择",
                     persistentHint=True,
                 ),
                 _field(
@@ -4744,9 +7295,10 @@ class JavOrganizer(_PluginBase):
                 ),
             ),
             _row(
-                _switch("local_watch_enabled", "启用本地目录定时扫描整理", md=4),
-                _field("VTextField", "local_watch_interval", "本地扫描间隔(分钟)", md=4, type="number"),
-                _switch("local_watch_run_once", "保存后立即扫描一次本地目录", md=4),
+                _switch("local_watch_enabled", "启用本地目录定时扫描整理", md=3),
+                _field("VTextField", "local_watch_interval", "本地扫描间隔(分钟)", md=3, type="number"),
+                _field("VTextField", "local_watch_item_delay", "单部刮削间隔(秒)", md=3, type="number", placeholder="0", hint="每整理完一部后的等待秒数，0 为不等待", persistentHint=True),
+                _switch("local_watch_run_once", "保存后立即扫描一次本地目录", md=3),
             ),
             _row(
                 _field(
@@ -4820,67 +7372,106 @@ class JavOrganizer(_PluginBase):
             )
 
         scrape_ai_tab_panel = [
-            *_section_header("刮削与翻译", "配置 Gemini / OpenAI 中文精译标题与剧情简介、JavDB 凭据，以及可选离线中文词典包。"),
-            _row(
-                _field(
-                    "VSelect",
-                    "ai_provider",
-                    "AI 翻译引擎",
-                    md=4,
-                    items=[
-                        {"title": "Google Gemini (默认)", "value": "gemini"},
-                        {"title": "OpenAI / DeepSeek 兼容", "value": "openai"},
-                        {"title": "仅免费 Google 翻译", "value": "google"},
-                        {"title": "关闭翻译", "value": "off"},
-                    ],
-                ),
-                _field("VCombobox", "ai_model", "AI 模型", md=4, autocomplete="off", items=["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-4-argon", "deepseek-chat"]),
-                _field(
-                    "VSelect",
-                    "plot_translate_mode",
-                    "简介翻译策略",
-                    md=4,
-                    items=[
-                        {"title": "跟随 AI 引擎精译（默认）", "value": "follow_ai"},
-                        {"title": "仅免费 Google 译简介", "value": "google"},
-                        {"title": "保留原版简介（不译）", "value": "off"},
-                    ],
-                ),
-            ),
-            _row(
-                _field("VTextField", "ai_api_key", "AI API Key", md=6, type="password", autocomplete="new-password", placeholder="Gemini Key 或 OpenAI sk-..."),
-                _field("VTextField", "ai_base_url", "自定义 Base URL（可选）", md=6, placeholder="OpenAI / DeepSeek 兼容接口地址，Gemini 留空"),
-            ),
-            _row(
-                _field("VTextField", "javdb_cookie", "JavDB Cookie（可选）", md=12, type="password", autocomplete="new-password", placeholder="仅需登录才可见的条目使用"),
-            ),
-            {"component": "VDivider", "props": {"class": "my-3"}},
-            {
-                "component": "VAlert",
-                "props": {
-                    "type": dp_alert_type,
-                    "variant": "tonal",
-                    "density": "compact",
-                    "class": "mb-3 text-body-2",
-                    "title": dp_alert_title,
-                },
-                "text": dp_alert_text,
-            },
-            _row(
-                _switch("dict_pack_enabled", "启用离线翻译词典包", md=4),
-                _switch("dict_pack_auto_update", "每24小时自动检查更新", md=4),
-                _switch("dict_pack_sync_now", "保存后立即拉取/更新", md=4),
-            ),
-            _row(
-                _field(
-                    "VTextField",
-                    "dict_pack_url",
-                    "词典包源地址（可选）",
-                    md=12,
-                    placeholder=DEFAULT_DICT_PACK_BASE_URL,
-                    hint="默认从 JavHub 公开 translations 分支拉取（仅非商业使用），本地缓存并支持 SHA-256 校验；可在 translations/overrides.json 自定义纠偏词条",
-                    persistentHint=True,
-                ),
+            *_section_header("刮削与翻译", "配置 Gemini / OpenAI 中文精译标题与剧情简介、11 大刮削数据源开关，以及离线 SQLite 中文词典包。"),
+            _panels(
+                "_exp_scrape_ai",
+                [
+                    (
+                        "AI 翻译引擎与 JavDB 凭据",
+                        "mdi-robot-outline",
+                        [
+                            _row(
+                                _field(
+                                    "VSelect",
+                                    "ai_provider",
+                                    "AI 翻译引擎",
+                                    md=4,
+                                    items=[
+                                        {"title": "Google Gemini (默认)", "value": "gemini"},
+                                        {"title": "OpenAI / DeepSeek 兼容", "value": "openai"},
+                                        {"title": "仅免费 Google 翻译", "value": "google"},
+                                        {"title": "关闭翻译", "value": "off"},
+                                    ],
+                                ),
+                                _field("VCombobox", "ai_model", "AI 模型", md=4, autocomplete="off", items=["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-4-argon", "deepseek-chat"]),
+                                _field(
+                                    "VSelect",
+                                    "plot_translate_mode",
+                                    "简介翻译策略",
+                                    md=4,
+                                    items=[
+                                        {"title": "跟随 AI 引擎精译（默认）", "value": "follow_ai"},
+                                        {"title": "仅免费 Google 译简介", "value": "google"},
+                                        {"title": "保留原版简介（不译）", "value": "off"},
+                                    ],
+                                ),
+                            ),
+                            _row(
+                                _field("VTextField", "ai_api_key", "AI API Key", md=6, type="password", autocomplete="new-password", placeholder="Gemini Key 或 OpenAI sk-..."),
+                                _field("VTextField", "ai_base_url", "自定义 Base URL（可选）", md=6, placeholder="OpenAI / DeepSeek 兼容接口地址，Gemini 留空"),
+                            ),
+                            _row(
+                                _field("VTextField", "javdb_cookie", "JavDB Cookie（可选）", md=12, type="password", autocomplete="new-password", placeholder="仅需登录才可见的条目使用"),
+                            ),
+                        ],
+                    ),
+                    (
+                        "刮削数据源开关（11 个数据源）",
+                        "mdi-database-search-outline",
+                        [
+                            _row(
+                                _switch("src_r18dev", "R18.dev（有码主力）", md=3),
+                                _switch("src_dmm", "DMM / FANZA", md=3),
+                                _switch("src_javbus", "JavBus", md=3),
+                                _switch("src_javdb", "JavDB", md=3),
+                            ),
+                            _row(
+                                _switch("src_avbase", "AVBASE", md=3),
+                                _switch("src_mgstage", "MGStage（素人）", md=3),
+                                _switch("src_jav321", "Jav321（素人主力）", md=3),
+                                _switch("src_javmenu", "JavMenu（老片/国产兜底）", md=3),
+                            ),
+                            _row(
+                                _switch("src_javgg", "JavGG（冷门兜底）", md=3),
+                                _switch("src_fc2", "FC2", md=3),
+                                _switch("src_madou", "麻豆 / 国产", md=3),
+                            ),
+                        ],
+                    ),
+                    (
+                        "离线翻译词典包（JavHub · SQLite 索引）",
+                        "mdi-book-open-page-variant-outline",
+                        [
+                            {
+                                "component": "VAlert",
+                                "props": {
+                                    "type": dp_alert_type,
+                                    "variant": "tonal",
+                                    "density": "compact",
+                                    "class": "mb-3 text-body-2",
+                                    "title": dp_alert_title,
+                                },
+                                "text": dp_alert_text,
+                            },
+                            _row(
+                                _switch("dict_pack_enabled", "启用离线翻译词典包", md=4),
+                                _switch("dict_pack_auto_update", "每24小时自动检查更新", md=4),
+                                _switch("dict_pack_sync_now", "保存后立即拉取/更新", md=4),
+                            ),
+                            _row(
+                                _field(
+                                    "VTextField",
+                                    "dict_pack_url",
+                                    "词典包源地址（可选）",
+                                    md=12,
+                                    placeholder=DEFAULT_DICT_PACK_BASE_URL,
+                                    hint="默认从 JavHub 公开 translations 分支拉取（仅非商业使用），本地缓存为 SQLite 并支持 SHA-256 校验；可在 translations/overrides.json 自定义纠偏词条",
+                                    persistentHint=True,
+                                ),
+                            ),
+                        ],
+                    ),
+                ],
             ),
         ]
 
@@ -4897,6 +7488,18 @@ class JavOrganizer(_PluginBase):
                                 _switch("watermark_enabled", "启用封面角标", md=4),
                                 _switch("watermark_thumb", "缩略图同步打标", md=4),
                                 _switch("watermark_crack_model", "区分破解模型(LTX等)", md=4),
+                            ),
+                            _row(
+                                _switch("extrafanart_enabled", "下载样品剧照 (extrafanart)", md=6),
+                                _field(
+                                    "VTextField",
+                                    "extrafanart_max",
+                                    "每部最多下载剧照张数",
+                                    md=6,
+                                    type="number",
+                                    hint="保存到 extrafanart/fanart1..N.jpg 供 Emby 艺术图展示（建议 4~6 张，115 模式会增加对应上传请求）",
+                                    persistentHint=True,
+                                ),
                             ),
                             _row(
                                 _field("VSelect", "watermark_style", "水印风格", md=6, items=[{"title": s["title"], "value": s["id"]} for s in WATERMARK_STYLES]),
@@ -4931,35 +7534,38 @@ class JavOrganizer(_PluginBase):
                             {"component": "VRow", "props": {"dense": True}, "content": preview_cards},
                         ],
                     ),
-                    (
-                        "中文字幕自动同步",
-                        "mdi-subtitles-outline",
-                        [
-                            _row(
-                                _switch("sub_enabled", "同步下载中文字幕", md=4),
-                                _switch("sub_thunder", "迅雷 CID/番号字幕", md=4),
-                                _switch("sub_subtitlecat", "SubtitleCat 字幕", md=4),
-                            ),
-                            _row(
-                                _switch("sub_opensubtitles", "OpenSubtitles 字幕", md=4),
-                                _switch("sub_subdl", "SubDL 字幕", md=4),
-                                _switch("sub_skip_if_hardsub", "已有硬字幕(-C/UC)跳过在线", md=4),
-                            ),
-                            _row(
-                                _switch("sub_translate_foreign", "AI 翻译外语字幕", md=4),
-                                _switch("sub_auto_badge", "字幕命中自动加「中字」标", md=4),
-                                _switch("sub_ffsubsync", "本地整理启用音轨自动校轴（免安装）", md=4),
-                            ),
-                            _row(
-                                _field("VTextField", "opensubtitles_api_key", "OpenSubtitles API Key（可选）", md=6, type="password", autocomplete="new-password", placeholder="开启 OpenSubtitles 时填写免费 Api-Key"),
-                                _field("VTextField", "subdl_api_key", "SubDL API Key（可选）", md=6, type="password", autocomplete="new-password", placeholder="开启 SubDL 时填写免费 API Key"),
-                            ),
-                            _row(
-                                _field("VPathField", "local_sub_dir", "本地字幕库目录（可选）", md=12, storage="local", placeholder="/pt/subtitles（优先于在线下载匹配）"),
-                            ),
-                        ],
-                    ),
                 ],
+            ),
+            {"component": "VDivider", "props": {"class": "my-4"}},
+            {
+                "component": "div",
+                "props": {"class": "d-flex align-center text-subtitle-1 font-weight-bold mb-3"},
+                "content": [
+                    {"component": "VIcon", "props": {"icon": "mdi-subtitles-outline", "color": "primary", "size": "small", "class": "me-2"}},
+                    {"component": "span", "text": "中文字幕自动同步"},
+                ],
+            },
+            _row(
+                _switch("sub_enabled", "同步下载中文字幕", md=4),
+                _switch("sub_thunder", "迅雷 CID/番号字幕", md=4),
+                _switch("sub_subtitlecat", "SubtitleCat 字幕", md=4),
+            ),
+            _row(
+                _switch("sub_opensubtitles", "OpenSubtitles 字幕", md=4),
+                _switch("sub_subdl", "SubDL 字幕", md=4),
+                _switch("sub_skip_if_hardsub", "已有硬字幕(-C/UC)跳过在线", md=4),
+            ),
+            _row(
+                _switch("sub_translate_foreign", "AI 翻译外语字幕", md=4),
+                _switch("sub_auto_badge", "字幕命中自动加「中字」标", md=4),
+                _switch("sub_ffsubsync", "本地整理启用音轨自动校轴（免安装）", md=4),
+            ),
+            _row(
+                _field("VTextField", "opensubtitles_api_key", "OpenSubtitles API Key（可选）", md=6, type="password", autocomplete="new-password", placeholder="开启 OpenSubtitles 时填写免费 Api-Key"),
+                _field("VTextField", "subdl_api_key", "SubDL API Key（可选）", md=6, type="password", autocomplete="new-password", placeholder="开启 SubDL 时填写免费 API Key"),
+            ),
+            _row(
+                _field("VPathField", "local_sub_dir", "本地字幕库目录（可选）", md=12, storage="local", placeholder="/pt/subtitles（优先于在线下载匹配）"),
             ),
         ]
 
@@ -5071,6 +7677,9 @@ class JavOrganizer(_PluginBase):
                                     md=4,
                                     items=[
                                         {"title": "跳过不覆盖（推荐）", "value": "skip"},
+                                        {"title": "同大小移入指定目录(未填则跳过)，不同大小保留 Emby 多版本", "value": "rename_diff_size"},
+                                        {"title": "总是重命名保留 Emby 多版本 ( - 画质/版本2)", "value": "rename"},
+                                        {"title": "跳过入库并将源文件移至指定目录", "value": "move_dup"},
                                         {"title": "仅刷新目标封面与 NFO", "value": "refresh"},
                                         {"title": "覆盖替换目标视频", "value": "overwrite"},
                                     ],
@@ -5079,9 +7688,42 @@ class JavOrganizer(_PluginBase):
                                 ),
                             ),
                             _row(
-                                _switch("manual_rescrape_refresh_artwork", "重下封面并重绘角标", md=4),
-                                _switch("manual_rescrape_sync_emby", "同步刷新 Emby 与头像", md=4),
-                                _switch("manual_rescrape_run_once", "保存后立即执行手动整理入库", md=4),
+                                _field("VTextField", "manual_rescrape_delay", "单部刮削间隔（秒）", md=6, type="number", placeholder="0", hint="每整理完一部后的等待秒数，0 为不等待", persistentHint=True),
+                                _field("VTextField", "cloud115_upload_delay", "115 文件上传间隔（秒）", md=6, type="number", placeholder="0.5", hint="同部影片 NFO / 封面 / 剧照 / 字幕间的上传间隔（默认 0.5 秒）", persistentHint=True),
+                            ),
+                            {"component": "VDivider", "props": {"class": "my-3"}},
+                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "① 封面、Emby 联动与执行频率"},
+                            _row(
+                                _switch("manual_rescrape_refresh_artwork", "重下封面并重绘角标", md=4, tip="重新下载海报与横图并按当前角标样式重绘"),
+                                _switch("manual_rescrape_sync_emby", "同步刷新 Emby 与头像", md=4, tip="整理完成后触发 Emby 局部刷新并同步女优高清头像"),
+                                _switch("manual_rescrape_run_once", "保存后立即执行整理", md=4, tip="保存配置后立即在后台启动本次手动整理任务", color="success"),
+                            ),
+                            {"component": "VDivider", "props": {"class": "my-3"}},
+                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "② 原地重刮 / 补缺模式（不移动原目录）"},
+                            _row(
+                                _switch("manual_rescrape_in_place", "原地重刮", md=3, tip="仅更新封面、NFO 与字幕，不移动或重命名视频文件"),
+                                _switch("manual_rescrape_fill_missing", "原地重刮仅补缺", md=3, tip="已有 .nfo 与封面时跳过；若开启剧照且缺 extrafanart 也会自动补全"),
+                                _switch("manual_rescrape_in_place_mkdir", "原地按部建子目录", md=3, tip="就地一部一文件夹：在当前目录下以视频文件名新建子文件夹并移入同部文件"),
+                                _switch("manual_rescrape_sub_only", "仅下载字幕", md=3, tip="仅补下中文字幕，不重刮封面与 NFO，不移动或重命名视频"),
+                            ),
+                            {"component": "VDivider", "props": {"class": "my-3"}},
+                            {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "③ 失败补传、断点恢复与任务中止（保存生效）"},
+                            _row(
+                                _switch(
+                                    "manual_retry_pending_uploads",
+                                    f"补传失败封面/NFO ({len(self._get_pending_115_uploads())})",
+                                    md=4,
+                                    tip="一键补传此前 115 上传失败的元数据、封面与剧照（括号内为当前待补传目录数）",
+                                    color="warning",
+                                ),
+                                _switch(
+                                    "manual_rescrape_resume_now",
+                                    f"续跑中断任务 ({len(self._get_manual_resume_info().get('remaining_paths') or [])})",
+                                    md=4,
+                                    tip="从上次风控或手动中断的断点继续处理剩余影片（括号内为剩余部数）",
+                                    color="info",
+                                ),
+                                _switch("manual_rescrape_stop_now", "立即停止当前任务", md=4, tip="安全中断当前正在运行的手动整理、原地重刮或补传任务", color="error"),
                             ),
                         ],
                     ),
@@ -5109,81 +7751,209 @@ class JavOrganizer(_PluginBase):
                             ),
                         ],
                     ),
-                    (
-                        "115 批量离线入库（ed2k / 磁力 · 流控断点）",
-                        "mdi-cloud-upload-outline",
-                        [
-                            _row(
-                                _field(
-                                    "VTextarea",
-                                    "batch_offline_links",
-                                    "粘贴离线链接（每行一条，可选）",
-                                    md=12,
-                                    rows=4,
-                                    placeholder="ed2k://|file|...\nmagnet:?xt=urn:btih:...",
-                                    hint="保存启动后将自动清空此输入框；大数据包建议用下方文件/压缩包路径",
-                                    persistentHint=True,
-                                ),
-                            ),
-                            _row(
-                                _field(
-                                    "VPathField",
-                                    "batch_offline_file",
-                                    "或选择 .txt / .zip 链接文件（可选）",
-                                    md=8,
-                                    storage="local",
-                                    placeholder="/config/plugins/JavOrganizer/links.zip",
-                                ),
-                                _field(
-                                    "VTextField",
-                                    "batch_offline_zip_pwd",
-                                    "ZIP 解压密码（可选）",
-                                    md=4,
-                                    type="password",
-                                    autocomplete="new-password",
-                                    placeholder="无密码可留空",
-                                ),
-                            ),
-                            _row(
-                                _switch("batch_offline_ed2k_only", "仅提交秒离线率最高的 ed2k", md=4),
-                                _switch("batch_offline_dedup", "包内 + 已有库双重去重", md=4),
-                                _switch("batch_offline_notify", "CK 失效 / 进度微信通知", md=4),
-                            ),
-                            _row(
-                                _field(
-                                    "VTextField",
-                                    "batch_offline_batch_size",
-                                    "每批链接数（1~100）",
-                                    md=4,
-                                    type="number",
-                                ),
-                                _field(
-                                    "VTextField",
-                                    "batch_offline_cooldown",
-                                    "批次间隔冷却（秒）",
-                                    md=4,
-                                    type="number",
-                                ),
-                                _field(
-                                    "VSelect",
-                                    "batch_offline_action",
-                                    "保存后批量离线操作",
-                                    md=4,
-                                    items=[
-                                        {"title": "不操作（保持当前状态）", "value": "none"},
-                                        {"title": "保存后启动 / 继续断点", "value": "start"},
-                                        {"title": "仅导入去重队列暂不启动", "value": "import"},
-                                        {"title": "暂停当前批量任务", "value": "pause"},
-                                        {"title": "重置并清空当前队列", "value": "reset"},
-                                    ],
-                                    hint="操作触发后会自动重置为「不操作」",
-                                    persistentHint=True,
-                                ),
-                            ),
-                        ],
-                    ),
                 ],
             ),
+        ]
+
+        offline_tab_panel = [
+            *_section_header("115 批量离线入库", "支持粘贴 ed2k / 磁力链接或选择 .txt / .zip 压缩包，自动双重去重、分批提交与流控断点续跑。"),
+            _row(
+                _field(
+                    "VCombobox",
+                    "batch_offline_target_dir",
+                    "115 离线转存目录（可选）",
+                    md=6,
+                    items=dir_options,
+                    placeholder="留空则默认使用「115 网盘 -> 115 转存监控目录」（当前默认 /云下载）",
+                    hint="可下拉选择或手填 115 目录；留空时与「115 网盘」的转存监控目录一致，TG 机器人离线也会同步使用此目录",
+                    persistentHint=True,
+                ),
+                _field(
+                    "VTextField",
+                    "batch_offline_keywords",
+                    "关键词筛选（可选，多个用逗号分隔）",
+                    md=6,
+                    placeholder="如：LTX,破解,中字（留空不筛选）",
+                    hint="仅保留文件名或链接中包含任意关键词的条目（不区分大小写）；同时适用于批量离线与 TG 机器人",
+                    persistentHint=True,
+                ),
+            ),
+            _row(
+                _field(
+                    "VTextarea",
+                    "batch_offline_links",
+                    "粘贴离线链接（每行一条，可选）",
+                    md=12,
+                    rows=4,
+                    placeholder="ed2k://|file|...\nmagnet:?xt=urn:btih:...",
+                    hint="保存启动后将自动清空此输入框；大数据包建议用下方文件/压缩包路径",
+                    persistentHint=True,
+                ),
+            ),
+            _row(
+                _field(
+                    "VPathField",
+                    "batch_offline_file",
+                    "或选择 .txt / .zip 链接文件（可选）",
+                    md=8,
+                    storage="local",
+                    placeholder="/config/plugins/JavOrganizer/links.zip",
+                ),
+                _field(
+                    "VTextField",
+                    "batch_offline_zip_pwd",
+                    "ZIP 解压密码（可选）",
+                    md=4,
+                    type="password",
+                    autocomplete="new-password",
+                    placeholder="无密码可留空",
+                ),
+            ),
+            _row(
+                _switch("batch_offline_ed2k_only", "仅提交秒离线率最高的 ed2k", md=4),
+                _switch("batch_offline_dedup", "包内 + 已有库双重去重", md=4),
+                _switch("batch_offline_notify", "CK 失效 / 进度 TG 通知", md=4),
+            ),
+            _row(
+                _field("VTextField", "batch_offline_batch_size", "每批链接数（1~100）", md=4, type="number"),
+                _field("VTextField", "batch_offline_cooldown", "批次间隔冷却（秒）", md=4, type="number"),
+                _field(
+                    "VSelect",
+                    "batch_offline_action",
+                    "保存后批量离线操作",
+                    md=4,
+                    items=[
+                        {"title": "不操作（保持当前状态）", "value": "none"},
+                        {"title": "保存后启动 / 继续断点", "value": "start"},
+                        {"title": "仅导入去重队列暂不启动", "value": "import"},
+                        {"title": "暂停当前批量任务", "value": "pause"},
+                        {"title": "重置并清空当前队列", "value": "reset"},
+                    ],
+                    hint="操作触发后会自动重置为「不操作」",
+                    persistentHint=True,
+                ),
+            ),
+        ]
+
+        dedup_tab_panel = [
+            *_section_header("库内去重与空目录清理", "递归扫描本地或 115 媒体库，删除同番号且完全同体积的重复视频，并清理不含任何视频文件的空目录。"),
+            _row(
+                _field(
+                    "VCombobox",
+                    "dedup_scan_dir",
+                    "扫描去重目录（本地 / 115）",
+                    md=12,
+                    items=dir_options,
+                    placeholder="/媒体库/小姐姐/岛国AV/无码破解 或 /媒体库/小姐姐",
+                    hint="支持本地路径与 115 网盘路径（可下拉选择或手动填写，多个用逗号分隔）；递归删除同番号同体积重复视频并清理无视频空目录",
+                    persistentHint=True,
+                ),
+            ),
+            _row(
+                _field(
+                    "VTextField",
+                    "dedup_115_delay",
+                    "115 请求间隔（秒）",
+                    md=6,
+                    type="number",
+                    placeholder="0.5",
+                    hint="扫描 115 目录时每次列目录请求的间隔秒数（默认 0.5 秒，防风控）",
+                    persistentHint=True,
+                ),
+                _field(
+                    "VTextField",
+                    "dedup_max_dirs",
+                    "115 单次最多扫描目录数",
+                    md=6,
+                    type="number",
+                    placeholder="200",
+                    hint="限制单次最多扫描的子目录数量以防风控（默认 200，填 0 为不限制）",
+                    persistentHint=True,
+                ),
+            ),
+            _row(
+                _switch("dedup_clean_empty_dirs", "清理不包含视频文件的空目录", md=4),
+                _switch("dedup_dry_run", "仅试运行预览（不实际删除）", md=4),
+                _switch("dedup_run_once", "保存后立即执行去重与空目录清理", md=4),
+            ),
+        ]
+
+        cur_cfg = getattr(self, "_config", None) or {}
+        tg_bot_obj = getattr(self, "_tg_bot", None)
+        tg_is_active = bool(tg_bot_obj is not None and bool(cur_cfg.get("tg_bot_enabled", False)))
+        tg_cmd_str = str(cur_cfg.get("tg_bot_command") or "/lx").strip() or "/lx"
+        tg_prog_min = int(cur_cfg.get("tg_bot_progress_interval", 30) or 0)
+        tgbot_tab_panel = [
+            *_section_header("TG 机器人离线（独立 Bot Token）", "在 Telegram 机器人窗口直接发送磁力/ed2k链接或 .txt/.zip 附件即可自动去重并提交 115 离线，完成后自动回传结果。"),
+            {
+                "component": "VAlert",
+                "props": {
+                    "type": "success" if tg_is_active else "info",
+                    "variant": "tonal",
+                    "density": "compact",
+                    "class": "mb-3 text-body-2",
+                    "title": "TG 机器人轮询运行中" if tg_is_active else "TG 机器人未启用",
+                },
+                "text": (
+                    f"监听指令：{tg_cmd_str} · 定时进度播报："
+                    + (f"每 {tg_prog_min} 分钟" if (bool(cur_cfg.get("tg_bot_progress_enabled", True)) and tg_prog_min > 0) else "已关闭")
+                    if tg_is_active
+                    else "填写下方 Bot Token 与 Chat ID 并开启开关保存后，即可在 Telegram 中直接提交离线链接、查看精简日志或控制手动任务。"
+                ),
+            },
+            _row(
+                _switch("tg_bot_enabled", "启用独立 TG 机器人离线", md=4),
+                _switch("tg_bot_test_run_once", "保存后发送 TG 测试消息", md=4),
+                _field(
+                    "VTextField",
+                    "tg_bot_command",
+                    "触发命令",
+                    md=4,
+                    placeholder="/lx",
+                    hint="私聊直接发链接也会自动离线",
+                    persistentHint=True,
+                ),
+            ),
+            _row(
+                _field(
+                    "VTextField",
+                    "tg_bot_chat_ids",
+                    "允许的 Chat ID（可选）",
+                    md=6,
+                    placeholder="多个用英文逗号分隔，留空不限制",
+                    hint="建议填写你自己的 TG Chat ID 防止他人误触发（测试消息也会发往此处）",
+                    persistentHint=True,
+                ),
+                _field(
+                    "VTextField",
+                    "tg_bot_token",
+                    "Telegram Bot Token",
+                    md=6,
+                    type="password",
+                    autocomplete="new-password",
+                    placeholder="123456789:AAxxxxxxxxxxxxxxxxxxxxxxxxx",
+                    hint="从 @BotFather 获取；自动复用插件代理",
+                    persistentHint=True,
+                ),
+            ),
+            _row(
+                _switch("tg_bot_progress_enabled", "定时推送离线与刮削进度", md=6),
+                _field(
+                    "VTextField",
+                    "tg_bot_progress_interval",
+                    "进度推送间隔（分钟）",
+                    md=6,
+                    type="number",
+                    placeholder="30",
+                    hint="批量离线或刮削进行中每隔多少分钟推送一次进度到 TG（默认 30 分钟，填 0 关闭）",
+                    persistentHint=True,
+                ),
+            ),
+            {
+                "component": "VAlert",
+                "props": {"type": "info", "variant": "tonal", "class": "mt-2 text-body-2", "title": "TG 机器人斜杠菜单与常用命令说明"},
+                "text": "• /lx <链接>（或直接发送 ed2k/magnet 链接 / .txt / .zip 文件）：自动去重加入 115 离线队列并回复任务状态与完成通知\n• /status（离线进度）：查看 115 批量离线进度  |  • /scrape（刮削进度）：查看刮削入库进度\n• /rescrape（手动刮削）：立即触发一次刮削整理  |  • /logs（日志）：查看插件最近运行日志\n• /version（版本号）：查看当前与最新版本  |  • /update（更新）：检查并一键更新插件\n• /pause（暂停）  |  • /resume（继续）  |  • /menu（底部快捷按钮）  |  • /help（帮助）",
+            },
         ]
 
         def _naming_preview_expr(
@@ -5480,12 +8250,57 @@ class JavOrganizer(_PluginBase):
             "external_tab": external_tab_panel,
             "mteam_tab": mteam_tab_panel,
             "tools_tab": tools_tab_panel,
+            "offline_tab": offline_tab_panel,
+            "dedup_tab": dedup_tab_panel,
+            "tgbot_tab": tgbot_tab_panel,
         }
+
+        pending_up_cnt = len(self._get_pending_115_uploads())
+        resume_rem_cnt = len(self._get_manual_resume_info().get("remaining_paths") or [])
+        top_chips = [
+            {"component": "VChip", "props": {"size": "small", "variant": "tonal", "color": "primary"}, "text": f"JavOrganizer v{self.plugin_version}"},
+            {"component": "VChip", "props": {"size": "small", "variant": "tonal", "color": "purple" if self._target_storage() != "local" else "teal"}, "text": f"存储: {self._target_storage()}"},
+            {
+                "component": "VChip",
+                "props": {"size": "small", "variant": "tonal", "color": "success" if dp_status.get("enabled") and dp_status.get("ready") else "secondary"},
+                "text": f"词典: SQLite {sum(int(v or 0) for v in dp_counts.values())} 条" if dp_status.get("ready") and dp_status.get("enabled") else ("词典: 已开启(待同步)" if dp_status.get("enabled") else "词典: 未启用"),
+            },
+            {
+                "component": "VChip",
+                "props": {"size": "small", "variant": "tonal", "color": "success" if tg_is_active else "secondary"},
+                "text": "TG 机器人: 运行中" if tg_is_active else "TG 机器人: 未启用",
+            },
+        ]
+        if pending_up_cnt > 0:
+            top_chips.append({"component": "VChip", "props": {"size": "small", "variant": "tonal", "color": "warning"}, "text": f"待补传: {pending_up_cnt} 目录"})
+        if resume_rem_cnt > 0:
+            top_chips.append({"component": "VChip", "props": {"size": "small", "variant": "tonal", "color": "info"}, "text": f"断点续跑: {resume_rem_cnt} 部"})
 
         return [
             {
                 "component": "VForm",
                 "content": [
+                    {
+                        "component": "VCard",
+                        "props": {"variant": "outlined", "rounded": "lg", "class": "pa-3 mb-3"},
+                        "content": [
+                            {
+                                "component": "div",
+                                "props": {"class": "d-flex align-center justify-space-between flex-wrap ga-2"},
+                                "content": [
+                                    {
+                                        "component": "div",
+                                        "props": {"class": "d-flex align-center flex-wrap ga-2"},
+                                        "content": [
+                                            {"component": "VIcon", "props": {"icon": "mdi-movie-open-check-outline", "color": "primary", "size": "small"}},
+                                            *top_chips,
+                                        ],
+                                    },
+                                    {"component": "span", "props": {"class": "text-caption text-medium-emphasis"}, "text": "修改设置后点击右下角「保存」立即生效"},
+                                ],
+                            }
+                        ],
+                    },
                     {
                         "component": "VRow",
                         "props": {"align": "start"},
@@ -5558,6 +8373,7 @@ class JavOrganizer(_PluginBase):
         ], {
             "_tabs": "base_tab",
             "_exp_artwork": [0],
+            "_exp_scrape_ai": [0, 1, 2],
             "_exp_mteam": [0, 1],
             "_exp_tools": [0, 1],
             "enabled": False,
@@ -5570,6 +8386,7 @@ class JavOrganizer(_PluginBase):
             "local_transfer_mode": "link",
             "local_watch_enabled": False,
             "local_watch_interval": 5,
+            "local_watch_item_delay": 0,
             "local_watch_run_once": False,
             "watch_local_dirs": "/pt/小姐姐/",
             "target_115_root": DEFAULT_TARGET_ROOT,
@@ -5595,6 +8412,19 @@ class JavOrganizer(_PluginBase):
             "watermark_crack_model": True,
             "watermark_font": "pmzd",
             "watermark_custom_font": "",
+            "extrafanart_enabled": False,
+            "extrafanart_max": 6,
+            "src_r18dev": True,
+            "src_dmm": True,
+            "src_javbus": True,
+            "src_javdb": True,
+            "src_avbase": True,
+            "src_mgstage": True,
+            "src_jav321": True,
+            "src_javmenu": True,
+            "src_javgg": True,
+            "src_fc2": True,
+            "src_madou": True,
             "sub_enabled": True,
             "sub_thunder": True,
             "sub_subtitlecat": True,
@@ -5610,6 +8440,7 @@ class JavOrganizer(_PluginBase):
             "cloud115_enabled": True,
             "cloud115_mode": "move",
             "cloud115_interval": 3,
+            "cloud115_upload_delay": 0.5,
             "cloud115_clean_empty": True,
             "cloud115_clean_junk": True,
             "cloud115_watch_dirs": "/云下载",
@@ -5623,8 +8454,31 @@ class JavOrganizer(_PluginBase):
             "manual_rescrape_number": "",
             "manual_rescrape_forced_tag": "",
             "manual_rescrape_on_exists": "skip",
+            "manual_rescrape_in_place": False,
+            "manual_rescrape_in_place_mkdir": False,
+            "manual_rescrape_fill_missing": False,
+            "manual_rescrape_sub_only": False,
+            "manual_retry_pending_uploads": False,
+            "manual_rescrape_resume_now": False,
+            "manual_rescrape_stop_now": False,
+            "dest_on_exists": "skip",
+            "dup_move_dir": "",
+            "dedup_scan_dir": "",
+            "dedup_115_delay": 0.5,
+            "dedup_max_dirs": 200,
+            "dedup_clean_empty_dirs": True,
+            "dedup_dry_run": False,
+            "dedup_run_once": False,
+            "tg_bot_enabled": False,
+            "tg_bot_test_run_once": False,
+            "tg_bot_token": "",
+            "tg_bot_chat_ids": "",
+            "tg_bot_command": "/lx",
+            "tg_bot_progress_enabled": True,
+            "tg_bot_progress_interval": 30,
             "manual_rescrape_refresh_artwork": True,
             "manual_rescrape_sync_emby": True,
+            "manual_rescrape_delay": 0,
             "manual_rescrape_run_once": False,
             "batch_retranslate_since": "2026-12-01 19:30:00",
             "batch_retranslate_rescrape_missing": True,
@@ -5632,6 +8486,8 @@ class JavOrganizer(_PluginBase):
             "batch_retranslate_sync_emby": True,
             "batch_retranslate_reset_checkpoint": False,
             "batch_retranslate_run_once": False,
+            "batch_offline_target_dir": "",
+            "batch_offline_keywords": "",
             "batch_offline_links": "",
             "batch_offline_file": "",
             "batch_offline_zip_pwd": "",
@@ -5708,6 +8564,76 @@ class JavOrganizer(_PluginBase):
         entry_colors = {"qB整理": "primary", "本地整理": "teal", "115转存": "purple", "手动整理": "info", "手动重刮": "info", "手动补救": "cyan"}
         badge_colors = {"中字": "success", "LTX": "warning", "破解": "orange", "无码": "cyan", "流出": "pink", "4K": "indigo", "8K": "deep-purple"}
 
+        def _split_dir_file(p_str: str) -> Tuple[str, str]:
+            s = str(p_str or "").strip()
+            if not s or s == "-":
+                return "", "-"
+            idx = s.rfind("/")
+            if idx == -1:
+                return "", s
+            return s[: idx + 1], s[idx + 1 :]
+
+        def _storage_badge(p_str: str, is_src: bool, etype_val: str) -> str:
+            if etype_val == "115转存":
+                return "115"
+            if etype_val in ("qB整理", "本地整理") and is_src:
+                return "本地"
+            if not is_src and self._cloud_storage_name() != "local":
+                return "115"
+            s = str(p_str or "").strip()
+            if s.startswith(("/vol", "/mnt", "/pt", "/downloads", "/media", "/data", "/home")):
+                return "本地"
+            return "115" if self._cloud_storage_name() != "local" else "本地"
+
+        def _path_line_node(p_str: str, label: str, is_target: bool) -> dict:
+            parent_d, fname = _split_dir_file(p_str)
+            dot_style = (
+                "width:8px;height:8px;min-width:8px;border-radius:50%;background:#7c4dff;margin-top:5px;"
+                if is_target
+                else "width:8px;height:8px;min-width:8px;border-radius:50%;border:2px solid #9e9e9e;margin-top:5px;"
+            )
+            line_col = [
+                {"component": "div", "props": {"style": dot_style}},
+            ]
+            if not is_target:
+                line_col.append(
+                    {"component": "div", "props": {"style": "width:1px;flex:1;min-height:14px;background:rgba(158,158,158,0.35);margin-top:2px;margin-bottom:2px;"}}
+                )
+            text_spans = []
+            if parent_d:
+                text_spans.append({"component": "span", "props": {"class": "text-medium-emphasis"}, "text": parent_d})
+            text_spans.append({"component": "span", "props": {"class": "font-weight-medium"}, "text": fname})
+            return {
+                "component": "div",
+                "props": {"class": "d-flex align-stretch"},
+                "content": [
+                    {
+                        "component": "div",
+                        "props": {"class": "d-flex flex-column align-center me-2", "style": "width:10px;"},
+                        "content": line_col,
+                    },
+                    {
+                        "component": "div",
+                        "props": {"class": "d-flex align-start flex-grow-1" + (" pt-1" if is_target else " pb-1")},
+                        "content": [
+                            {
+                                "component": "span",
+                                "props": {
+                                    "class": "text-caption text-medium-emphasis px-2 py-0 rounded me-2 text-no-wrap",
+                                    "style": "background:rgba(255,255,255,0.08);line-height:20px;font-size:11px;",
+                                },
+                                "text": label,
+                            },
+                            {
+                                "component": "div",
+                                "props": {"class": "text-caption", "style": "word-break:break-all;line-height:20px;"},
+                                "content": text_spans,
+                            },
+                        ],
+                    },
+                ],
+            }
+
         trs = []
         for r in rows:
             etype = str(r.get("entry_type") or "")
@@ -5724,6 +8650,12 @@ class JavOrganizer(_PluginBase):
                 )
             title_txt = str(r.get("title") or "")
             short_title = title_txt[:34] + ("…" if len(title_txt) > 34 else "")
+            src_txt = str(r.get("src_path") or "").strip() or "-"
+            dest_txt = str(r.get("dest_path") or "").strip() or "-"
+            path_children = [
+                _path_line_node(src_txt, _storage_badge(src_txt, True, etype), is_target=False),
+                _path_line_node(dest_txt, _storage_badge(dest_txt, False, etype), is_target=True),
+            ]
             trs.append(
                 {
                     "component": "tr",
@@ -5734,7 +8666,7 @@ class JavOrganizer(_PluginBase):
                         {"component": "td", "text": short_title},
                         {"component": "td", "props": {"class": "text-no-wrap"}, "content": badge_nodes},
                         {"component": "td", "props": {"class": "text-caption"}, "text": str(r.get("subtitle_source") or "-")},
-                        {"component": "td", "props": {"class": "text-caption"}, "text": str(r.get("dest_path") or "")},
+                        {"component": "td", "props": {"class": "py-2"}, "content": path_children},
                         {"component": "td", "content": status_children},
                     ],
                 }
@@ -5753,6 +8685,27 @@ class JavOrganizer(_PluginBase):
                 }
             )
 
+        dp_pg = getattr(self, "_dict_pack", None)
+        dp_pg_st = dp_pg.get_status() if dp_pg else {}
+        dp_pg_cnt = sum(int(v or 0) for v in (dp_pg_st.get("counts") or {}).values())
+        pg_cfg = getattr(self, "_config", None) or {}
+        tg_pg_on = bool(getattr(self, "_tg_bot", None) is not None and bool(pg_cfg.get("tg_bot_enabled", False)))
+        pending_pg_cnt = len(self._get_pending_115_uploads())
+        resume_pg_cnt = len(self._get_manual_resume_info().get("remaining_paths") or [])
+        status_chips = [
+            _chip(f"版本 v{self.plugin_version}", "primary"),
+            _chip(
+                f"离线词典: SQLite {float(dp_pg_st.get('db_size_mb') or 0):.2f} MB · {dp_pg_cnt} 条"
+                if dp_pg_st.get("ready") and dp_pg_st.get("enabled")
+                else ("离线词典: 已开启(待同步)" if dp_pg_st.get("enabled") else "离线词典: 未启用"),
+                "success" if dp_pg_st.get("ready") and dp_pg_st.get("enabled") else ("info" if dp_pg_st.get("enabled") else "secondary"),
+            ),
+            _chip("TG 机器人: 运行中" if tg_pg_on else "TG 机器人: 未启用", "success" if tg_pg_on else "secondary"),
+            _chip(f"115 待补传: {pending_pg_cnt} 目录" if pending_pg_cnt > 0 else "115 待补传: 0", "warning" if pending_pg_cnt > 0 else "success"),
+        ]
+        if resume_pg_cnt > 0:
+            status_chips.append(_chip(f"断点续跑队列: {resume_pg_cnt} 部", "info"))
+
         elements = [
             {
                 "component": "VRow",
@@ -5762,6 +8715,44 @@ class JavOrganizer(_PluginBase):
                     _stat_card("今日整理", str(summary["today_ok"]), "mdi-calendar-today", "success"),
                     _stat_card("手动整理", str(summary["manual_ok"]), "mdi-wrench-outline", "info"),
                     _stat_card("批量 AI 重译", bt_text, "mdi-translate", bt_color),
+                ],
+            },
+            {
+                "component": "VRow",
+                "props": {"dense": True, "class": "mb-3"},
+                "content": [
+                    {
+                        "component": "VCol",
+                        "props": {"cols": 12},
+                        "content": [
+                            {
+                                "component": "VCard",
+                                "props": {"variant": "outlined"},
+                                "content": [
+                                    {
+                                        "component": "VCardText",
+                                        "props": {"class": "py-2 px-4 d-flex align-center justify-space-between flex-wrap ga-2"},
+                                        "content": [
+                                            {
+                                                "component": "div",
+                                                "props": {"class": "d-flex align-center flex-wrap ga-2"},
+                                                "content": [
+                                                    {"component": "VIcon", "props": {"icon": "mdi-heart-pulse", "color": "primary", "size": "small"}},
+                                                    {"component": "span", "props": {"class": "text-subtitle-2 font-weight-bold me-1"}, "text": "组件运行状态"},
+                                                    *status_chips,
+                                                ],
+                                            },
+                                            {
+                                                "component": "span",
+                                                "props": {"class": "text-caption text-medium-emphasis"},
+                                                "text": f"存储模式: {self._cloud_storage_name() if self._target_storage() != 'local' else 'local'} · 剧照下载: {'开启' if bool(pg_cfg.get('extrafanart_enabled', False)) else '关闭'}",
+                                            },
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
                 ],
             },
         ]
@@ -5836,6 +8827,74 @@ class JavOrganizer(_PluginBase):
                 }
             )
 
+        mr = self._load_manual_status()
+        mr_total = int(mr.get("total") or 0)
+        mr_done = int(mr.get("done") or 0)
+        mr_running = bool(mr.get("running"))
+        mr_stop_reason = str(mr.get("stop_reason") or "").strip()
+        mr_incomplete = (not mr_running) and mr_total > 0 and mr_done < mr_total
+        mr_pct = round(mr_done * 100 / mr_total, 1) if mr_total > 0 else 0.0
+        mr_color = "warning" if mr_running else ("error" if mr_incomplete else ("success" if mr_total > 0 else "secondary"))
+        mr_label = "进行中" if mr_running else ("已中断" if mr_incomplete else ("已完成" if mr_total > 0 else "空闲"))
+        mr_cur = f"  |  当前: {mr.get('current')}" if (mr_running and mr.get("current")) else ""
+        mr_info = (
+            f"已处理 {mr_done} / {mr_total}（{mr_pct}%）"
+            f"  |  成功 {mr.get('ok', 0)} · 跳过 {mr.get('skipped', 0)} · 失败 {mr.get('failed', 0)}"
+            f"{mr_cur}"
+            if (mr_total > 0 or mr_running)
+            else "当前无手动整理任务（可在「手动工具」触发后在此实时查看进度）"
+        )
+        mr_body = [
+            {
+                "component": "div",
+                "props": {"class": "d-flex align-center justify-space-between mb-2 flex-wrap ga-2"},
+                "content": [
+                    {
+                        "component": "div",
+                        "props": {"class": "d-flex align-center ga-2"},
+                        "content": [
+                            {"component": "VIcon", "props": {"icon": "mdi-folder-refresh-outline", "color": mr_color, "size": "small"}},
+                            {"component": "span", "props": {"class": "text-subtitle-2 font-weight-bold"}, "text": "手动整理入库进度"},
+                            _chip(mr_label, mr_color),
+                        ],
+                    },
+                    {"component": "span", "props": {"class": "text-caption text-medium-emphasis"}, "text": f"更新于 {mr.get('updated_at') or '-'}"},
+                ],
+            },
+            {
+                "component": "VProgressLinear",
+                "props": {"modelValue": mr_pct, "color": mr_color, "height": 8, "rounded": True, "class": "mb-2"},
+            },
+            {"component": "div", "props": {"class": "text-caption text-medium-emphasis"}, "text": mr_info},
+        ]
+        if mr_incomplete and mr_stop_reason:
+            mr_body.append(
+                {
+                    "component": "VAlert",
+                    "props": {"type": "warning", "variant": "tonal", "density": "compact", "class": "mt-2"},
+                    "text": f"中断原因：{mr_stop_reason}",
+                }
+            )
+        elements.append(
+            {
+                "component": "VRow",
+                "props": {"dense": True, "class": "mb-3"},
+                "content": [
+                    {
+                        "component": "VCol",
+                        "props": {"cols": 12},
+                        "content": [
+                            {
+                                "component": "VCard",
+                                "props": {"variant": "outlined"},
+                                "content": [{"component": "VCardText", "props": {"class": "py-3 px-4"}, "content": mr_body}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+
         elements.append(
             {
                 "component": "VRow",
@@ -5873,7 +8932,7 @@ class JavOrganizer(_PluginBase):
                                                             {"component": "th", "text": "中文标题"},
                                                             {"component": "th", "text": "角标"},
                                                             {"component": "th", "text": "字幕"},
-                                                            {"component": "th", "text": "目标路径"},
+                                                            {"component": "th", "text": "路径（刮削 / 媒体库）"},
                                                             {"component": "th", "text": "状态"},
                                                         ],
                                                     }
@@ -5892,6 +8951,13 @@ class JavOrganizer(_PluginBase):
         return elements
 
     def stop_service(self):
+        tg_bot = getattr(self, "_tg_bot", None)
+        if tg_bot is not None:
+            try:
+                tg_bot.stop()
+            except Exception:
+                pass
+            self._tg_bot = None
         bo_mgr = getattr(self, "_batch_offline", None)
         if bo_mgr is not None:
             try:

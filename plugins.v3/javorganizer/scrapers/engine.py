@@ -48,6 +48,29 @@ NOISE_GENRES = {
 }
 
 
+_KANA_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff]")
+
+
+def _is_japanese_collision_for_domestic(meta: JavMetadata) -> bool:
+    """Reject Japanese JAV metadata when scraping domestic Chinese titles (e.g. RS-012 麗美)."""
+    if not meta:
+        return False
+    if meta.source in ("r18dev", "dmm", "mgstage", "jav321", "javbus", "fc2"):
+        return True
+    cov = (meta.cover_url or "").lower()
+    if any(d in cov for d in ("pics.dmm.co.jp", "awsimgsrc.dmm.co.jp", "r18.dev", "mgstage.com")):
+        return True
+    title_all = f"{meta.title or ''} {meta.original_title or ''} {meta.title_zh or ''}"
+    if _KANA_RE.search(title_all):
+        return True
+    if meta.source == "javmenu":
+        t_clean = re.sub(r"\s+", "", meta.title or "")
+        studio_txt = f"{meta.studio or ''} {meta.maker or ''} {meta.series or ''} {t_clean}"
+        if len(t_clean) <= 4 and not any(k in studio_txt for k in ("麻豆", "果冻", "天美", "星空", "蜜桃", "精东", "皇家", "红斯", "糖心", "91")):
+            return True
+    return False
+
+
 class ScraperEngine:
     def __init__(
         self,
@@ -114,7 +137,7 @@ class ScraperEngine:
 
     def _route_sources(self, category: str) -> List[str]:
         if category == "domestic":
-            order = ["madou", "javdb"]
+            order = ["madou", "javdb", "javmenu"]
         elif category == "fc2":
             order = ["fc2", "javdb", "javbus"]
         elif category == "amateur":
@@ -329,7 +352,10 @@ class ScraperEngine:
         if not force_refresh:
             cached = self.get_cached(parsed.number)
             if cached:
-                return cached
+                if parsed.category == "domestic" and _is_japanese_collision_for_domestic(cached):
+                    cached = None
+                else:
+                    return cached
 
         sources = self._route_sources(parsed.category)
         results: Dict[str, JavMetadata] = {}
@@ -343,6 +369,8 @@ class ScraperEngine:
                 continue
             meta = self._call_source(src, parsed.number)
             if meta:
+                if parsed.category == "domestic" and _is_japanese_collision_for_domestic(meta):
+                    continue
                 results[src] = meta
                 has_plot = any(r.plot for r in results.values())
                 has_hd_cover = any(self._is_verified_hd_cover(r.cover_url, cover_check_cache) for r in results.values())

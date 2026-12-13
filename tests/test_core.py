@@ -3095,5 +3095,149 @@ class TestTranslationDictPack(unittest.TestCase):
             self.assertEqual(dom.actors[0].name, "三上悠亜")
 
 
+class TestV140Enhancements(unittest.TestCase):
+    def test_extrafanart_download_and_skip_tiny_or_dup(self):
+        from unittest.mock import patch
+        from PIL import Image
+        from javorganizer.artwork import generate_artwork_files
+
+        big_cover = Image.new("RGB", (800, 538), (200, 40, 40))
+        sample_ok_1 = Image.new("RGB", (600, 400), (40, 200, 40))
+        sample_tiny = Image.new("RGB", (100, 80), (40, 40, 200))
+        sample_ok_2 = Image.new("RGB", (640, 360), (200, 200, 40))
+        sample_ok_3 = Image.new("RGB", (640, 360), (40, 200, 200))
+
+        img_map = {
+            "https://img.example/cover.jpg": big_cover,
+            "https://img.example/s1.jpg": sample_ok_1,
+            "https://img.example/tiny.jpg": sample_tiny,
+            "https://img.example/s2.jpg": sample_ok_2,
+            "https://img.example/s3.jpg": sample_ok_3,
+        }
+
+        with tempfile.TemporaryDirectory() as td, \
+             patch("javorganizer.artwork.download_image", side_effect=lambda u, **kw: img_map.get(u)):
+            saved = generate_artwork_files(
+                out_dir=Path(td),
+                stem="SSIS-001",
+                cover_url="https://img.example/cover.jpg",
+                watermark_enabled=False,
+                sample_urls=[
+                    "https://img.example/cover.jpg",
+                    "https://img.example/s1.jpg",
+                    "https://img.example/tiny.jpg",
+                    "https://img.example/s2.jpg",
+                    "https://img.example/s3.jpg",
+                ],
+                download_extrafanart=True,
+                extrafanart_max=2,
+                use_mp_proxy=False,
+            )
+            self.assertIn("extrafanart_1", saved)
+            self.assertIn("extrafanart_2", saved)
+            self.assertNotIn("extrafanart_3", saved)
+            self.assertTrue((Path(td) / "extrafanart" / "fanart1.jpg").is_file())
+            self.assertTrue((Path(td) / "extrafanart" / "fanart2.jpg").is_file())
+            self.assertFalse((Path(td) / "extrafanart" / "fanart3.jpg").exists())
+
+    def test_domestic_prefixes_and_anti_japanese_collision(self):
+        from javorganizer.scrapers.engine import _is_japanese_collision_for_domestic
+
+        for fn, expected_num in [
+            ("RS-012 EP1.mp4", "RS-012-EP1"),
+            ("HPP-001.mp4", "HPP-001"),
+            ("RATW-001.mp4", "RATW-001"),
+            ("MTVQ23-EP1.mp4", "MTVQ-23-EP1"),
+        ]:
+            p = parse_file(fn)
+            self.assertIsNotNone(p, f"failed to parse {fn}")
+            self.assertEqual(p.category, "domestic")
+            self.assertEqual(p.number, expected_num)
+
+        self.assertTrue(_is_japanese_collision_for_domestic(JavMetadata(number="RS-012", title="麗美", source="javmenu")))
+        self.assertTrue(_is_japanese_collision_for_domestic(JavMetadata(number="RS-012", title="テスト", source="javdb")))
+        self.assertTrue(
+            _is_japanese_collision_for_domestic(
+                JavMetadata(number="RS-012", title="中文片名", cover_url="https://pics.dmm.co.jp/a.jpg", source="javdb")
+            )
+        )
+        self.assertFalse(
+            _is_japanese_collision_for_domestic(
+                JavMetadata(number="MD-0001", title="麻豆传媒特别企划", cover_url="https://madou.club/1.jpg", source="madou")
+            )
+        )
+
+    def test_batch_offline_keywords_and_cloud115_cache_adapter(self):
+        from unittest.mock import MagicMock
+        from javorganizer.batch_offline import BatchOfflineManager
+        from javorganizer.cloud115 import _StorageChainOperAdapter, _cache_get_folder, _cache_set_folder
+
+        with tempfile.TemporaryDirectory() as td:
+            mgr = BatchOfflineManager(
+                data_dir=Path(td),
+                get_config_fn=lambda: {"batch_offline_target_dir": "/自定义离线目录", "cloud115_watch_dirs": "/云下载"},
+                get_owned_numbers_fn=set,
+                trigger_scan_fn=lambda: None,
+                notify_fn=lambda t, b: None,
+            )
+            self.assertEqual(mgr._resolve_target_dir({"batch_offline_target_dir": "/自定义离线目录"}), "/自定义离线目录")
+            links = "\n".join([
+                "ed2k://|file|ABF-001-LTX.mp4|2147483648|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|/",
+                "ed2k://|file|SSIS-002.mp4|2147483648|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|/",
+            ])
+            imp = mgr.import_and_save_queue(links_text=links, dedup=False, keywords="LTX")
+            self.assertEqual(imp["net_new"], 1)
+            self.assertEqual(mgr.get_status()["total_items"], 1)
+
+        sentinel = object()
+        _cache_set_folder("u115", "/媒体库/小姐姐", sentinel)
+        self.assertIs(_cache_get_folder("u115", "/媒体库/小姐姐"), sentinel)
+
+        sc = MagicMock()
+        sc.rename_file.return_value = True
+        adapter = _StorageChainOperAdapter(sc)
+        self.assertTrue(adapter.rename(sentinel, "new.mp4"))
+        sc.rename_file.assert_called_once_with(sentinel, "new.mp4")
+
+    def test_v140_ui_identity_defaults_and_page_cards(self):
+        from unittest.mock import patch
+        from javorganizer import JavOrganizer
+
+        self.assertEqual(JavOrganizer.plugin_version, "1.4.0")
+        plugin = JavOrganizer.__new__(JavOrganizer)
+        plugin._enabled = True
+        plugin._config = {"target_storage": "u115"}
+        with patch.object(JavOrganizer, "_fetch_u115_dir_options", return_value=["/媒体库/小姐姐"]), \
+             patch.object(JavOrganizer, "_fetch_qb_downloader_options", return_value=[]), \
+             patch.object(JavOrganizer, "_fetch_storage_options", return_value=[{"title": "115网盘 (u115)", "value": "u115"}]):
+            form, defaults = plugin.get_form()
+
+        form_str = str(form)
+        for forbidden in ("JavAutoOrganizer", "javautoorganizer", "marvin", "/vol3", "/vol4", "艾薇"):
+            self.assertNotIn(forbidden, form_str)
+        for tab in ("offline_tab", "dedup_tab", "tgbot_tab", "naming_tab", "scrape_ai_tab", "tools_tab"):
+            self.assertIn(tab, form_str)
+        for ctrl in ("extrafanart_enabled", "src_jav321", "dict_pack_enabled", "manual_rescrape_fill_missing", "tg_bot_token", "dedup_scan_dir"):
+            self.assertIn(ctrl, form_str)
+
+        self.assertEqual(defaults["target_storage"], "u115")
+        self.assertEqual(defaults["local_transfer_mode"], "link")
+        self.assertTrue(defaults["preserve_suffix"])
+        self.assertEqual(defaults["manual_rescrape_on_exists"], "skip")
+        self.assertEqual(defaults["dest_on_exists"], "skip")
+        self.assertTrue(defaults["cloud115_enabled"])
+        self.assertTrue(defaults["emby_refresh_enabled"])
+
+        with tempfile.TemporaryDirectory() as td:
+            plugin._data_dir = Path(td)
+            plugin._history_db = Path(td) / "history.db"
+            plugin._init_history_db()
+            plugin._add_history("手动整理", "ABF-399", "美臀网红", "/云下载/ABF-399.mp4", "/媒体库/小姐姐/ABF-399/ABF-399.mp4", ["中字", "LTX"], "thunder", "成功", "ok")
+            page_str = str(plugin.get_page())
+        self.assertIn("组件运行状态", page_str)
+        self.assertIn("手动整理入库进度", page_str)
+        self.assertIn("最近整理记录", page_str)
+
+
 if __name__ == "__main__":
     unittest.main()

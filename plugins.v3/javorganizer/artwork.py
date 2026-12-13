@@ -473,6 +473,9 @@ def generate_artwork_files(
     watermark_custom_font: str = "",
     proxy: Optional[str] = None,
     use_mp_proxy: bool = True,
+    sample_urls: Optional[List[str]] = None,
+    download_extrafanart: bool = False,
+    extrafanart_max: int = 6,
 ) -> Dict[str, Path]:
     """Download cover/poster, crop poster if needed, apply watermarks, and save JPEG files."""
     out_dir = Path(out_dir)
@@ -532,5 +535,26 @@ def generate_artwork_files(
         poster_path = out_dir / f"{stem}-poster.jpg"
         poster_img.save(poster_path, format="JPEG", quality=95)
         saved["poster"] = poster_path
+
+    if download_extrafanart and sample_urls:
+        max_cnt = max(1, min(12, int(extrafanart_max or 6)))
+        ef_dir = out_dir / "extrafanart"
+        seen_urls = {str(cover_url or "").strip()}
+        ef_idx = 0
+        for s_url in sample_urls:
+            if ef_idx >= max_cnt:
+                break
+            u = str(s_url or "").strip()
+            if not u or u in seen_urls:
+                continue
+            seen_urls.add(u)
+            ef_img = download_image(u, proxy=proxy, use_mp_proxy=use_mp_proxy)
+            if ef_img is None or ef_img.width < 200 or ef_img.height < 120:
+                continue
+            ef_idx += 1
+            ef_dir.mkdir(parents=True, exist_ok=True)
+            ef_path = ef_dir / f"fanart{ef_idx}.jpg"
+            ef_img.save(ef_path, format="JPEG", quality=92)
+            saved[f"extrafanart_{ef_idx}"] = ef_path
 
     return saved

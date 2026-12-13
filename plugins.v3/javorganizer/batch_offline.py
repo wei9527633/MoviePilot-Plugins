@@ -314,6 +314,7 @@ class BatchOfflineManager:
         zip_password: str = "",
         ed2k_only: bool = True,
         dedup: bool = True,
+        keywords: str = "",
     ) -> Dict[str, Any]:
         raw_links = extract_links_from_source(
             links_text=links_text,
@@ -321,8 +322,17 @@ class BatchOfflineManager:
             zip_password=zip_password,
             ed2k_only=ed2k_only,
         )
+        kw_list = [k.strip().lower() for k in re.split(r"[,，\n]+", str(keywords or "")) if k.strip()]
+        if kw_list and raw_links:
+            filtered_links: List[str] = []
+            for u in raw_links:
+                _, fname, _, _ = _parse_link_entry(u)
+                hay = f"{u}\n{fname}".lower()
+                if any(kw in hay for kw in kw_list):
+                    filtered_links.append(u)
+            raw_links = filtered_links
         if not raw_links:
-            raise ValueError("未提取到有效 ed2k / 磁力链接")
+            raise ValueError("未提取到满足条件的 ed2k / 磁力链接")
         owned = self.get_owned_numbers_fn() if dedup else set()
         queue = build_deduped_queue(raw_links, owned_numbers=owned, dedup=dedup)
         tmp_q = self.queue_path.with_suffix(".tmp")
@@ -528,6 +538,16 @@ class BatchOfflineManager:
                 stable_ticks = 0
             last_cnt = cur_cnt
 
+    def _resolve_target_dir(self, cfg: Dict[str, Any]) -> str:
+        raw = cfg.get("batch_offline_target_dir")
+        if isinstance(raw, list):
+            raw = raw[0] if raw else ""
+        custom = str(raw or "").strip()
+        if custom:
+            return custom
+        wdirs = [x.strip() for x in str(cfg.get("cloud115_watch_dirs") or "/云下载").split(",") if x.strip()]
+        return wdirs[0] if wdirs else "/云下载"
+
     def _worker_loop(
         self,
         stop_ev: threading.Event,
@@ -550,10 +570,10 @@ class BatchOfflineManager:
                 try:
                     cfg0 = self.get_config_fn() or {}
                     ck0 = str(cfg0.get("cloud115_cookie") or "").strip()
-                    wdirs0 = [x.strip() for x in str(cfg0.get("cloud115_watch_dirs") or "/云下载").split(",") if x.strip()]
+                    wdir0 = self._resolve_target_dir(cfg0)
                     if ck0:
                         hdr0 = self._headers(ck0)
-                        cid0 = self._get_watch_cid(hdr0, wdirs0[0] if wdirs0 else "/云下载")
+                        cid0 = self._get_watch_cid(hdr0, wdir0)
                         cur0 = self._count_watch_items(hdr0, cid0)
                         if cur0 is not None:
                             state["watch_items_now"] = cur0
@@ -570,15 +590,14 @@ class BatchOfflineManager:
                 cfg = self.get_config_fn() or {}
                 cookie_str = str(cfg.get("cloud115_cookie") or "").strip()
                 if not cookie_str:
-                    reason = "115 Cookie 未配置或为空，请在「115 网盘」填写后再继续"
+                    reason = "115 Cookie 未配置或为空（若 115网盘Plus 仅使用 OpenAPI 授权而无 Cookie，请在「115 网盘 → 115 Cookie」填写一次后再继续）"
                     state["status"] = "paused"
                     state["paused_reason"] = reason
                     self._save_state(state)
                     self._emit_notify(notify, "JavOrganizer 批量离线已暂停", reason)
                     return
 
-                watch_dirs = [x.strip() for x in str(cfg.get("cloud115_watch_dirs") or "/云下载").split(",") if x.strip()]
-                watch_dir = watch_dirs[0] if watch_dirs else "/云下载"
+                watch_dir = self._resolve_target_dir(cfg)
                 idx = int(state["next_index"])
                 batch = items[idx : idx + batch_size]
                 batch_no = int(state["batches_done"]) + 1
@@ -684,20 +703,22 @@ class BatchOfflineManager:
                         f"已完成第 {batch_no} 批，累计新建离线 {state['submitted']} 条，已存在 {state['already_in_115']} 条，115 剩余配额约 {max(0, surplus - len(batch))}。",
                     )
 
-                if _wait_stop(stop_ev, 25):
-                    return
                 try:
                     threading.Thread(target=self.trigger_scan_fn, daemon=True).start()
                 except Exception:
                     pass
 
-                self._wait_for_drain(
-                    stop_ev, hdr, cid, target_floor=min(pre_cnt + 2, 15),
-                    batch_no=batch_no, wait_timeout=wait_timeout, state=state,
-                )
                 if state["next_index"] < total and not stop_ev.is_set():
-                    if _wait_stop(stop_ev, cooldown):
+                    if _wait_stop(stop_ev, 25):
                         return
+                    drain_floor = (pre_cnt + 5) if pre_cnt > 15 else 15
+                    self._wait_for_drain(
+                        stop_ev, hdr, cid, target_floor=drain_floor,
+                        batch_no=batch_no, wait_timeout=wait_timeout, state=state,
+                    )
+                    if not stop_ev.is_set():
+                        if _wait_stop(stop_ev, cooldown):
+                            return
 
             if stop_ev.is_set():
                 if state.get("status") == "running":
