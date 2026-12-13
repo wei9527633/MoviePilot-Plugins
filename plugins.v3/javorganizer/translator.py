@@ -5,7 +5,7 @@ import json
 import os
 import re
 import urllib.parse
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
@@ -67,6 +67,7 @@ class Translator:
         proxy: Optional[str] = None,
         use_mp_proxy: bool = True,
         plot_translate_mode: str = "follow_ai",
+        dict_pack: Optional[Any] = None,
     ):
         self.provider = (provider or "gemini").lower().strip()
         self.api_key = (api_key or "").strip()
@@ -75,6 +76,7 @@ class Translator:
         self.proxy = self._resolve_proxy(proxy, use_mp_proxy)
         mode = (plot_translate_mode or "follow_ai").lower().strip()
         self.plot_translate_mode = mode if mode in ("follow_ai", "google", "off") else "follow_ai"
+        self.dict_pack = dict_pack
         self.last_ai_error: str = ""
 
     @staticmethod
@@ -228,9 +230,24 @@ class Translator:
         except Exception:
             return ""
 
+    def _lookup_dict_title(self, text: str) -> str:
+        dp = getattr(self, "dict_pack", None)
+        if dp and getattr(dp, "enabled", False) and text and text.strip():
+            try:
+                hit = dp.lookup_title(text)
+                if hit:
+                    return to_simplified(hit)
+            except Exception:
+                return ""
+        return ""
+
     def translate_text(self, text: str, kind: str = "title") -> str:
         if not text or not text.strip():
             return ""
+        if kind == "title":
+            dict_hit = self._lookup_dict_title(text)
+            if dict_hit:
+                return dict_hit
         if self.provider == "off":
             return to_simplified(text)
 
@@ -257,7 +274,18 @@ class Translator:
         return self.translate_text(plot, kind="plot")
 
     def translate_metadata(self, meta: JavMetadata) -> JavMetadata:
+        dp = getattr(self, "dict_pack", None)
+        if dp and getattr(dp, "enabled", False) and meta.category != "domestic":
+            dp.apply_to_metadata(meta)
+
+        has_kana = bool(re.search(r"[\u3040-\u30ff]", meta.title_zh or ""))
         if self.provider == "off":
+            if (not meta.title_zh or has_kana) and meta.category != "domestic":
+                for cand in (meta.original_title, meta.title, meta.title_zh):
+                    hit = self._lookup_dict_title(cand)
+                    if hit:
+                        meta.title_zh = hit
+                        break
             if meta.title_zh:
                 meta.title_zh = to_simplified(meta.title_zh)
             if self.plot_translate_mode == "off":
@@ -266,12 +294,20 @@ class Translator:
                 meta.plot_zh = self.translate_plot(meta.plot)
             return meta
 
-        # If JavDB already gave Chinese title without Japanese kana, simplify it; otherwise translate
-        has_kana = bool(re.search(r"[\u3040-\u30ff]", meta.title_zh or ""))
+        # If JavDB already gave Chinese title without Japanese kana, simplify it; otherwise try dict_pack then translate
         if meta.title_zh and not has_kana:
             meta.title_zh = to_simplified(meta.title_zh)
-        elif meta.title or meta.title_zh:
-            meta.title_zh = self.translate_text(meta.title_zh or meta.title, kind="title")
+        elif meta.title or meta.title_zh or meta.original_title:
+            dict_hit = ""
+            if meta.category != "domestic":
+                for cand in (meta.original_title, meta.title, meta.title_zh):
+                    dict_hit = self._lookup_dict_title(cand)
+                    if dict_hit:
+                        break
+            if dict_hit:
+                meta.title_zh = dict_hit
+            else:
+                meta.title_zh = self.translate_text(meta.title_zh or meta.title or meta.original_title, kind="title")
 
         if self.plot_translate_mode == "off":
             meta.plot_zh = ""
@@ -290,6 +326,22 @@ class Translator:
         src_title = (title or "").strip()
         src_plot = (plot or "").strip()
         want_plot = bool(src_plot and self.plot_translate_mode == "follow_ai")
+
+        dict_title = self._lookup_dict_title(src_title)
+        if dict_title:
+            if not want_plot:
+                return dict_title, "", True
+            out_plot = ""
+            used_plot_ai = False
+            if self.provider in ("gemini", "openai") and self.api_key:
+                p_prompt = f"将以下日本成人影片剧情简介精准翻译为自然流畅的简体中文，只输出译文：\n{src_plot}"
+                p_raw = self._translate_gemini(p_prompt) if self.provider == "gemini" else self._translate_openai(p_prompt)
+                if p_raw:
+                    out_plot = to_simplified(p_raw)
+                    used_plot_ai = True
+            if not out_plot and fallback_google_on_block:
+                out_plot = to_simplified(self._translate_google(src_plot) or "")
+            return dict_title, out_plot, used_plot_ai
 
         if self.provider not in ("gemini", "openai") or not self.api_key or not src_title:
             if fallback_google_on_block and src_title:

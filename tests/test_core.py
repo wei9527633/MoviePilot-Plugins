@@ -2855,5 +2855,179 @@ class V131ScraperAndParserTests(unittest.TestCase):
         self.assertLess(b2, 50)
 
 
+class TestTranslationDictPack(unittest.TestCase):
+    @staticmethod
+    def _build_fixture_payloads():
+        import gzip
+        import hashlib
+        import json
+        from javorganizer.dict_pack import sha256_key
+
+        act_raw = gzip.compress(json.dumps({sha256_key("三上悠亜"): "三上悠亞"}).encode("utf-8"))
+        cat_raw = gzip.compress(
+            json.dumps({sha256_key("ハイビジョン"): "高清", sha256_key("中出し"): "中出"}).encode("utf-8")
+        )
+        mak_raw = gzip.compress(json.dumps({sha256_key("プレステージ"): "蚊香社（PRESTIGE）"}).encode("utf-8"))
+        lab_raw = gzip.compress(json.dumps({sha256_key("ティッシュ"): "Dish"}).encode("utf-8"))
+        tit_raw = gzip.compress(
+            (json.dumps([sha256_key("究極のビジュアル"), "终极视觉冲击"], ensure_ascii=False) + "\n").encode("utf-8")
+        )
+
+        files = {
+            "actresses.json.gz": act_raw,
+            "categories.json.gz": cat_raw,
+            "makers.json.gz": mak_raw,
+            "labels.json.gz": lab_raw,
+            "titles.jsonl.gz": tit_raw,
+        }
+        manifest = {
+            "schema": 1,
+            "language": "zh-CN",
+            "model": "Sakura-Test",
+            "file": "titles.jsonl.gz",
+            "count": 1,
+            "sha256": hashlib.sha256(tit_raw).hexdigest(),
+            "actresses": {"file": "actresses.json.gz", "count": 1, "sha256": hashlib.sha256(act_raw).hexdigest()},
+            "categories": {"file": "categories.json.gz", "count": 2, "sha256": hashlib.sha256(cat_raw).hexdigest()},
+            "makers": {"file": "makers.json.gz", "count": 1, "sha256": hashlib.sha256(mak_raw).hexdigest()},
+            "labels": {"file": "labels.json.gz", "count": 1, "sha256": hashlib.sha256(lab_raw).hexdigest()},
+        }
+        files["manifest.json"] = json.dumps(manifest).encode("utf-8")
+        files["version.txt"] = b"titles-20261213-test\n"
+        return files
+
+    def test_sync_incremental_and_corruption_guard(self):
+        import hashlib
+        import json
+        from unittest.mock import patch
+        from javorganizer.dict_pack import TranslationDictPack
+
+        files = self._build_fixture_payloads()
+        downloaded_urls = []
+
+        class _Resp:
+            def __init__(self, code: int, content: bytes):
+                self.status_code = code
+                self.content = content
+
+        def fake_get(url, headers=None, proxies=None, timeout=30):
+            downloaded_urls.append(url)
+            name = url.rsplit("/", 1)[-1]
+            if name in files:
+                return _Resp(200, files[name])
+            return _Resp(404, b"")
+
+        with tempfile.TemporaryDirectory() as td:
+            pack = TranslationDictPack(cache_dir=Path(td), enabled=True, use_mp_proxy=False)
+            with patch("javorganizer.dict_pack.requests.get", side_effect=fake_get):
+                res1 = pack.sync(force=False)
+                self.assertTrue(res1["ok"])
+                self.assertTrue(res1["updated"])
+                self.assertEqual(res1["version"], "titles-20261213-test")
+                self.assertEqual(len(res1["downloaded"]), 5)
+
+                # Lookup converts Traditional Chinese output to Simplified Chinese
+                self.assertEqual(pack.lookup_actress("三上悠亜"), "三上悠亚")
+                self.assertEqual(pack.lookup_category("ハイビジョン"), "高清")
+                self.assertEqual(pack.lookup_maker("プレステージ"), "蚊香社（PRESTIGE）")
+                self.assertEqual(pack.lookup_label("ティッシュ"), "Dish")
+                self.assertEqual(pack.lookup_title("究極のビジュアル"), "终极视觉冲击")
+
+                # Incremental check with same version.txt skips manifest & .gz downloads
+                downloaded_urls.clear()
+                res2 = pack.sync(force=False)
+                self.assertTrue(res2["ok"])
+                self.assertFalse(res2["updated"])
+                self.assertEqual(len(downloaded_urls), 1)
+                self.assertTrue(downloaded_urls[0].endswith("/version.txt"))
+
+                # SHA-256 mismatch when remote file does not match manifest hash
+                bad_manifest = json.loads(files["manifest.json"].decode("utf-8"))
+                bad_manifest["actresses"]["sha256"] = "0" * 64
+                bad_files = dict(files)
+                bad_files["version.txt"] = b"titles-20261213-bad-sha\n"
+                bad_files["manifest.json"] = json.dumps(bad_manifest).encode("utf-8")
+                bad_files["actresses.json.gz"] = b"tampered-bytes"
+                files.clear()
+                files.update(bad_files)
+
+                res3 = pack.sync(force=False)
+                self.assertFalse(res3["ok"])
+                self.assertIn("SHA-256 mismatch", res3["error"])
+                self.assertEqual(pack.lookup_actress("三上悠亜"), "三上悠亚")
+
+                # Corrupted non-gzip payload even when manifest hash matches must fail validation
+                bad_gz = b"corrupted-not-gzip"
+                bad_manifest["actresses"]["sha256"] = hashlib.sha256(bad_gz).hexdigest()
+                bad_files2 = dict(files)
+                bad_files2["version.txt"] = b"titles-20261213-bad-gz\n"
+                bad_files2["manifest.json"] = json.dumps(bad_manifest).encode("utf-8")
+                bad_files2["actresses.json.gz"] = bad_gz
+                files.clear()
+                files.update(bad_files2)
+
+                res4 = pack.sync(force=False)
+                self.assertFalse(res4["ok"])
+                self.assertEqual(pack.lookup_actress("三上悠亜"), "三上悠亚")
+
+    def test_apply_to_metadata_overrides_and_translator_shortcircuit(self):
+        import json
+        from unittest.mock import patch
+        from javorganizer.dict_pack import TranslationDictPack
+
+        files = self._build_fixture_payloads()
+        with tempfile.TemporaryDirectory() as td:
+            cdir = Path(td)
+            for fname, data in files.items():
+                (cdir / fname).write_bytes(data)
+
+            # Custom overrides: fix Dish -> empty (suppress), override an unmatched actress
+            (cdir / "overrides.json").write_text(
+                json.dumps(
+                    {
+                        "actresses": {"涼森れむ": "凉森玲梦"},
+                        "labels": {"ティッシュ": ""},
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+            pack = TranslationDictPack(cache_dir=cdir, enabled=True, use_mp_proxy=False)
+            self.assertIsNone(pack.lookup_label("ティッシュ"))
+            self.assertEqual(pack.lookup_actress("涼森れむ"), "凉森玲梦")
+
+            meta = JavMetadata(
+                number="ABF-001",
+                title="究極のビジュアル",
+                original_title="究極のビジュアル",
+                studio="プレステージ",
+                maker="プレステージ",
+                label="プレステージ",
+                actors=[ActorInfo(name="三上悠亜"), ActorInfo(name="涼森れむ")],
+                genres=["ハイビジョン", "中出し", "未知分类"],
+                tags=["ハイビジョン", "高清"],
+            )
+            tr = Translator(provider="off", dict_pack=pack, use_mp_proxy=False)
+            out_meta = tr.translate_metadata(meta)
+            self.assertEqual([a.name for a in out_meta.actors], ["三上悠亚", "凉森玲梦"])
+            self.assertEqual(out_meta.genres, ["高清", "中出", "未知分类"])
+            self.assertEqual(out_meta.tags, ["高清"])
+            self.assertEqual(out_meta.studio, "蚊香社（PRESTIGE）")
+            self.assertEqual(out_meta.maker, "蚊香社（PRESTIGE）")
+            self.assertEqual(out_meta.label, "蚊香社（PRESTIGE）")
+            self.assertEqual(out_meta.title_zh, "终极视觉冲击")
+
+            # Short-circuit title lookup avoids Google/AI network calls
+            tr_google = Translator(provider="google", dict_pack=pack, use_mp_proxy=False)
+            with patch.object(tr_google, "_translate_google", side_effect=AssertionError("should not call google")):
+                self.assertEqual(tr_google.translate_text("究極のビジュアル", kind="title"), "终极视觉冲击")
+
+            # Domestic items are untouched by dict_pack
+            dom = JavMetadata(number="MD-0001", category="domestic", actors=[ActorInfo(name="三上悠亜")])
+            self.assertFalse(pack.apply_to_metadata(dom))
+            self.assertEqual(dom.actors[0].name, "三上悠亜")
+
+
 if __name__ == "__main__":
     unittest.main()
