@@ -101,7 +101,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "JavOrganizer"
     plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、离线 SQLite 词典包、封面角标与剧照、4级字幕同步、Emby 多版本与去重清理、TG 机器人及 OneSTRM / Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.4.9"
+    plugin_version = "1.4.10"
     plugin_author = "town"
     author_url = "https://github.com/town"
     plugin_config_prefix = "javorganizer_"
@@ -1594,6 +1594,11 @@ class JavOrganizer(_PluginBase):
             self._scraper.save_cache(meta)
             return meta
 
+        orig_actor_glossary = (
+            self._translator._extract_actress_glossary(list(meta.actors or []))
+            if getattr(meta, "category", "") != "domestic"
+            else []
+        )
         dp = getattr(self, "_dict_pack", None)
         dict_changed = bool(dp and dp.enabled and dp.apply_to_metadata(meta))
 
@@ -1607,21 +1612,37 @@ class JavOrganizer(_PluginBase):
             if force_refresh:
                 src_title = meta.original_title or meta.title
                 if src_title:
-                    meta.title_zh = self._translator.translate_text(src_title, kind="title") or meta.title_zh
+                    if orig_actor_glossary:
+                        meta.title_zh = self._translator.translate_text(src_title, kind="title", extra_glossary=orig_actor_glossary) or meta.title_zh
+                    else:
+                        meta.title_zh = self._translator.translate_text(src_title, kind="title") or meta.title_zh
                 if plot_mode == "off":
                     meta.plot_zh = ""
                 elif meta.plot:
-                    meta.plot_zh = self._translator.translate_plot(meta.plot) or meta.plot_zh
+                    if orig_actor_glossary:
+                        meta.plot_zh = self._translator.translate_plot(meta.plot, extra_glossary=orig_actor_glossary) or meta.plot_zh
+                    else:
+                        meta.plot_zh = self._translator.translate_plot(meta.plot) or meta.plot_zh
             else:
-                translated = self._translator.translate_metadata(meta)
+                translated = (
+                    self._translator.translate_metadata(meta, extra_glossary=orig_actor_glossary)
+                    if orig_actor_glossary
+                    else self._translator.translate_metadata(meta)
+                )
                 if isinstance(translated, JavMetadata):
                     meta = translated
                 else:
                     src_title = meta.original_title or meta.title
                     if src_title and (not meta.title_zh or has_kana):
-                        meta.title_zh = self._translator.translate_text(src_title, kind="title") or meta.title_zh
+                        if orig_actor_glossary:
+                            meta.title_zh = self._translator.translate_text(src_title, kind="title", extra_glossary=orig_actor_glossary) or meta.title_zh
+                        else:
+                            meta.title_zh = self._translator.translate_text(src_title, kind="title") or meta.title_zh
                     if need_plot_zh:
-                        meta.plot_zh = self._translator.translate_plot(meta.plot) or meta.plot_zh
+                        if orig_actor_glossary:
+                            meta.plot_zh = self._translator.translate_plot(meta.plot, extra_glossary=orig_actor_glossary) or meta.plot_zh
+                        else:
+                            meta.plot_zh = self._translator.translate_plot(meta.plot) or meta.plot_zh
             self._scraper.save_cache(meta)
         elif dict_changed:
             self._scraper.save_cache(meta)

@@ -3214,7 +3214,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.4.9")
+        self.assertEqual(JavOrganizer.plugin_version, "1.4.10")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -4193,6 +4193,80 @@ class TestV140Enhancements(unittest.TestCase):
             form, defaults = plugin.get_form()
         self.assertIn("dict_pack_skip_titles", str(form))
         self.assertIs(defaults.get("dict_pack_skip_titles"), False)
+
+    def test_v1410_scrape_and_translate_preserves_actress_glossary_and_dmm_terms(self):
+        from unittest.mock import MagicMock, patch
+        from javorganizer import JavOrganizer
+        from javorganizer.models import ActorInfo, JavMetadata
+        from javorganizer.parser import parse_file
+        from javorganizer.translator import Translator
+
+        fake_dp = MagicMock()
+        fake_dp.enabled = True
+        fake_dp.lookup_actress.side_effect = lambda name: "佐佐木明希" if name == "佐々木あき" else None
+        fake_dp.lookup_title.return_value = ""
+
+        def fake_apply(m):
+            m.actors = [ActorInfo(name="佐佐木明希")]
+            return True
+
+        fake_dp.apply_to_metadata.side_effect = fake_apply
+
+        tr = Translator(
+            provider="sakura",
+            base_url="http://192.168.0.30:8080/v1",
+            dict_pack=fake_dp,
+            dict_pack_skip_titles=True,
+            use_mp_proxy=False,
+        )
+
+        # Verify built-in DMM masked & high-frequency terms
+        gl = tr.build_sakura_glossary("集団レ○プに遭った衝撃の問題作品！ギリモザ")
+        self.assertIn("レ○プ->强奸", gl)
+        self.assertIn("問題作品->争议话题大作", gl)
+        self.assertIn("ギリモザ->极薄马赛克", gl)
+
+        seen_prompts = []
+
+        class FakeResp:
+            def __init__(self, txt):
+                self.status_code = 200
+                self._txt = txt
+                self.text = txt
+
+            def json(self):
+                return {"choices": [{"message": {"content": self._txt}}]}
+
+        class FakeSession:
+            def __init__(self):
+                self.trust_env = True
+
+            def post(self, url, json=None, headers=None, proxies=None, timeout=None):
+                seen_prompts.append(json["messages"][1]["content"])
+                # Return lingering Japanese actress name to verify post-translation fallback
+                return FakeResp("中文标题测试 佐々木あき")
+
+            def close(self):
+                pass
+
+        meta = JavMetadata(
+            number="VEMA-115",
+            title="淫語家庭教師 佐々木あき",
+            original_title="淫語家庭教師 佐々木あき",
+            actors=[ActorInfo(name="佐々木あき")],
+        )
+        plugin = JavOrganizer.__new__(JavOrganizer)
+        plugin._dict_pack = fake_dp
+        plugin._translator = tr
+        plugin._scraper = MagicMock()
+        plugin._scraper.scrape.return_value = meta
+
+        with patch("javorganizer.translator.requests.Session", return_value=FakeSession()):
+            out = plugin._scrape_and_translate(parse_file("/云下载/VEMA-115.mp4"))
+
+        self.assertEqual(len(seen_prompts), 1)
+        self.assertIn("佐々木あき->佐佐木明希 #女优名", seen_prompts[0])
+        self.assertEqual(out.title_zh, "中文标题测试 佐佐木明希")
 
 
 if __name__ == "__main__":

@@ -99,6 +99,17 @@ SAKURA_BUILTIN_GLOSSARY: List[Tuple[str, str, str]] = [
     ("専属", "专属", ""),
     ("完全主観", "完全第一视角", ""),
     ("ドキュメント", "纪实纪录片", ""),
+    ("レ○プ", "强奸", ""),
+    ("レ●プ", "强奸", ""),
+    ("強●", "强制", ""),
+    ("強○", "强制", ""),
+    ("輪●", "轮奸", ""),
+    ("輪○", "轮奸", ""),
+    ("犯●", "侵犯", ""),
+    ("犯○", "侵犯", ""),
+    ("問題作品", "争议话题大作", ""),
+    ("問題作", "争议大作", ""),
+    ("ギリモザ", "极薄马赛克", ""),
 ]
 
 _AI_REFUSAL_RE = re.compile(
@@ -201,6 +212,17 @@ def parse_custom_glossary(raw: str) -> List[Tuple[str, str, str]]:
         if src_clean and dst_clean:
             entries.append((src_clean, dst_clean, note))
     return entries
+
+
+def _apply_actress_name_fallback(text: str, extra_glossary: Optional[List[Tuple[str, str, str]]]) -> str:
+    """Replace any lingering untranslated Japanese actress names if present verbatim in model output."""
+    if not text or not extra_glossary:
+        return text
+    out = text
+    for orig, zh, _ in sorted(extra_glossary, key=lambda x: len(x[0]), reverse=True):
+        if orig and zh and orig in out:
+            out = out.replace(orig, zh)
+    return out
 
 
 class Translator:
@@ -530,7 +552,7 @@ class Translator:
                 return ""
             if out_txt:
                 self.last_ai_error = ""
-                return out_txt
+                return _apply_actress_name_fallback(out_txt, extra_glossary)
             self.last_ai_error = "empty_response"
             return ""
         except Exception as e:
@@ -603,8 +625,19 @@ class Translator:
             return to_simplified(self._translate_google(plot) or plot)
         return self.translate_text(plot, kind="plot", extra_glossary=extra_glossary)
 
-    def translate_metadata(self, meta: JavMetadata) -> JavMetadata:
-        actress_glossary = self._extract_actress_glossary(list(meta.actors or [])) if meta.category != "domestic" else []
+    def translate_metadata(
+        self,
+        meta: JavMetadata,
+        extra_glossary: Optional[List[Tuple[str, str, str]]] = None,
+    ) -> JavMetadata:
+        extracted = self._extract_actress_glossary(list(meta.actors or [])) if meta.category != "domestic" else []
+        merged_map: Dict[str, Tuple[str, str, str]] = {}
+        for item in extracted:
+            merged_map[item[0]] = item
+        for item in extra_glossary or []:
+            if item and item[0] and item[1]:
+                merged_map[item[0]] = item
+        actress_glossary = list(merged_map.values())
         dp = getattr(self, "dict_pack", None)
         if dp and getattr(dp, "enabled", False) and meta.category != "domestic":
             dp.apply_to_metadata(meta)
