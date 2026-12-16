@@ -3214,7 +3214,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.4.6")
+        self.assertEqual(JavOrganizer.plugin_version, "1.4.7")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -3898,6 +3898,121 @@ class TestV140Enhancements(unittest.TestCase):
             self.assertEqual(seen_storage_args, ["115网盘Plus"])
             self.assertTrue(plugin._watcher.is_processed("115网盘Plus:fid_plus_1"))
             self.assertFalse(plugin._watcher.is_processed("u115:fid_plus_1"))
+
+    def test_v147_sakura_translator_and_lan_bypass(self):
+        from unittest.mock import MagicMock, patch
+        from javorganizer.translator import (
+            DEFAULT_SAKURA_MODEL,
+            SAKURA_V3_SYSTEM_PROMPT,
+            Translator,
+            _build_sakura_chat_url,
+            _is_private_or_local_url,
+        )
+
+        # 1) Private / local URL detection
+        self.assertTrue(_is_private_or_local_url("http://192.168.0.30:8080/v1"))
+        self.assertTrue(_is_private_or_local_url("http://127.0.0.1:8080"))
+        self.assertTrue(_is_private_or_local_url("http://localhost:11434/v1"))
+        self.assertTrue(_is_private_or_local_url("http://mac-studio.local:8080/v1"))
+        self.assertFalse(_is_private_or_local_url("https://api.deepseek.com/v1"))
+        self.assertFalse(_is_private_or_local_url("https://generativelanguage.googleapis.com"))
+
+        self.assertEqual(_build_sakura_chat_url("http://192.168.0.30:8080"), "http://192.168.0.30:8080/v1/chat/completions")
+        self.assertEqual(_build_sakura_chat_url("http://192.168.0.30:8080/v1/"), "http://192.168.0.30:8080/v1/chat/completions")
+        self.assertEqual(_build_sakura_chat_url("http://192.168.0.30:8080/v1/chat/completions"), "http://192.168.0.30:8080/v1/chat/completions")
+
+        # 2) Sakura readiness without API key & LAN proxy bypass
+        tr = Translator(
+            provider="sakura",
+            api_key="",
+            model="",
+            base_url="http://192.168.0.30:8080/v1",
+            proxy="http://127.0.0.1:7890",
+            use_mp_proxy=False,
+        )
+        self.assertEqual(tr.model, DEFAULT_SAKURA_MODEL)
+        self.assertTrue(tr.is_ai_ready())
+        self.assertFalse(Translator(provider="sakura", base_url="").is_ai_ready())
+        self.assertTrue(Translator(provider="openai", api_key="", base_url="http://192.168.0.30:8080/v1").is_ai_ready())
+        self.assertFalse(Translator(provider="openai", api_key="", base_url="https://api.deepseek.com").is_ai_ready())
+
+        captured_posts = []
+
+        class FakeResp:
+            def __init__(self, content_txt):
+                self.status_code = 200
+                self._content = content_txt
+                self.text = content_txt
+
+            def json(self):
+                return {"choices": [{"message": {"content": self._content}}]}
+
+        class FakeSession:
+            def __init__(self):
+                self.trust_env = True
+
+            def post(self, url, json=None, headers=None, proxies=None, timeout=None):
+                captured_posts.append({
+                    "url": url,
+                    "trust_env": self.trust_env,
+                    "proxies": proxies,
+                    "timeout": timeout,
+                    "payload": json,
+                })
+                return FakeResp("測試譯文結果")
+
+            def close(self):
+                pass
+
+        with patch("javorganizer.translator.requests.Session", return_value=FakeSession()):
+            out = tr._translate_sakura("テスト原文", history="前文摘要")
+        self.assertEqual(out, "測試譯文結果")
+        self.assertEqual(len(captured_posts), 1)
+        req_info = captured_posts[0]
+        self.assertEqual(req_info["url"], "http://192.168.0.30:8080/v1/chat/completions")
+        self.assertFalse(req_info["trust_env"])
+        self.assertIsNone(req_info["proxies"])
+        self.assertEqual(req_info["timeout"][0], 3.0)
+        self.assertEqual(req_info["payload"]["messages"][0]["content"], SAKURA_V3_SYSTEM_PROMPT)
+        self.assertIn("历史翻译：前文摘要", req_info["payload"]["messages"][1]["content"])
+        self.assertIn("テスト原文", req_info["payload"]["messages"][1]["content"])
+
+        # 3) translate_title_and_plot with Sakura avoids JSON prompt & passes title as history for plot
+        calls = []
+
+        def fake_sakura(text, glossary="", history=""):
+            calls.append((text, history))
+            if "タイトル" in text:
+                return "繁體中文標題"
+            return "劇情簡介內容"
+
+        with patch.object(tr, "_translate_sakura", side_effect=fake_sakura):
+            t_zh, p_zh, used_ai = tr.translate_title_and_plot("日本語タイトル", "あらすじ本文")
+        self.assertTrue(used_ai)
+        self.assertEqual(t_zh, "繁体中文标题")
+        self.assertEqual(p_zh, "剧情简介内容")
+        self.assertEqual(calls[0], ("日本語タイトル", ""))
+        self.assertEqual(calls[1], ("あらすじ本文", "繁体中文标题"))
+
+        # Offline fallback respects fallback_google_on_block
+        with patch.object(tr, "_translate_sakura", return_value=""), \
+             patch.object(tr, "_translate_google", return_value="谷歌兜底标题"):
+            t2, p2, u2 = tr.translate_title_and_plot("タイトル", "あらすじ", fallback_google_on_block=True)
+            self.assertFalse(u2)
+            self.assertEqual(t2, "谷歌兜底标题")
+            t3, p3, u3 = tr.translate_title_and_plot("タイトル", "あらすじ", fallback_google_on_block=False)
+            self.assertFalse(u3)
+            self.assertEqual(t3, "")
+
+        # 4) SRT block translation using Sakura native line-by-line mode & mismatch fallback
+        srt_src = (
+            "1\n00:00:01,000 --> 00:00:03,000\nおはよう\n\n"
+            "2\n00:00:04,000 --> 00:00:06,000\nこんにちは\n元気ですか\n"
+        )
+        with patch.object(tr, "_translate_sakura", return_value="早安\n你好 \\n 还好吗"):
+            srt_out = tr.translate_srt_blocks(srt_src)
+        self.assertIn("1\n00:00:01,000 --> 00:00:03,000\n早安", srt_out)
+        self.assertIn("2\n00:00:04,000 --> 00:00:06,000\n你好\n还好吗", srt_out)
 
 
 if __name__ == "__main__":

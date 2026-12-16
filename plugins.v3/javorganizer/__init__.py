@@ -101,7 +101,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "JavOrganizer"
     plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、离线 SQLite 词典包、封面角标与剧照、4级字幕同步、Emby 多版本与去重清理、TG 机器人及 OneSTRM / Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.4.6"
+    plugin_version = "1.4.7"
     plugin_author = "town"
     author_url = "https://github.com/town"
     plugin_config_prefix = "javorganizer_"
@@ -6667,8 +6667,8 @@ class JavOrganizer(_PluginBase):
         """Batch re-translate organized movies using the current AI provider/key with checkpointing and 115 lock."""
         if not self._scraper or not self._translator:
             self.init_plugin(self._config)
-        if self._translator.provider in ("off", "google") or not self._translator.api_key:
-            return {"success": False, "message": "当前未配置有效的 AI 翻译引擎或 API Key"}
+        if not self._translator.is_ai_ready():
+            return {"success": False, "message": "当前未配置有效的 AI 翻译引擎、API Key 或本地服务地址"}
 
         if not self._batch_retranslate_lock.acquire(blocking=False):
             return {"success": False, "message": "已有批量重译任务正在运行中", "status": dict(self._batch_retranslate_status)}
@@ -7578,11 +7578,12 @@ class JavOrganizer(_PluginBase):
                                     items=[
                                         {"title": "Google Gemini (默认)", "value": "gemini"},
                                         {"title": "OpenAI / DeepSeek 兼容", "value": "openai"},
+                                        {"title": "Sakura / GalTransl 本地日译中 (llama.cpp)", "value": "sakura"},
                                         {"title": "仅免费 Google 翻译", "value": "google"},
                                         {"title": "关闭翻译", "value": "off"},
                                     ],
                                 ),
-                                _field("VCombobox", "ai_model", "AI 模型", md=4, autocomplete="off", items=["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-4-argon", "deepseek-chat"]),
+                                _field("VCombobox", "ai_model", "AI 模型", md=4, autocomplete="off", items=["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-4-argon", "deepseek-chat", "Sakura-GalTransl-7B-v3.7"]),
                                 _field(
                                     "VSelect",
                                     "plot_translate_mode",
@@ -7596,8 +7597,8 @@ class JavOrganizer(_PluginBase):
                                 ),
                             ),
                             _row(
-                                _field("VTextField", "ai_api_key", "AI API Key", md=6, type="password", autocomplete="new-password", placeholder="Gemini Key 或 OpenAI sk-..."),
-                                _field("VTextField", "ai_base_url", "自定义 Base URL（可选）", md=6, placeholder="OpenAI / DeepSeek 兼容接口地址，Gemini 留空"),
+                                _field("VTextField", "ai_api_key", "AI API Key", md=6, type="password", autocomplete="new-password", placeholder="Gemini Key / OpenAI sk-...（本地 Sakura 可留空）"),
+                                _field("VTextField", "ai_base_url", "自定义 Base URL（可选）", md=6, placeholder="OpenAI / DeepSeek / 本地 Sakura 地址，如 http://192.168.0.30:8080/v1"),
                             ),
                             _row(
                                 _field("VTextField", "javdb_cookie", "JavDB Cookie（可选）", md=12, type="password", autocomplete="new-password", placeholder="仅需登录才可见的条目使用"),
