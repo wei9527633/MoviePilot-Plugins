@@ -3214,7 +3214,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.4.2")
+        self.assertEqual(JavOrganizer.plugin_version, "1.4.3")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -3485,6 +3485,92 @@ class TestV140Enhancements(unittest.TestCase):
             self.assertEqual(last_cfg.get("_bo_upload_tip"), "")
             self.assertEqual(last_cfg.get("batch_offline_file"), str(dp / "uploads" / "fresh_list.txt"))
             self.assertTrue(Path(last_cfg["batch_offline_file"]).is_file())
+
+    def test_v143_batch_offline_download_only_mode(self):
+        from unittest.mock import patch
+        from javorganizer import JavOrganizer
+        from javorganizer.batch_offline import BatchOfflineManager, _BO_RT
+
+        plugin = JavOrganizer.__new__(JavOrganizer)
+        plugin._enabled = True
+        plugin._config = {"target_storage": "u115"}
+        with patch.object(JavOrganizer, "_fetch_u115_dir_options", return_value=["/媒体库/小姐姐"]), \
+             patch.object(JavOrganizer, "_fetch_qb_downloader_options", return_value=[]), \
+             patch.object(JavOrganizer, "_fetch_storage_options", return_value=[{"title": "115网盘 (u115)", "value": "u115"}]):
+            form, defaults = plugin.get_form()
+        self.assertIn("batch_offline_download_only", str(form))
+        self.assertIs(defaults.get("batch_offline_download_only"), False)
+
+        class FakeResp:
+            def __init__(self, data, status=200):
+                self._data = data
+                self.status_code = status
+
+            def json(self):
+                return self._data
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            scans = []
+            alerts = []
+            waits = []
+            mgr = BatchOfflineManager(
+                data_dir=root,
+                get_config_fn=lambda: {
+                    "cloud115_cookie": "UID=12345_A1_999; CID=c; SEID=s",
+                    "cloud115_watch_dirs": "/云下载",
+                    "batch_offline_target_dir": "/离线下载",
+                    "batch_offline_download_only": True,
+                },
+                get_owned_numbers_fn=set,
+                trigger_scan_fn=lambda: scans.append(True),
+                notify_fn=lambda t, txt: alerts.append((t, txt)),
+            )
+            mgr.import_and_save_queue(
+                links_text=(
+                    "ed2k://|file|JUR-444.mp4|3000000000|111|/\n"
+                    "ed2k://|file|SSIS-924.mp4|3000000000|222|/\n"
+                ),
+                ed2k_only=True,
+                dedup=True,
+            )
+
+            def fake_get(url, **kw):
+                if "files/getid" in url:
+                    return FakeResp({"id": "777"})
+                if "get_quota_package_info" in url:
+                    return FakeResp({"state": True, "surplus": 500})
+                if "offline&ac=space" in url:
+                    return FakeResp({"state": True, "sign": "sig", "time": 123456})
+                if "webapi.115.com/files?cid=" in url:
+                    return FakeResp({"state": True, "count": 0})
+                return FakeResp({})
+
+            def fake_post(url, **kw):
+                return FakeResp({"state": True, "result": [{"state": True}]})
+
+            def fake_wait_stop(ev, sec):
+                waits.append(sec)
+                return False
+
+            def fail_drain(*a, **kw):
+                raise AssertionError("_wait_for_drain must not be called in download_only mode")
+
+            with patch("javorganizer.batch_offline.requests.get", side_effect=fake_get), \
+                 patch("javorganizer.batch_offline.requests.post", side_effect=fake_post), \
+                 patch("javorganizer.batch_offline._wait_stop", side_effect=fake_wait_stop), \
+                 patch.object(BatchOfflineManager, "_wait_for_drain", side_effect=fail_drain):
+                mgr.start(batch_size=1, cooldown=10, notify=True, download_only=True)
+                if _BO_RT.get("thread"):
+                    _BO_RT["thread"].join(timeout=5)
+
+            st = mgr.get_status()
+            self.assertEqual(st["status"], "completed")
+            self.assertEqual(st["batches_done"], 2)
+            self.assertEqual(st["next_index"], 2)
+            self.assertEqual(st["submitted"], 2)
+            self.assertEqual(len(scans), 0)
+            self.assertEqual(waits, [10])
 
 
 if __name__ == "__main__":

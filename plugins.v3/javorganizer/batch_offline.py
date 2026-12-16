@@ -372,6 +372,7 @@ class BatchOfflineManager:
         cooldown: int = 60,
         notify: bool = True,
         wait_timeout: int = 3600,
+        download_only: Optional[bool] = None,
     ) -> Dict[str, Any]:
         batch_size = max(1, min(100, int(batch_size or 85)))
         cooldown = max(10, int(cooldown or 60))
@@ -399,7 +400,7 @@ class BatchOfflineManager:
             _BO_RT["stop_event"] = stop_ev
             t = threading.Thread(
                 target=self._worker_loop,
-                args=(stop_ev, batch_size, cooldown, notify, wait_timeout),
+                args=(stop_ev, batch_size, cooldown, notify, wait_timeout, download_only),
                 name="JavOrganizerBatchOffline",
                 daemon=True,
             )
@@ -555,6 +556,7 @@ class BatchOfflineManager:
         cooldown: int,
         notify: bool,
         wait_timeout: int,
+        download_only: Optional[bool] = None,
     ) -> None:
         q = self._load_queue()
         items = q.get("items") or []
@@ -564,14 +566,19 @@ class BatchOfflineManager:
         state["paused_reason"] = ""
         self._save_state(state)
 
+        def _is_dl_only(c: Optional[Dict[str, Any]]) -> bool:
+            if download_only is not None:
+                return bool(download_only)
+            return bool((c or {}).get("batch_offline_download_only", False))
+
         try:
-            # If resuming mid-queue with items still waiting in watch dir, wait drain first
+            # If resuming mid-queue with items still waiting in watch dir, wait drain first (skipped in download-only mode)
             if state["batches_done"] > 0 and state["next_index"] < total and not stop_ev.is_set():
                 try:
                     cfg0 = self.get_config_fn() or {}
                     ck0 = str(cfg0.get("cloud115_cookie") or "").strip()
                     wdir0 = self._resolve_target_dir(cfg0)
-                    if ck0:
+                    if ck0 and not _is_dl_only(cfg0):
                         hdr0 = self._headers(ck0)
                         cid0 = self._get_watch_cid(hdr0, wdir0)
                         cur0 = self._count_watch_items(hdr0, cid0)
@@ -703,22 +710,31 @@ class BatchOfflineManager:
                         f"已完成第 {batch_no} 批，累计新建离线 {state['submitted']} 条，已存在 {state['already_in_115']} 条，115 剩余配额约 {max(0, surplus - len(batch))}。",
                     )
 
-                try:
-                    threading.Thread(target=self.trigger_scan_fn, daemon=True).start()
-                except Exception:
-                    pass
+                dl_only_now = _is_dl_only(cfg)
+                if not dl_only_now:
+                    try:
+                        threading.Thread(target=self.trigger_scan_fn, daemon=True).start()
+                    except Exception:
+                        pass
 
                 if state["next_index"] < total and not stop_ev.is_set():
-                    if _wait_stop(stop_ev, 25):
-                        return
-                    drain_floor = (pre_cnt + 5) if pre_cnt > 15 else 15
-                    self._wait_for_drain(
-                        stop_ev, hdr, cid, target_floor=drain_floor,
-                        batch_no=batch_no, wait_timeout=wait_timeout, state=state,
-                    )
-                    if not stop_ev.is_set():
+                    if dl_only_now:
+                        logger.info(
+                            f"[JavOrganizer] 批量离线第 #{batch_no} 批（仅离线模式）已提交，等待冷却 {cooldown}s 后继续下一批"
+                        )
                         if _wait_stop(stop_ev, cooldown):
                             return
+                    else:
+                        if _wait_stop(stop_ev, 25):
+                            return
+                        drain_floor = (pre_cnt + 5) if pre_cnt > 15 else 15
+                        self._wait_for_drain(
+                            stop_ev, hdr, cid, target_floor=drain_floor,
+                            batch_no=batch_no, wait_timeout=wait_timeout, state=state,
+                        )
+                        if not stop_ev.is_set():
+                            if _wait_stop(stop_ev, cooldown):
+                                return
 
             if stop_ev.is_set():
                 if state.get("status") == "running":
