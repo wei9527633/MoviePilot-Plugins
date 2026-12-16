@@ -101,7 +101,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "JavOrganizer"
     plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、离线 SQLite 词典包、封面角标与剧照、4级字幕同步、Emby 多版本与去重清理、TG 机器人及 OneSTRM / Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.4.7"
+    plugin_version = "1.4.8"
     plugin_author = "town"
     author_url = "https://github.com/town"
     plugin_config_prefix = "javorganizer_"
@@ -198,6 +198,7 @@ class JavOrganizer(_PluginBase):
             use_mp_proxy=use_mp_proxy,
             plot_translate_mode=str(cfg.get("plot_translate_mode", "follow_ai") or "follow_ai"),
             dict_pack=self._dict_pack,
+            custom_glossary=str(cfg.get("sakura_custom_glossary", "") or ""),
         )
         self._sub_finder = SubtitleFinder(
             local_sub_dir=str(cfg.get("local_sub_dir", "") or "").strip(),
@@ -6746,13 +6747,18 @@ class JavOrganizer(_PluginBase):
                     continue
 
                 src_title = meta.original_title or meta.title or u_num
+                actress_glossary = (
+                    self._translator._extract_actress_glossary(list(meta.actors or []))
+                    if (meta.category or parsed.category) != "domestic"
+                    else []
+                )
                 title_zh, plot_zh, used_ai = self._translator.translate_title_and_plot(
-                    src_title, meta.plot, fallback_google_on_block=True
+                    src_title, meta.plot, fallback_google_on_block=True, extra_glossary=actress_glossary
                 )
                 if not used_ai and not title_zh:
                     time.sleep(5)
                     title_zh, plot_zh, used_ai = self._translator.translate_title_and_plot(
-                        src_title, meta.plot, fallback_google_on_block=True
+                        src_title, meta.plot, fallback_google_on_block=True, extra_glossary=actress_glossary
                     )
                 if not title_zh:
                     status["failed"] += 1
@@ -7583,7 +7589,21 @@ class JavOrganizer(_PluginBase):
                                         {"title": "关闭翻译", "value": "off"},
                                     ],
                                 ),
-                                _field("VCombobox", "ai_model", "AI 模型", md=4, autocomplete="off", items=["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-4-argon", "deepseek-chat", "Sakura-GalTransl-7B-v3.7"]),
+                                _field(
+                                    "VCombobox",
+                                    "ai_model",
+                                    "AI 模型",
+                                    md=4,
+                                    autocomplete="off",
+                                    items=[
+                                        "gemini-4-hydrogen",
+                                        "gemini-3.5-flash-lite",
+                                        "gemini-4-argon",
+                                        "deepseek-chat",
+                                        "Sakura-GalTransl-14B-v3.8",
+                                        "Sakura-GalTransl-7B-v3.7",
+                                    ],
+                                ),
                                 _field(
                                     "VSelect",
                                     "plot_translate_mode",
@@ -7599,6 +7619,16 @@ class JavOrganizer(_PluginBase):
                             _row(
                                 _field("VTextField", "ai_api_key", "AI API Key", md=6, type="password", autocomplete="new-password", placeholder="Gemini Key / OpenAI sk-...（本地 Sakura 可留空）"),
                                 _field("VTextField", "ai_base_url", "自定义 Base URL（可选）", md=6, placeholder="OpenAI / DeepSeek / 本地 Sakura 地址，如 http://192.168.0.30:8080/v1"),
+                            ),
+                            _row(
+                                _field(
+                                    "VTextarea",
+                                    "sakura_custom_glossary",
+                                    "Sakura 自定义术语表（可选）",
+                                    md=12,
+                                    rows=3,
+                                    placeholder="每行一条，格式：原文->译文 #备注（已内置常见 JAV 术语及离线词典女优名自动注入，此处仅作额外补充或覆盖）\n例：口が裂けても言えません->打死也不能说 #惯用语",
+                                ),
                             ),
                             _row(
                                 _field("VTextField", "javdb_cookie", "JavDB Cookie（可选）", md=12, type="password", autocomplete="new-password", placeholder="仅需登录才可见的条目使用"),
@@ -8631,6 +8661,7 @@ class JavOrganizer(_PluginBase):
             "ai_model": DEFAULT_GEMINI_MODEL,
             "ai_api_key": "",
             "ai_base_url": "",
+            "sakura_custom_glossary": "",
             "plot_translate_mode": "follow_ai",
             "dict_pack_enabled": False,
             "dict_pack_url": "",

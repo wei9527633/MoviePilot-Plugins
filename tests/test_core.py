@@ -3214,7 +3214,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.4.7")
+        self.assertEqual(JavOrganizer.plugin_version, "1.4.8")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -3980,7 +3980,7 @@ class TestV140Enhancements(unittest.TestCase):
         # 3) translate_title_and_plot with Sakura avoids JSON prompt & passes title as history for plot
         calls = []
 
-        def fake_sakura(text, glossary="", history=""):
+        def fake_sakura(text, glossary="", history="", extra_glossary=None):
             calls.append((text, history))
             if "タイトル" in text:
                 return "繁體中文標題"
@@ -4013,6 +4013,107 @@ class TestV140Enhancements(unittest.TestCase):
             srt_out = tr.translate_srt_blocks(srt_src)
         self.assertIn("1\n00:00:01,000 --> 00:00:03,000\n早安", srt_out)
         self.assertIn("2\n00:00:04,000 --> 00:00:06,000\n你好\n还好吗", srt_out)
+
+    def test_v148_sakura_dynamic_glossary_and_actress_injection(self):
+        from unittest.mock import MagicMock, patch
+        from javorganizer import JavOrganizer
+        from javorganizer.models import JavMetadata
+        from javorganizer.translator import Translator, parse_custom_glossary
+
+        # 1) Custom glossary parser supports ->, =, #note, comments
+        parsed = parse_custom_glossary(
+            "# comment line\n"
+            "固定バイブ->震动道具 #自定义覆盖\n"
+            "潮吹き=潮吹\n"
+            "badlinewithoutsep\n"
+        )
+        self.assertEqual(parsed, [("固定バイブ", "震动道具", "自定义覆盖"), ("潮吹き", "潮吹", "")])
+
+        # 2) Dynamic matching: only terms present in input are included, custom overrides built-in
+        tr = Translator(
+            provider="sakura",
+            base_url="http://192.168.0.30:8080/v1",
+            custom_glossary="固定バイブ->特制震动棒 #个人偏好",
+            use_mp_proxy=False,
+        )
+        sample = "夫には口が裂けても言えません...息子の悪友に固定バイブとデカチンで調教されて膣イキ足ガク中出しアクメ"
+        gl_str = tr.build_sakura_glossary(sample)
+        self.assertIn("口が裂けても言えません->打死也不能说 #惯用语", gl_str)
+        self.assertIn("固定バイブ->特制震动棒 #个人偏好", gl_str)
+        self.assertNotIn("固定バイブ->固定震动棒", gl_str)
+        self.assertIn("デカチン->大肉棒", gl_str)
+        self.assertIn("膣イキ->阴道高潮", gl_str)
+        self.assertNotIn("パイズリ->乳交", gl_str)
+
+        # 3) translate_metadata extracts Japanese actress names before dict_pack overwrites meta.actors
+        fake_dp = MagicMock()
+        fake_dp.enabled = True
+        fake_dp.lookup_actress.side_effect = lambda name: "凉森玲梦" if name == "涼森れむ" else None
+        fake_dp.lookup_title.return_value = ""
+
+        def fake_apply(m):
+            m.actors = ["凉森玲梦"]
+            return True
+
+        fake_dp.apply_to_metadata.side_effect = fake_apply
+
+        tr2 = Translator(
+            provider="sakura",
+            base_url="http://192.168.0.30:8080/v1",
+            dict_pack=fake_dp,
+            use_mp_proxy=False,
+        )
+        seen_user_prompts = []
+
+        class FakeResp:
+            def __init__(self, txt):
+                self.status_code = 200
+                self._txt = txt
+                self.text = txt
+
+            def json(self):
+                return {"choices": [{"message": {"content": self._txt}}]}
+
+        class FakeSession:
+            def __init__(self):
+                self.trust_env = True
+
+            def post(self, url, json=None, headers=None, proxies=None, timeout=None):
+                seen_user_prompts.append(json["messages"][1]["content"])
+                return FakeResp("译文输出")
+
+            def close(self):
+                pass
+
+        meta = JavMetadata(
+            number="ABP-999",
+            title="専属 涼森れむ AV DEBUT",
+            original_title="専属 涼森れむ AV DEBUT",
+            plot="涼森れむが初体験",
+            actors=["涼森れむ"],
+        )
+        with patch("javorganizer.translator.requests.Session", return_value=FakeSession()):
+            out_meta = tr2.translate_metadata(meta)
+
+        self.assertEqual(out_meta.actors, ["凉森玲梦"])
+        self.assertEqual(len(seen_user_prompts), 2)
+        self.assertIn("涼森れむ->凉森玲梦 #女优名", seen_user_prompts[0])
+        self.assertIn("AV DEBUT->AV出道", seen_user_prompts[0])
+        self.assertIn("涼森れむ->凉森玲梦 #女优名", seen_user_prompts[1])
+        self.assertIn("历史翻译：译文输出", seen_user_prompts[1])
+
+        # 4) UI form contains sakura_custom_glossary and 14B preset
+        plugin = JavOrganizer.__new__(JavOrganizer)
+        plugin._enabled = True
+        plugin._config = {"target_storage": "u115"}
+        with patch.object(JavOrganizer, "_fetch_u115_dir_options", return_value=["/媒体库/小姐姐"]), \
+             patch.object(JavOrganizer, "_fetch_qb_downloader_options", return_value=[]), \
+             patch.object(JavOrganizer, "_fetch_storage_options", return_value=[{"title": "115网盘 (u115)", "value": "u115"}]):
+            form, defaults = plugin.get_form()
+        form_str = str(form)
+        self.assertIn("sakura_custom_glossary", form_str)
+        self.assertIn("Sakura-GalTransl-14B-v3.8", form_str)
+        self.assertEqual(defaults.get("sakura_custom_glossary"), "")
 
 
 if __name__ == "__main__":
