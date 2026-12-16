@@ -277,6 +277,7 @@ class BatchOfflineManager:
         get_owned_numbers_fn: Callable[[], Set[str]],
         trigger_scan_fn: Callable[[], Any],
         notify_fn: Optional[Callable[[str, str], None]] = None,
+        is_organizing_fn: Optional[Callable[[], bool]] = None,
     ):
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -286,6 +287,7 @@ class BatchOfflineManager:
         self.get_owned_numbers_fn = get_owned_numbers_fn
         self.trigger_scan_fn = trigger_scan_fn
         self.notify_fn = notify_fn
+        self.is_organizing_fn = is_organizing_fn
 
     def _load_queue(self) -> Dict[str, Any]:
         if self.queue_path.exists():
@@ -756,12 +758,20 @@ class BatchOfflineManager:
         while (time.time() - wait_start) < wait_timeout:
             if _wait_stop(stop_ev, 60):
                 return
+            organizing = bool(self.is_organizing_fn()) if self.is_organizing_fn else False
             cur_cnt = self._count_watch_items(hdr, cid)
             if cur_cnt is None:
                 continue
             state["watch_items_now"] = cur_cnt
             self._save_state(state)
             elapsed = int(time.time() - wait_start)
+            if organizing:
+                stable_ticks = 0
+                logger.info(
+                    f"[JavOrganizer] 批量离线第 #{batch_no} 批等待当前 115 转存整理完成 (目录剩余={cur_cnt}, 已等={elapsed}s)"
+                )
+                last_cnt = cur_cnt
+                continue
             logger.info(f"[JavOrganizer] 批量离线第 #{batch_no} 批等待入库消化: 目录剩余={cur_cnt}, 已等={elapsed}s")
             if cur_cnt <= target_floor:
                 break

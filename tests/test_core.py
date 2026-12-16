@@ -3214,7 +3214,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.4.5")
+        self.assertEqual(JavOrganizer.plugin_version, "1.4.6")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -3797,6 +3797,107 @@ class TestV140Enhancements(unittest.TestCase):
             self.assertEqual(deleted_fids, {"j_url", "j_html", "j_promo"})
             self.assertEqual(rename_payloads, [{"files_new_name[v_real]": "JUR-444-LTX.mp4"}])
             self.assertEqual(events, ["submit", "delete_junk", "rename", "scan"])
+
+    def test_v146_folder_cache_strict_serial_and_storage_fkey(self):
+        import threading
+        from unittest.mock import MagicMock, patch
+        from app.schemas import FileItem
+        from javorganizer import JavOrganizer
+        from javorganizer.batch_offline import BatchOfflineManager
+        from javorganizer.cloud115 import Cloud115Watcher, _FOLDER_ITEM_CACHE, _cache_set_folder
+
+        # 1) ensure_u115_folder starts from deepest cached ancestor & avoids get_item("/")
+        _FOLDER_ITEM_CACHE.clear()
+        parent_path = "/媒体库/小姐姐/岛国AV/无码破解"
+        cached_parent = FileItem(storage="u115", type="dir", path=parent_path + "/", name="无码破解", fileid="p_100")
+        _cache_set_folder("u115", parent_path, cached_parent)
+
+        queried_paths = []
+        created_calls = []
+        mock_sc = MagicMock()
+
+        def fake_get_item(item):
+            queried_paths.append(item.path)
+            return None
+
+        def fake_create_folder(parent, name):
+            created_calls.append((parent.fileid, name))
+            return FileItem(storage="u115", type="dir", path=f"{parent.path.rstrip('/')}/{name}/", name=name, fileid="c_200")
+
+        mock_sc.get_item.side_effect = fake_get_item
+        mock_sc.create_folder.side_effect = fake_create_folder
+
+        res_dir = Cloud115Watcher.ensure_u115_folder(mock_sc, f"{parent_path}/JUR-444", storage_name="u115")
+        self.assertIsNotNone(res_dir)
+        self.assertEqual(res_dir.fileid, "c_200")
+        self.assertNotIn("/", queried_paths)
+        self.assertEqual(created_calls, [("p_100", "JUR-444")])
+        self.assertTrue(all("JUR-444" in p for p in queried_paths))
+
+        # 2) Strict serial drain: must not exit early while is_organizing_fn() is True
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            org_states = [True, True, False]
+            idx = {"i": 0}
+
+            def is_org():
+                pos = min(idx["i"], len(org_states) - 1)
+                idx["i"] += 1
+                return org_states[pos]
+
+            mgr = BatchOfflineManager(
+                data_dir=root,
+                get_config_fn=lambda: {},
+                get_owned_numbers_fn=set,
+                trigger_scan_fn=lambda: None,
+                is_organizing_fn=is_org,
+            )
+            stop_ev = threading.Event()
+            st = {"watch_items_now": 0}
+            with patch.object(BatchOfflineManager, "_count_watch_items", return_value=0), \
+                 patch("javorganizer.batch_offline._wait_stop", return_value=False):
+                mgr._wait_for_drain(
+                    stop_ev=stop_ev,
+                    hdr={},
+                    cid="777",
+                    target_floor=15,
+                    batch_no=1,
+                    wait_timeout=600,
+                    state=st,
+                )
+            self.assertEqual(idx["i"], 3)
+
+            # 3) run_cloud115_watch passes storage_name and marks skipped_no_meta using {storage}: prefix
+            plugin = JavOrganizer.__new__(JavOrganizer)
+            plugin._data_dir = root
+            plugin._history_db = root / "history.db"
+            plugin._init_history_db()
+            plugin._watcher = Cloud115Watcher(root / "cloud115.db")
+            plugin._scan_lock = threading.Lock()
+            plugin._last_115_full_scan = 0.0
+            plugin._enabled = True
+            plugin._config = {"cloud115_enabled": True, "target_storage": "115网盘Plus"}
+            plugin._scraper = MagicMock()
+            plugin._scraper.scrape.return_value = None
+            plugin._translator = MagicMock()
+            plugin._sub_finder = MagicMock()
+
+            vid = FileItem(storage="115网盘Plus", type="file", path="/云下载/UNK-999.mp4", name="UNK-999.mp4", fileid="fid_plus_1")
+            seen_storage_args = []
+
+            def fake_scan(storagechain, watch_dirs, exclude_dirs, min_video_size_mb=50, storage_name="u115"):
+                seen_storage_args.append(storage_name)
+                return [(vid, [], None)]
+
+            with patch("javorganizer.StorageChain", return_value=MagicMock()), \
+                 patch.object(plugin, "_get_cloud_oper", return_value=MagicMock()), \
+                 patch.object(plugin._watcher, "scan_watch_dirs", side_effect=fake_scan), \
+                 patch.object(plugin, "_send_plugin_notify"):
+                plugin.run_cloud115_watch(force=True)
+
+            self.assertEqual(seen_storage_args, ["115网盘Plus"])
+            self.assertTrue(plugin._watcher.is_processed("115网盘Plus:fid_plus_1"))
+            self.assertFalse(plugin._watcher.is_processed("u115:fid_plus_1"))
 
 
 if __name__ == "__main__":

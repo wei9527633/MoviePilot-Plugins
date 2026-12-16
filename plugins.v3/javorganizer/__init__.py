@@ -101,7 +101,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "JavOrganizer"
     plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、离线 SQLite 词典包、封面角标与剧照、4级字幕同步、Emby 多版本与去重清理、TG 机器人及 OneSTRM / Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.4.5"
+    plugin_version = "1.4.6"
     plugin_author = "town"
     author_url = "https://github.com/town"
     plugin_config_prefix = "javorganizer_"
@@ -2819,11 +2819,13 @@ class JavOrganizer(_PluginBase):
                     return {**summary, "skipped": True, "reason": "u115_not_configured"}
 
                 min_mb = max(0, int(self._config.get("cloud115_min_size_mb", 50) or 50))
+                cloud_storage = self._cloud_storage_name()
                 candidates = self._watcher.scan_watch_dirs(
                     storagechain=storagechain,
                     watch_dirs=self._cloud115_watch_dirs(),
                     exclude_dirs=self._cloud115_exclude_dirs(),
                     min_video_size_mb=min_mb,
+                    storage_name=cloud_storage,
                 )
                 cleanable_dirs = list(getattr(self._watcher, "last_cleanable_dirs", []) or [])
                 self._last_115_full_scan = time.time()
@@ -2846,10 +2848,10 @@ class JavOrganizer(_PluginBase):
                     for c in candidates:
                         yield c, self._prepare_cloud115_candidate(*c)
                     return
-                with ThreadPoolExecutor(max_workers=3, thread_name_prefix="javorg_pre") as pool:
+                with ThreadPoolExecutor(max_workers=6, thread_name_prefix="javorg_pre") as pool:
                     pending = deque()
                     it = iter(candidates)
-                    while len(pending) < 4:
+                    while len(pending) < 7:
                         try:
                             c = next(it)
                             pending.append((c, pool.submit(self._prepare_cloud115_candidate, *c)))
@@ -2870,7 +2872,7 @@ class JavOrganizer(_PluginBase):
 
             for (video_item, sibling_subs, parent_dir_item), (parsed, meta, pre_tmp, pre_sub_res) in _iter_prepared_candidates():
                 try:
-                    fkey = f"u115:{video_item.fileid or video_item.path}"
+                    fkey = f"{cloud_storage}:{video_item.fileid or video_item.path}"
                     if not parsed:
                         continue
                     if not meta or meta.source == "local":
@@ -6945,6 +6947,7 @@ class JavOrganizer(_PluginBase):
             get_owned_numbers_fn=self._collect_owned_numbers_for_batch,
             trigger_scan_fn=lambda: self.run_cloud115_watch(force=True),
             notify_fn=self._send_plugin_notify,
+            is_organizing_fn=lambda: bool(getattr(self, "_scan_lock", _GLOBAL_SCAN_LOCK).locked()),
         )
 
     def api_batch_offline(

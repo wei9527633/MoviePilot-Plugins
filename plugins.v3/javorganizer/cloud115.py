@@ -345,29 +345,30 @@ class Cloud115Watcher:
 
     @staticmethod
     def ensure_u115_folder(storagechain: Any, folder_path: str, storage_name: str = "u115") -> Optional[Any]:
-        """Recursively resolve or create a directory on 115 via StorageChain (with short TTL cache)."""
+        """Recursively resolve or create a directory on 115 via StorageChain (starting from deepest cached parent)."""
         from app.schemas import FileItem  # type: ignore
 
         clean = "/" + folder_path.strip().strip("/")
+        if clean == "/":
+            return FileItem(storage=storage_name, path="/", fileid="0", type="dir")
         cached_target = _cache_get_folder(storage_name, clean)
         if cached_target:
             return cached_target
 
-        existing = storagechain.get_item(FileItem(storage=storage_name, path=clean + "/"))
-        if existing:
-            _cache_set_folder(storage_name, clean, existing)
-            return existing
-        existing = storagechain.get_item(FileItem(storage=storage_name, path=clean))
-        if existing:
-            _cache_set_folder(storage_name, clean, existing)
-            return existing
-
         parts = [p for p in clean.split("/") if p]
         cur_path = "/"
-        cur_item = storagechain.get_item(FileItem(storage=storage_name, path="/")) or FileItem(
-            storage=storage_name, path="/", fileid="0", type="dir"
-        )
-        for part in parts:
+        cur_item = FileItem(storage=storage_name, path="/", fileid="0", type="dir")
+        start_idx = 0
+        for i in range(len(parts) - 1, 0, -1):
+            anc_path = "/" + "/".join(parts[:i])
+            anc_item = _cache_get_folder(storage_name, anc_path)
+            if anc_item:
+                cur_item = anc_item
+                cur_path = anc_path
+                start_idx = i
+                break
+
+        for part in parts[start_idx:]:
             next_path = f"{cur_path.rstrip('/')}/{part}"
             found = _cache_get_folder(storage_name, next_path)
             if not found:
@@ -386,8 +387,13 @@ class Cloud115Watcher:
                 if not created:
                     # Re-fetch parent in case cached FileItem was stale, or check if folder already exists
                     _FOLDER_ITEM_CACHE.pop((storage_name, cur_path), None)
-                    fresh_parent = storagechain.get_item(FileItem(storage=storage_name, path=cur_path.rstrip("/") + "/")) or storagechain.get_item(
-                        FileItem(storage=storage_name, path=cur_path)
+                    fresh_parent = (
+                        FileItem(storage=storage_name, path="/", fileid="0", type="dir")
+                        if cur_path == "/"
+                        else (
+                            storagechain.get_item(FileItem(storage=storage_name, path=cur_path.rstrip("/") + "/"))
+                            or storagechain.get_item(FileItem(storage=storage_name, path=cur_path))
+                        )
                     )
                     if fresh_parent:
                         cur_item = fresh_parent
