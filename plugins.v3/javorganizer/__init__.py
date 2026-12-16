@@ -101,7 +101,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "JavOrganizer"
     plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、离线 SQLite 词典包、封面角标与剧照、4级字幕同步、Emby 多版本与去重清理、TG 机器人及 OneSTRM / Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.4.3"
+    plugin_version = "1.4.4"
     plugin_author = "town"
     author_url = "https://github.com/town"
     plugin_config_prefix = "javorganizer_"
@@ -256,6 +256,7 @@ class JavOrganizer(_PluginBase):
                     "zip_pwd": str((self._config or {}).get("batch_offline_zip_pwd", "") or ""),
                     "keywords": str((self._config or {}).get("batch_offline_keywords", "") or ""),
                     "download_only": bool((self._config or {}).get("batch_offline_download_only", False)),
+                    "suffix": str((self._config or {}).get("batch_offline_suffix", "") or "").strip(),
                 },
                 get_watch_dir=tg_watch_dir_fn,
                 get_logs=self._tg_get_logs,
@@ -398,6 +399,10 @@ class JavOrganizer(_PluginBase):
             bo_dedup = bool(cfg.get("batch_offline_dedup", True))
             bo_notify = bool(cfg.get("batch_offline_notify", True))
             bo_download_only = bool(cfg.get("batch_offline_download_only", False))
+            bo_suffix_raw = cfg.get("batch_offline_suffix", "")
+            if isinstance(bo_suffix_raw, dict):
+                bo_suffix_raw = bo_suffix_raw.get("value") or bo_suffix_raw.get("title") or ""
+            bo_suffix = str(bo_suffix_raw or "").strip()
             bo_batch_size = max(1, min(100, int(cfg.get("batch_offline_batch_size", 85) or 85)))
             bo_cooldown = max(10, int(cfg.get("batch_offline_cooldown", 60) or 60))
 
@@ -446,6 +451,7 @@ class JavOrganizer(_PluginBase):
                                     cooldown=bo_cooldown,
                                     notify=bo_notify,
                                     download_only=bo_download_only,
+                                    suffix=bo_suffix,
                                 )
                         except Exception as boe:
                             logger.warning(f"[JavOrganizer] 启动 115 批量离线失败: {boe}")
@@ -459,6 +465,7 @@ class JavOrganizer(_PluginBase):
                         cooldown=bo_cooldown,
                         notify=bo_notify,
                         download_only=bo_download_only,
+                        suffix=bo_suffix,
                     )
 
     def get_state(self) -> bool:
@@ -6949,6 +6956,7 @@ class JavOrganizer(_PluginBase):
         cooldown: int = 60,
         wait_timeout: int = 3600,
         download_only: Optional[bool] = None,
+        suffix: Optional[str] = None,
     ) -> Dict[str, Any]:
         mgr = getattr(self, "_batch_offline", None) or self._build_batch_offline_manager()
         self._batch_offline = mgr
@@ -6976,12 +6984,14 @@ class JavOrganizer(_PluginBase):
             if act == "import":
                 return {"success": True, "imported": imported, "status": mgr.get_status()}
             dl_only = bool((self._config or {}).get("batch_offline_download_only", False)) if download_only is None else bool(download_only)
+            suf_val = str((self._config or {}).get("batch_offline_suffix", "") or "").strip() if suffix is None else str(suffix or "").strip()
             res = mgr.start(
                 batch_size=batch_size,
                 cooldown=cooldown,
                 notify=notify,
                 wait_timeout=wait_timeout,
                 download_only=dl_only,
+                suffix=suf_val,
             )
             if imported is not None:
                 res["imported"] = imported
@@ -7979,8 +7989,9 @@ class JavOrganizer(_PluginBase):
                 _field("VTextarea", "batch_offline_links", "或直接粘贴离线链接（每行一条，可选）", md=12, rows=3, placeholder="ed2k://|file|...\nmagnet:?xt=urn:btih:..."),
             ),
             _row(
-                _field("VCombobox", "batch_offline_target_dir", "115 离线转存目录（可选）", md=6, items=dir_options, placeholder="留空默认与「入库入口 -> 115 转存监控目录」一致"),
-                _field("VTextField", "batch_offline_keywords", "关键词筛选（可选，逗号分隔）", md=6, placeholder="如：LTX,破解,中字（留空不筛选）"),
+                _field("VCombobox", "batch_offline_target_dir", "115 离线转存目录（可选）", md=4, items=dir_options, placeholder="留空默认与 115 监控目录一致（不存在自动创建）"),
+                _field("VCombobox", "batch_offline_suffix", "自动添加后缀（可选）", md=4, items=["LTX", "LTX-C", "UC", "U", "C", "4K"], clearable=True, placeholder="如 LTX（原文件缺后缀时自动补齐防入错库）"),
+                _field("VTextField", "batch_offline_keywords", "关键词筛选（可选，逗号分隔）", md=4, placeholder="如：LTX,破解,中字（留空不筛选）"),
             ),
             _row(
                 _field("VTextField", "batch_offline_batch_size", "每批链接数（1~100）", md=4, type="number"),
@@ -8687,6 +8698,7 @@ class JavOrganizer(_PluginBase):
             "batch_retranslate_reset_checkpoint": False,
             "batch_retranslate_run_once": False,
             "batch_offline_target_dir": "",
+            "batch_offline_suffix": "",
             "batch_offline_keywords": "",
             "batch_offline_links": "",
             "batch_offline_file": "",

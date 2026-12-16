@@ -22,7 +22,58 @@ except Exception:  # pragma: no cover
 
     logger = logging.getLogger("JavOrganizer")
 
-from .parser import parse_file
+from .parser import is_video_file, parse_file
+
+
+def normalize_suffix_tag(suffix: str) -> str:
+    """Normalize a user-supplied filename suffix tag such as 'ltx' or '-LTX-C' -> 'LTX' / 'LTX-C'."""
+    s = re.sub(r'[\\/:*?"<>|\s]+', "-", str(suffix or "").strip())
+    s = re.sub(r"-{2,}", "-", s).strip("-_")
+    if not s:
+        return ""
+    return "-".join(tok.upper() for tok in s.split("-") if tok.strip("-_"))
+
+
+def append_suffix_to_filename(filename: str, suffix: str) -> str:
+    """Append missing suffix tokens before file extension without duplicating existing tags."""
+    fn = str(filename or "").strip()
+    tag = normalize_suffix_tag(suffix)
+    if not fn or not tag:
+        return fn
+    dot = fn.rfind(".")
+    if 0 < dot < len(fn) - 1 and (len(fn) - dot) <= 10:
+        stem, ext = fn[:dot], fn[dot:]
+    else:
+        stem, ext = fn, ""
+    to_add: List[str] = []
+    for tok in tag.split("-"):
+        tok = tok.strip()
+        if not tok:
+            continue
+        if re.search(rf"(?:^|[-_.\s\[\(]){re.escape(tok)}(?:$|[-_.\s\]\)])", stem, re.I):
+            continue
+        if tok not in to_add:
+            to_add.append(tok)
+    if not to_add:
+        return fn
+    return f"{stem}-{'-'.join(to_add)}{ext}"
+
+
+def rewrite_ed2k_url_with_suffix(url: str, suffix: str) -> str:
+    """Rewrite the filename field of an ed2k link to include suffix (hash/size remain intact)."""
+    raw = str(url or "").strip()
+    tag = normalize_suffix_tag(suffix)
+    if not raw or not tag or not raw.lower().startswith("ed2k://"):
+        return raw
+    parts = raw.split("|")
+    if len(parts) < 6 or parts[1].lower() != "file":
+        return raw
+    orig_name = urllib.parse.unquote(parts[2])
+    new_name = append_suffix_to_filename(orig_name, tag)
+    if not new_name or new_name == orig_name:
+        return raw
+    parts[2] = urllib.parse.quote(new_name, safe=".-_()")
+    return "|".join(parts)
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -373,6 +424,7 @@ class BatchOfflineManager:
         notify: bool = True,
         wait_timeout: int = 3600,
         download_only: Optional[bool] = None,
+        suffix: Optional[str] = None,
     ) -> Dict[str, Any]:
         batch_size = max(1, min(100, int(batch_size or 85)))
         cooldown = max(10, int(cooldown or 60))
@@ -400,7 +452,7 @@ class BatchOfflineManager:
             _BO_RT["stop_event"] = stop_ev
             t = threading.Thread(
                 target=self._worker_loop,
-                args=(stop_ev, batch_size, cooldown, notify, wait_timeout, download_only),
+                args=(stop_ev, batch_size, cooldown, notify, wait_timeout, download_only, suffix),
                 name="JavOrganizerBatchOffline",
                 daemon=True,
             )
@@ -469,8 +521,11 @@ class BatchOfflineManager:
         return m.group(1).split("_", 1)[0]
 
     def _get_watch_cid(self, hdr: Dict[str, str], watch_dir: str) -> str:
+        norm = "/" + str(watch_dir or "/云下载").strip().strip("/")
+        if norm == "/":
+            return "0"
         r = requests.get(
-            f"https://webapi.115.com/files/getid?path={urllib.parse.quote(watch_dir)}",
+            f"https://webapi.115.com/files/getid?path={urllib.parse.quote(norm)}",
             headers=hdr,
             timeout=15,
         )
@@ -478,11 +533,150 @@ class BatchOfflineManager:
             raise RuntimeError(f"115 返回 HTTP {r.status_code}")
         data = r.json()
         cid = str(data.get("id") or "")
-        if not cid:
-            ec = data.get("errno") or data.get("errNo")
-            err = data.get("error") or data.get("error_msg") or json.dumps(data, ensure_ascii=False)[:120]
-            raise RuntimeError(f"读取监控目录失败 ({watch_dir}): err={ec} {err}")
-        return cid
+        if cid and cid != "0":
+            return cid
+
+        # Auto-create missing 115 target folder segment-by-segment
+        pid = "0"
+        cur_path = ""
+        for seg in norm.strip("/").split("/"):
+            cur_path += "/" + seg
+            rs = requests.get(
+                f"https://webapi.115.com/files/getid?path={urllib.parse.quote(cur_path)}",
+                headers=hdr,
+                timeout=15,
+            )
+            if rs.status_code in (403, 429):
+                raise RuntimeError(f"115 返回 HTTP {rs.status_code}")
+            js = rs.json()
+            sub_id = str(js.get("id") or "")
+            if sub_id and sub_id != "0":
+                pid = sub_id
+                continue
+            rm = requests.post(
+                "https://webapi.115.com/files/add",
+                data={"pid": pid, "cname": seg},
+                headers=hdr,
+                timeout=15,
+            )
+            if rm.status_code in (403, 429):
+                raise RuntimeError(f"创建 115 目录失败 HTTP {rm.status_code}")
+            jm = rm.json()
+            if jm.get("state") and jm.get("cid"):
+                pid = str(jm["cid"])
+                continue
+            rs2 = requests.get(
+                f"https://webapi.115.com/files/getid?path={urllib.parse.quote(cur_path)}",
+                headers=hdr,
+                timeout=15,
+            )
+            js2 = rs2.json()
+            sub_id2 = str(js2.get("id") or "")
+            if not sub_id2 or sub_id2 == "0":
+                ec = jm.get("errno") or jm.get("errNo") or js.get("errno")
+                err = jm.get("error") or jm.get("error_msg") or json.dumps(jm, ensure_ascii=False)[:120]
+                raise RuntimeError(f"创建或读取 115 目录失败 ({watch_dir}): err={ec} {err}")
+            pid = sub_id2
+        return pid
+
+    def _rename_batch_files_with_suffix(
+        self,
+        hdr: Dict[str, str],
+        cid: str,
+        batch_numbers: Set[str],
+        suffix: str,
+    ) -> int:
+        tag = normalize_suffix_tag(suffix)
+        targets = {str(n).upper().strip() for n in (batch_numbers or set()) if n}
+        if not tag or not targets or not cid:
+            return 0
+        try:
+            r = requests.get(
+                f"https://webapi.115.com/files?cid={cid}&limit=200&show_dir=1&o=user_ptime&asc=0",
+                headers=hdr,
+                timeout=20,
+            )
+            if r.status_code in (403, 429) or r.status_code != 200:
+                return 0
+            j = r.json()
+            if not j.get("state"):
+                return 0
+        except Exception as e:
+            logger.debug(f"[JavOrganizer] 批量离线后置改名列目录失败: {e}")
+            return 0
+
+        entries = j.get("data") or []
+        renames: Dict[str, str] = {}
+
+        def _collect_from_list(file_rows: List[Dict[str, Any]], parent_num: str = "") -> None:
+            existing_names = {str(x.get("n") or "") for x in file_rows if isinstance(x, dict)}
+            for x in file_rows:
+                if not isinstance(x, dict):
+                    continue
+                fid = str(x.get("fid") or "").strip()
+                fn = str(x.get("n") or "").strip()
+                if not fid or not fn or not is_video_file(fn):
+                    continue
+                p_fn = parse_file(fn)
+                f_num = p_fn.number.upper() if (p_fn and p_fn.number) else parent_num
+                if not f_num or f_num not in targets:
+                    continue
+                want = append_suffix_to_filename(fn, tag)
+                if want and want != fn and want not in existing_names and want not in renames.values():
+                    renames[fid] = want
+
+        _collect_from_list(entries)
+
+        sub_scanned = 0
+        for x in entries:
+            if sub_scanned >= 20:
+                break
+            if not isinstance(x, dict):
+                continue
+            fid = str(x.get("fid") or "").strip()
+            sub_cid = str(x.get("cid") or "").strip()
+            dname = str(x.get("n") or "").strip()
+            if fid or not sub_cid or sub_cid == str(cid):
+                continue
+            p_dir = parse_file(dname) if dname else None
+            dir_num = p_dir.number.upper() if (p_dir and p_dir.number) else ""
+            if dir_num and dir_num not in targets:
+                continue
+            sub_scanned += 1
+            try:
+                sr = requests.get(
+                    f"https://webapi.115.com/files?cid={sub_cid}&limit=100&show_dir=0",
+                    headers=hdr,
+                    timeout=15,
+                )
+                if sr.status_code == 200:
+                    sj = sr.json()
+                    if sj.get("state"):
+                        _collect_from_list(sj.get("data") or [], parent_num=dir_num)
+            except Exception:
+                continue
+
+        if not renames:
+            return 0
+
+        renamed_ok = 0
+        pairs = list(renames.items())
+        for off in range(0, len(pairs), 50):
+            chunk = pairs[off : off + 50]
+            try:
+                rr = requests.post(
+                    "https://webapi.115.com/files/batch_rename",
+                    data={f"files_new_name[{k}]": v for k, v in chunk},
+                    headers=hdr,
+                    timeout=20,
+                )
+                if rr.status_code == 200 and rr.json().get("state"):
+                    renamed_ok += len(chunk)
+            except Exception as re_err:
+                logger.debug(f"[JavOrganizer] 115 batch_rename 失败: {re_err}")
+        if renamed_ok > 0:
+            logger.info(f"[JavOrganizer] 批量离线后置补后缀 (-{tag}): 已重命名 {renamed_ok} 个云端文件")
+        return renamed_ok
 
     @staticmethod
     def _count_watch_items(hdr: Dict[str, str], cid: str) -> Optional[int]:
@@ -557,6 +751,7 @@ class BatchOfflineManager:
         notify: bool,
         wait_timeout: int,
         download_only: Optional[bool] = None,
+        suffix: Optional[str] = None,
     ) -> None:
         q = self._load_queue()
         items = q.get("items") or []
@@ -570,6 +765,11 @@ class BatchOfflineManager:
             if download_only is not None:
                 return bool(download_only)
             return bool((c or {}).get("batch_offline_download_only", False))
+
+        def _get_suffix(c: Optional[Dict[str, Any]]) -> str:
+            if suffix is not None:
+                return normalize_suffix_tag(suffix)
+            return normalize_suffix_tag(str((c or {}).get("batch_offline_suffix", "") or ""))
 
         try:
             # If resuming mid-queue with items still waiting in watch dir, wait drain first (skipped in download-only mode)
@@ -643,6 +843,7 @@ class BatchOfflineManager:
                 if not sp_json.get("state"):
                     raise RuntimeError(f"115 离线签名获取失败（CK 可能已失效）: {json.dumps(sp_json, ensure_ascii=False)[:150]}")
 
+                cur_suffix = _get_suffix(cfg)
                 form: List[Tuple[str, str]] = [
                     ("uid", uid),
                     ("sign", str(sp_json["sign"])),
@@ -650,7 +851,8 @@ class BatchOfflineManager:
                     ("wp_path_id", cid),
                 ]
                 for i, item in enumerate(batch):
-                    form.append((f"url[{i}]", item["url"]))
+                    sub_url = rewrite_ed2k_url_with_suffix(item["url"], cur_suffix) if cur_suffix else item["url"]
+                    form.append((f"url[{i}]", sub_url))
 
                 rpost = requests.post(
                     "https://115.com/web/lixian/?ct=lixian&ac=add_task_urls",
@@ -709,6 +911,13 @@ class BatchOfflineManager:
                         f"JavOrganizer 批量离线进度 ({state['next_index']}/{total})",
                         f"已完成第 {batch_no} 批，累计新建离线 {state['submitted']} 条，已存在 {state['already_in_115']} 条，115 剩余配额约 {max(0, surplus - len(batch))}。",
                     )
+
+                cur_suffix = _get_suffix(cfg)
+                if cur_suffix:
+                    batch_nums = {str(it.get("number") or "").upper().strip() for it in batch if it.get("number")}
+                    if _wait_stop(stop_ev, 5):
+                        return
+                    self._rename_batch_files_with_suffix(hdr, cid, batch_nums, cur_suffix)
 
                 dl_only_now = _is_dl_only(cfg)
                 if not dl_only_now:
