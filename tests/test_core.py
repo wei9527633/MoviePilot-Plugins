@@ -705,7 +705,7 @@ class TestNfoAndTranslator(unittest.TestCase):
         self.assertIn("VExpansionPanels", form_str)
         self.assertIn("VPathField", form_str)
         self.assertIn("qb_downloaders", form_str)
-        for tab_val in ("base_tab", "ingest_tab", "naming_tab", "scrape_ai_tab", "artwork_sub_tab", "external_tab", "mteam_tab", "tools_tab"):
+        for tab_val in ("base_tab", "ingest_tab", "naming_tab", "scrape_ai_tab", "artwork_sub_tab", "external_tab", "mteam_tab", "offline_tab", "tools_tab"):
             self.assertIn(tab_val, form_str)
         self.assertEqual(defaults["qb_downloaders"], [])
         self.assertEqual(defaults["_exp_artwork"], [0])
@@ -3214,7 +3214,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.4.1")
+        self.assertEqual(JavOrganizer.plugin_version, "1.4.2")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -3226,9 +3226,9 @@ class TestV140Enhancements(unittest.TestCase):
         form_str = str(form)
         for forbidden in ("JavAutoOrganizer", "javautoorganizer", "marvin", "/vol3", "/vol4", "艾薇"):
             self.assertNotIn(forbidden, form_str)
-        for tab in ("base_tab", "ingest_tab", "naming_tab", "scrape_ai_tab", "artwork_sub_tab", "external_tab", "mteam_tab", "tools_tab"):
+        for tab in ("base_tab", "ingest_tab", "naming_tab", "scrape_ai_tab", "artwork_sub_tab", "external_tab", "mteam_tab", "offline_tab", "tools_tab"):
             self.assertIn(tab, form_str)
-        for old_tab in ("qb_tab", "cloud115_tab", "offline_tab", "dedup_tab", "tgbot_tab"):
+        for old_tab in ("qb_tab", "cloud115_tab", "dedup_tab", "tgbot_tab"):
             self.assertNotIn(old_tab, form_str)
         for ctrl in ("extrafanart_enabled", "src_jav321", "dict_pack_enabled", "manual_rescrape_fill_missing", "tg_bot_token", "dedup_scan_dir"):
             self.assertIn(ctrl, form_str)
@@ -3387,6 +3387,104 @@ class TestV140Enhancements(unittest.TestCase):
             page_running = str(plugin.get_page())
             self.assertIn("手动整理入库进度", page_running)
             self.assertNotIn("plugin/JavOrganizer/dismiss_progress", page_running)
+
+    def test_v142_batch_offline_upload_and_standalone_tab(self):
+        import base64
+        import zipfile
+        from unittest.mock import patch
+        from javorganizer import JavOrganizer
+
+        with tempfile.TemporaryDirectory() as td:
+            dp = Path(td)
+            plugin = JavOrganizer.__new__(JavOrganizer)
+            plugin._enabled = True
+            plugin._config = {"target_storage": "u115"}
+            plugin._data_dir = dp
+            plugin._history_db = dp / "history.db"
+            plugin._init_history_db()
+            plugin._batch_offline = plugin._build_batch_offline_manager()
+
+            with patch.object(JavOrganizer, "_fetch_u115_dir_options", return_value=["/媒体库/小姐姐"]), \
+                 patch.object(JavOrganizer, "_fetch_qb_downloader_options", return_value=[]), \
+                 patch.object(JavOrganizer, "_fetch_storage_options", return_value=[{"title": "115网盘 (u115)", "value": "u115"}]):
+                form, defaults = plugin.get_form()
+
+            # Verify offline_tab is a standalone top-level VTab and uses VFileInput + VCombobox
+            tabs = []
+            offline_window = None
+            def _walk(node):
+                nonlocal offline_window
+                if isinstance(node, list):
+                    for item in node:
+                        _walk(item)
+                elif isinstance(node, dict):
+                    if node.get("component") == "VTab":
+                        tabs.append(node.get("props", {}).get("value"))
+                    if node.get("component") == "VWindowItem" and node.get("props", {}).get("value") == "offline_tab":
+                        offline_window = node
+                    for v in node.values():
+                        _walk(v)
+            _walk(form)
+            self.assertEqual(len(tabs), 9)
+            self.assertIn("offline_tab", tabs)
+            self.assertIsNotNone(offline_window)
+            ow_str = str(offline_window)
+            self.assertIn("VFileInput", ow_str)
+            self.assertIn("onUpdate:modelValue", ow_str)
+            self.assertIn("VCombobox", ow_str)
+            self.assertNotIn("VExpansionPanels", ow_str)
+            self.assertNotIn("VPathField", ow_str)
+            self.assertEqual(defaults.get("batch_offline_upload_b64"), "")
+            self.assertEqual(defaults.get("batch_offline_upload_name"), "")
+
+            # Save uploaded .txt file & verify path sanitization + listing
+            txt_raw = b"ed2k://|file|JUR-444.mp4|1000|111|/\ned2k://|file|SSIS-924.mp4|2000|222|/\n"
+            txt_b64 = "data:text/plain;base64," + base64.b64encode(txt_raw).decode("ascii")
+            saved_txt = plugin._save_uploaded_batch_offline_file("../../evil_path/my links.txt", txt_b64)
+            self.assertIsNotNone(saved_txt)
+            self.assertEqual(saved_txt.parent, dp / "uploads")
+            self.assertTrue(saved_txt.name.endswith(".txt"))
+            self.assertEqual(saved_txt.read_bytes(), txt_raw)
+
+            # Save uploaded .zip file & verify listing
+            zip_buf_path = dp / "tmp_src.zip"
+            with zipfile.ZipFile(zip_buf_path, "w") as zf:
+                zf.writestr("pack.txt", "ed2k://|file|ABF-399.mp4|3000|333|/\n")
+            zip_b64 = base64.b64encode(zip_buf_path.read_bytes()).decode("ascii")
+            saved_zip = plugin._save_uploaded_batch_offline_file("pack.zip", zip_b64)
+            self.assertIsNotNone(saved_zip)
+            listed = plugin._list_batch_offline_files()
+            self.assertIn(str(saved_txt), listed)
+            self.assertIn(str(saved_zip), listed)
+
+            # Oversized upload rejected
+            with self.assertRaises(ValueError):
+                plugin._save_uploaded_batch_offline_file("big.txt", base64.b64encode(b"a" * (20 * 1024 * 1024 + 1)).decode("ascii"))
+
+            # End-to-end init_plugin upload clears b64 blob and writes batch_offline_file
+            saved_cfgs = []
+            plugin._tg_bot = None
+            plugin._manual_rescrape_status = {"running": False}
+            plugin._batch_retranslate_status = {"running": False}
+            plugin.stop_service = lambda: None
+            plugin.update_config = lambda c, pid=None: saved_cfgs.append(dict(c))
+            plugin._send_plugin_notify = lambda *a, **kw: None
+            plugin.init_plugin(
+                {
+                    "enabled": True,
+                    "batch_offline_upload_name": "fresh_list.txt",
+                    "batch_offline_upload_b64": txt_b64,
+                    "_bo_upload_tip": "ready",
+                    "batch_offline_action": "none",
+                }
+            )
+            self.assertTrue(saved_cfgs)
+            last_cfg = saved_cfgs[-1]
+            self.assertEqual(last_cfg.get("batch_offline_upload_b64"), "")
+            self.assertEqual(last_cfg.get("batch_offline_upload_name"), "")
+            self.assertEqual(last_cfg.get("_bo_upload_tip"), "")
+            self.assertEqual(last_cfg.get("batch_offline_file"), str(dp / "uploads" / "fresh_list.txt"))
+            self.assertTrue(Path(last_cfg["batch_offline_file"]).is_file())
 
 
 if __name__ == "__main__":
