@@ -101,7 +101,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "JavOrganizer"
     plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、离线 SQLite 词典包、封面角标与剧照、4级字幕同步、Emby 多版本与去重清理、TG 机器人及 OneSTRM / Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.4.4"
+    plugin_version = "1.4.5"
     plugin_author = "town"
     author_url = "https://github.com/town"
     plugin_config_prefix = "javorganizer_"
@@ -257,6 +257,7 @@ class JavOrganizer(_PluginBase):
                     "keywords": str((self._config or {}).get("batch_offline_keywords", "") or ""),
                     "download_only": bool((self._config or {}).get("batch_offline_download_only", False)),
                     "suffix": str((self._config or {}).get("batch_offline_suffix", "") or "").strip(),
+                    "clean_junk": bool((self._config or {}).get("batch_offline_clean_junk", True)),
                 },
                 get_watch_dir=tg_watch_dir_fn,
                 get_logs=self._tg_get_logs,
@@ -399,6 +400,7 @@ class JavOrganizer(_PluginBase):
             bo_dedup = bool(cfg.get("batch_offline_dedup", True))
             bo_notify = bool(cfg.get("batch_offline_notify", True))
             bo_download_only = bool(cfg.get("batch_offline_download_only", False))
+            bo_clean_junk = bool(cfg.get("batch_offline_clean_junk", True))
             bo_suffix_raw = cfg.get("batch_offline_suffix", "")
             if isinstance(bo_suffix_raw, dict):
                 bo_suffix_raw = bo_suffix_raw.get("value") or bo_suffix_raw.get("title") or ""
@@ -452,6 +454,7 @@ class JavOrganizer(_PluginBase):
                                     notify=bo_notify,
                                     download_only=bo_download_only,
                                     suffix=bo_suffix,
+                                    clean_junk=bo_clean_junk,
                                 )
                         except Exception as boe:
                             logger.warning(f"[JavOrganizer] 启动 115 批量离线失败: {boe}")
@@ -466,6 +469,7 @@ class JavOrganizer(_PluginBase):
                         notify=bo_notify,
                         download_only=bo_download_only,
                         suffix=bo_suffix,
+                        clean_junk=bo_clean_junk,
                     )
 
     def get_state(self) -> bool:
@@ -6957,6 +6961,7 @@ class JavOrganizer(_PluginBase):
         wait_timeout: int = 3600,
         download_only: Optional[bool] = None,
         suffix: Optional[str] = None,
+        clean_junk: Optional[bool] = None,
     ) -> Dict[str, Any]:
         mgr = getattr(self, "_batch_offline", None) or self._build_batch_offline_manager()
         self._batch_offline = mgr
@@ -6985,6 +6990,7 @@ class JavOrganizer(_PluginBase):
                 return {"success": True, "imported": imported, "status": mgr.get_status()}
             dl_only = bool((self._config or {}).get("batch_offline_download_only", False)) if download_only is None else bool(download_only)
             suf_val = str((self._config or {}).get("batch_offline_suffix", "") or "").strip() if suffix is None else str(suffix or "").strip()
+            clean_val = bool((self._config or {}).get("batch_offline_clean_junk", True)) if clean_junk is None else bool(clean_junk)
             res = mgr.start(
                 batch_size=batch_size,
                 cooldown=cooldown,
@@ -6992,6 +6998,7 @@ class JavOrganizer(_PluginBase):
                 wait_timeout=wait_timeout,
                 download_only=dl_only,
                 suffix=suf_val,
+                clean_junk=clean_val,
             )
             if imported is not None:
                 res["imported"] = imported
@@ -8013,13 +8020,22 @@ class JavOrganizer(_PluginBase):
             {"component": "VDivider", "props": {"class": "my-3"}},
             {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "离线去重与通知选项（鼠标悬停 ? 可查看说明）"},
             _row(
-                _switch("batch_offline_ed2k_only", "仅提交 ed2k 链接", md=3, tip="过滤磁力只保留秒离线率更高的 ed2k"),
-                _switch("batch_offline_dedup", "包内 + 已有库双重去重", md=3, tip="包内按番号留最优版本并排除库内已入库影片"),
-                _switch("batch_offline_notify", "CK 失效 / 进度通知", md=3, tip="Cookie 失效、风控或离线完成时推送告警通知"),
+                _switch("batch_offline_ed2k_only", "仅提交 ed2k 链接", md=4, tip="过滤磁力只保留秒离线率更高的 ed2k"),
+                _switch("batch_offline_dedup", "包内 + 已有库双重去重", md=4, tip="包内按番号留最优版本并排除库内已入库影片"),
+                _switch("batch_offline_notify", "CK 失效 / 进度通知", md=4, tip="Cookie 失效、风控或离线完成时推送告警通知"),
+            ),
+            _row(
+                _switch(
+                    "batch_offline_clean_junk",
+                    "离线后清理广告垃圾",
+                    md=4,
+                    tip="提交后顺手将该批次伴生的 .url / .html / .lnk / 广告图与小广告片移入 115 回收站，保留正片与字幕",
+                    color="success",
+                ),
                 _switch(
                     "batch_offline_download_only",
                     "仅离线下载（不刮削）",
-                    md=3,
+                    md=4,
                     tip="仅分批提交 115 离线，不触发刮削扫描也不等待目录消化（按冷却间隔连续推）；建议上方转存目录填非监控目录（如 /离线下载）",
                     color="warning",
                 ),
@@ -8709,6 +8725,7 @@ class JavOrganizer(_PluginBase):
             "batch_offline_ed2k_only": True,
             "batch_offline_dedup": True,
             "batch_offline_notify": True,
+            "batch_offline_clean_junk": True,
             "batch_offline_download_only": False,
             "batch_offline_batch_size": 85,
             "batch_offline_cooldown": 60,

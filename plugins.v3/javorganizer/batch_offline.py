@@ -22,6 +22,7 @@ except Exception:  # pragma: no cover
 
     logger = logging.getLogger("JavOrganizer")
 
+from .cloud115 import is_junk_ad_file
 from .parser import is_video_file, parse_file
 
 
@@ -425,6 +426,7 @@ class BatchOfflineManager:
         wait_timeout: int = 3600,
         download_only: Optional[bool] = None,
         suffix: Optional[str] = None,
+        clean_junk: Optional[bool] = None,
     ) -> Dict[str, Any]:
         batch_size = max(1, min(100, int(batch_size or 85)))
         cooldown = max(10, int(cooldown or 60))
@@ -452,7 +454,7 @@ class BatchOfflineManager:
             _BO_RT["stop_event"] = stop_ev
             t = threading.Thread(
                 target=self._worker_loop,
-                args=(stop_ev, batch_size, cooldown, notify, wait_timeout, download_only, suffix),
+                args=(stop_ev, batch_size, cooldown, notify, wait_timeout, download_only, suffix, clean_junk),
                 name="JavOrganizerBatchOffline",
                 daemon=True,
             )
@@ -579,17 +581,18 @@ class BatchOfflineManager:
             pid = sub_id2
         return pid
 
-    def _rename_batch_files_with_suffix(
+    def _post_submit_process_files(
         self,
         hdr: Dict[str, str],
         cid: str,
         batch_numbers: Set[str],
-        suffix: str,
-    ) -> int:
+        suffix: str = "",
+        clean_junk: bool = False,
+    ) -> Tuple[int, int]:
         tag = normalize_suffix_tag(suffix)
         targets = {str(n).upper().strip() for n in (batch_numbers or set()) if n}
-        if not tag or not targets or not cid:
-            return 0
+        if (not tag and not clean_junk) or not cid:
+            return 0, 0
         try:
             r = requests.get(
                 f"https://webapi.115.com/files?cid={cid}&limit=200&show_dir=1&o=user_ptime&asc=0",
@@ -597,25 +600,38 @@ class BatchOfflineManager:
                 timeout=20,
             )
             if r.status_code in (403, 429) or r.status_code != 200:
-                return 0
+                return 0, 0
             j = r.json()
             if not j.get("state"):
-                return 0
+                return 0, 0
         except Exception as e:
-            logger.debug(f"[JavOrganizer] 批量离线后置改名列目录失败: {e}")
-            return 0
+            logger.debug(f"[JavOrganizer] 批量离线后置扫描目录失败: {e}")
+            return 0, 0
 
         entries = j.get("data") or []
+        deletes_by_pid: Dict[str, List[str]] = defaultdict(list)
+        junk_fids: Set[str] = set()
         renames: Dict[str, str] = {}
 
-        def _collect_from_list(file_rows: List[Dict[str, Any]], parent_num: str = "") -> None:
+        def _collect_from_list(parent_cid: str, file_rows: List[Dict[str, Any]], parent_num: str = "") -> None:
             existing_names = {str(x.get("n") or "") for x in file_rows if isinstance(x, dict)}
             for x in file_rows:
                 if not isinstance(x, dict):
                     continue
                 fid = str(x.get("fid") or "").strip()
                 fn = str(x.get("n") or "").strip()
-                if not fid or not fn or not is_video_file(fn):
+                if not fid or not fn:
+                    continue
+                raw_sz = x.get("s")
+                try:
+                    sz = int(raw_sz) if raw_sz is not None else None
+                except Exception:
+                    sz = None
+                if clean_junk and is_junk_ad_file(fn, size=sz):
+                    junk_fids.add(fid)
+                    deletes_by_pid[str(parent_cid)].append(fid)
+                    continue
+                if not tag or not targets or not is_video_file(fn):
                     continue
                 p_fn = parse_file(fn)
                 f_num = p_fn.number.upper() if (p_fn and p_fn.number) else parent_num
@@ -625,7 +641,7 @@ class BatchOfflineManager:
                 if want and want != fn and want not in existing_names and want not in renames.values():
                     renames[fid] = want
 
-        _collect_from_list(entries)
+        _collect_from_list(str(cid), entries)
 
         sub_scanned = 0
         for x in entries:
@@ -640,7 +656,7 @@ class BatchOfflineManager:
                 continue
             p_dir = parse_file(dname) if dname else None
             dir_num = p_dir.number.upper() if (p_dir and p_dir.number) else ""
-            if dir_num and dir_num not in targets:
+            if dir_num and targets and dir_num not in targets:
                 continue
             sub_scanned += 1
             try:
@@ -652,15 +668,33 @@ class BatchOfflineManager:
                 if sr.status_code == 200:
                     sj = sr.json()
                     if sj.get("state"):
-                        _collect_from_list(sj.get("data") or [], parent_num=dir_num)
+                        _collect_from_list(sub_cid, sj.get("data") or [], parent_num=dir_num)
             except Exception:
                 continue
 
-        if not renames:
-            return 0
+        deleted_ok = 0
+        for pid_k, fids in deletes_by_pid.items():
+            for off in range(0, len(fids), 50):
+                chunk = fids[off : off + 50]
+                payload: Dict[str, str] = {"pid": pid_k, "ignore_warn": "1"}
+                for idx_f, fid_v in enumerate(chunk):
+                    payload[f"fid[{idx_f}]"] = fid_v
+                try:
+                    rd = requests.post(
+                        "https://webapi.115.com/rb/delete",
+                        data=payload,
+                        headers=hdr,
+                        timeout=20,
+                    )
+                    if rd.status_code == 200 and rd.json().get("state"):
+                        deleted_ok += len(chunk)
+                except Exception as de_err:
+                    logger.debug(f"[JavOrganizer] 115 rb/delete 失败: {de_err}")
+        if deleted_ok > 0:
+            logger.info(f"[JavOrganizer] 批量离线后置清理广告垃圾: 已移入回收站 {deleted_ok} 个文件")
 
         renamed_ok = 0
-        pairs = list(renames.items())
+        pairs = [(k, v) for k, v in renames.items() if k not in junk_fids]
         for off in range(0, len(pairs), 50):
             chunk = pairs[off : off + 50]
             try:
@@ -676,6 +710,18 @@ class BatchOfflineManager:
                 logger.debug(f"[JavOrganizer] 115 batch_rename 失败: {re_err}")
         if renamed_ok > 0:
             logger.info(f"[JavOrganizer] 批量离线后置补后缀 (-{tag}): 已重命名 {renamed_ok} 个云端文件")
+        return renamed_ok, deleted_ok
+
+    def _rename_batch_files_with_suffix(
+        self,
+        hdr: Dict[str, str],
+        cid: str,
+        batch_numbers: Set[str],
+        suffix: str,
+    ) -> int:
+        renamed_ok, _ = self._post_submit_process_files(
+            hdr, cid, batch_numbers, suffix=suffix, clean_junk=False
+        )
         return renamed_ok
 
     @staticmethod
@@ -752,6 +798,7 @@ class BatchOfflineManager:
         wait_timeout: int,
         download_only: Optional[bool] = None,
         suffix: Optional[str] = None,
+        clean_junk: Optional[bool] = None,
     ) -> None:
         q = self._load_queue()
         items = q.get("items") or []
@@ -770,6 +817,11 @@ class BatchOfflineManager:
             if suffix is not None:
                 return normalize_suffix_tag(suffix)
             return normalize_suffix_tag(str((c or {}).get("batch_offline_suffix", "") or ""))
+
+        def _is_clean_junk(c: Optional[Dict[str, Any]]) -> bool:
+            if clean_junk is not None:
+                return bool(clean_junk)
+            return bool((c or {}).get("batch_offline_clean_junk", False))
 
         try:
             # If resuming mid-queue with items still waiting in watch dir, wait drain first (skipped in download-only mode)
@@ -913,11 +965,18 @@ class BatchOfflineManager:
                     )
 
                 cur_suffix = _get_suffix(cfg)
-                if cur_suffix:
+                cur_clean_junk = _is_clean_junk(cfg)
+                if cur_suffix or cur_clean_junk:
                     batch_nums = {str(it.get("number") or "").upper().strip() for it in batch if it.get("number")}
                     if _wait_stop(stop_ev, 5):
                         return
-                    self._rename_batch_files_with_suffix(hdr, cid, batch_nums, cur_suffix)
+                    self._post_submit_process_files(
+                        hdr,
+                        cid,
+                        batch_nums,
+                        suffix=cur_suffix,
+                        clean_junk=cur_clean_junk,
+                    )
 
                 dl_only_now = _is_dl_only(cfg)
                 if not dl_only_now:
