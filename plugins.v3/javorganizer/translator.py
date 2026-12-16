@@ -217,6 +217,7 @@ class Translator:
         plot_translate_mode: str = "follow_ai",
         dict_pack: Optional[Any] = None,
         custom_glossary: str = "",
+        dict_pack_skip_titles: bool = False,
     ):
         self.provider = (provider or "gemini").lower().strip()
         self.api_key = (api_key or "").strip()
@@ -231,6 +232,7 @@ class Translator:
         mode = (plot_translate_mode or "follow_ai").lower().strip()
         self.plot_translate_mode = mode if mode in ("follow_ai", "google", "off") else "follow_ai"
         self.dict_pack = dict_pack
+        self.dict_pack_skip_titles = bool(dict_pack_skip_titles)
         self.custom_glossary_entries = parse_custom_glossary(custom_glossary)
         self.last_ai_error: str = ""
 
@@ -255,7 +257,7 @@ class Translator:
         lines = [f"{s}->{d} #{n}" if n else f"{s}->{d}" for s, d, n in ordered]
         return "\n".join(lines)
 
-    def _extract_actress_glossary(self, actors: Optional[List[str]]) -> List[Tuple[str, str, str]]:
+    def _extract_actress_glossary(self, actors: Optional[List[Any]]) -> List[Tuple[str, str, str]]:
         """Lookup Chinese actress names from dict_pack before metadata actors are rewritten."""
         dp = getattr(self, "dict_pack", None)
         if not dp or not getattr(dp, "enabled", False) or not actors:
@@ -263,7 +265,7 @@ class Translator:
         out: List[Tuple[str, str, str]] = []
         seen: set[str] = set()
         for raw_name in actors:
-            orig = str(raw_name or "").strip()
+            orig = str(getattr(raw_name, "name", raw_name) or "").strip()
             if not orig or orig in seen:
                 continue
             seen.add(orig)
@@ -544,6 +546,8 @@ class Translator:
                     pass
 
     def _lookup_dict_title(self, text: str) -> str:
+        if getattr(self, "dict_pack_skip_titles", False):
+            return ""
         dp = getattr(self, "dict_pack", None)
         if dp and getattr(dp, "enabled", False) and text and text.strip():
             try:

@@ -3214,7 +3214,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.4.8")
+        self.assertEqual(JavOrganizer.plugin_version, "1.4.9")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -4114,6 +4114,85 @@ class TestV140Enhancements(unittest.TestCase):
         self.assertIn("sakura_custom_glossary", form_str)
         self.assertIn("Sakura-GalTransl-14B-v3.8", form_str)
         self.assertEqual(defaults.get("sakura_custom_glossary"), "")
+
+    def test_v149_dict_pack_skip_titles_and_actorinfo_glossary(self):
+        from unittest.mock import MagicMock, patch
+        from javorganizer import JavOrganizer
+        from javorganizer.models import ActorInfo, JavMetadata
+        from javorganizer.translator import Translator
+
+        fake_dp = MagicMock()
+        fake_dp.enabled = True
+        fake_dp.lookup_actress.side_effect = lambda name: "桥本有菜" if name == "橋本ありな" else None
+        fake_dp.lookup_title.return_value = "旧7B词典缓存标题"
+
+        def fake_apply(m):
+            m.actors = [ActorInfo(name="桥本有菜")]
+            m.genres = ["单体作品"]
+            m.maker = "Idea Pocket"
+            return True
+
+        fake_dp.apply_to_metadata.side_effect = fake_apply
+
+        # With dict_pack_skip_titles=True, title lookup is bypassed -> calls AI with ActorInfo glossary injected
+        tr = Translator(
+            provider="sakura",
+            base_url="http://192.168.0.30:8080/v1",
+            dict_pack=fake_dp,
+            dict_pack_skip_titles=True,
+            use_mp_proxy=False,
+        )
+        seen_prompts = []
+
+        class FakeResp:
+            def __init__(self, txt):
+                self.status_code = 200
+                self._txt = txt
+                self.text = txt
+
+            def json(self):
+                return {"choices": [{"message": {"content": self._txt}}]}
+
+        class FakeSession:
+            def __init__(self):
+                self.trust_env = True
+
+            def post(self, url, json=None, headers=None, proxies=None, timeout=None):
+                seen_prompts.append(json["messages"][1]["content"])
+                return FakeResp("14B实时精译标题")
+
+            def close(self):
+                pass
+
+        meta = JavMetadata(
+            number="IPX-100",
+            title="橋本ありなの新作タイトル",
+            original_title="橋本ありなの新作タイトル",
+            actors=[ActorInfo(name="橋本ありな")],
+            genres=["単体作品"],
+            maker="アイデアポケット",
+        )
+        with patch("javorganizer.translator.requests.Session", return_value=FakeSession()):
+            out = tr.translate_metadata(meta)
+
+        self.assertEqual(out.title_zh, "14B实时精译标题")
+        self.assertEqual(out.actors[0].name, "桥本有菜")
+        self.assertEqual(out.genres, ["单体作品"])
+        self.assertEqual(out.maker, "Idea Pocket")
+        fake_dp.lookup_title.assert_not_called()
+        self.assertEqual(len(seen_prompts), 1)
+        self.assertIn("橋本ありな->桥本有菜 #女优名", seen_prompts[0])
+
+        # UI form includes dict_pack_skip_titles switch and defaults to False
+        plugin = JavOrganizer.__new__(JavOrganizer)
+        plugin._enabled = True
+        plugin._config = {"target_storage": "u115"}
+        with patch.object(JavOrganizer, "_fetch_u115_dir_options", return_value=["/媒体库/小姐姐"]), \
+             patch.object(JavOrganizer, "_fetch_qb_downloader_options", return_value=[]), \
+             patch.object(JavOrganizer, "_fetch_storage_options", return_value=[{"title": "115网盘 (u115)", "value": "u115"}]):
+            form, defaults = plugin.get_form()
+        self.assertIn("dict_pack_skip_titles", str(form))
+        self.assertIs(defaults.get("dict_pack_skip_titles"), False)
 
 
 if __name__ == "__main__":

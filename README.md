@@ -1,4 +1,4 @@
-# MoviePilot-Plugins — JavOrganizer (V1.4.8)
+# MoviePilot-Plugins — JavOrganizer (V1.4.9)
 
 专为 **MoviePilot v3** 打造的成人电影（JAV / 素人 / 无码 / FC2 / 国产传媒）全自动识别、多源聚合刮削、AI 中文翻译、封面裁切角标、字幕同步、**本地 / 115 双存储分流整理**与 Emby / OneSTRM 联动插件。
 
@@ -25,14 +25,19 @@ https://github.com/wei9527633/MoviePilot-Plugins/
 
 ## 二、版本更新日志
 
-### V1.4.8（当前版本）
+### V1.4.9（当前版本）
+- **新增「跳过词典包标题」开关 & 修复 `ActorInfo` 女优名动态注入**：
+  1. 在「刮削与翻译 → 离线翻译词典包」新增 **「跳过词典包标题」**（`dict_pack_skip_titles`）开关：保留离线词典中质量极高且全库统一的 **女优名 / 分类标签 / 片商 / 厂牌** 4 张表，同时跳过其中的 7B 标题表，让全部标题与剧情简介 100% 交由当前 AI 引擎（如本地 `Sakura-GalTransl-14B-v3.8`）实时精译。
+  2. 修复 `_extract_actress_glossary` 对真实 `ActorInfo` 对象 `.name` 属性的读取，确保刮削链与重译链都能准确把词典里的规范女优中文名动态注入 Sakura `[Glossary]`。
+
+<details>
+<summary>展开查看历史版本更新日志（V1.0.0 ~ V1.4.8）</summary>
+
+### V1.4.8
 - **Sakura 翻译质量专项增强（动态 JAV 术语表 + 女优中文名注入 + 14B 预设）**：
   1. **动态命中式 JAV 术语表**：内置近 80 条高频 JAV 专用术语与日式惯用语，仅在当前标题/简介中实际命中的词条才会动态注入 Sakura `[Glossary]`，在不浪费上下文的前提下显著减少字面直译与漏词误译。
   2. **离线词典女优中文名自动注入**：在元数据翻译与批量重译阶段，提前从 `dict_pack.db` 提取日文女优名对应的规范简体中文译名写入术语表，确保标题与剧情简介里的女优姓名翻译统一准确。
   3. **14B 模型预设与自定义术语表**：`AI 模型` 预设新增 `Sakura-GalTransl-14B-v3.8`；设置页新增「Sakura 自定义术语表（可选）」多行输入框，支持 `原文->译文 #备注` 或 `=` 格式按个人偏好随时补充或覆盖内置词条。
-
-<details>
-<summary>展开查看历史版本更新日志（V1.0.0 ~ V1.4.7）</summary>
 
 ### V1.4.7
 - **新增 Sakura / GalTransl 本地日译中模型原生适配（支持 Mac / PC 局域网 `llama.cpp` 部署）**：

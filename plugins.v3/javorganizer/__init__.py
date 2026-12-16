@@ -101,7 +101,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "JavOrganizer"
     plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、离线 SQLite 词典包、封面角标与剧照、4级字幕同步、Emby 多版本与去重清理、TG 机器人及 OneSTRM / Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.4.8"
+    plugin_version = "1.4.9"
     plugin_author = "town"
     author_url = "https://github.com/town"
     plugin_config_prefix = "javorganizer_"
@@ -199,6 +199,7 @@ class JavOrganizer(_PluginBase):
             plot_translate_mode=str(cfg.get("plot_translate_mode", "follow_ai") or "follow_ai"),
             dict_pack=self._dict_pack,
             custom_glossary=str(cfg.get("sakura_custom_glossary", "") or ""),
+            dict_pack_skip_titles=bool(cfg.get("dict_pack_skip_titles", False)),
         )
         self._sub_finder = SubtitleFinder(
             local_sub_dir=str(cfg.get("local_sub_dir", "") or "").strip(),
@@ -7687,9 +7688,10 @@ class JavOrganizer(_PluginBase):
                             {"component": "VDivider", "props": {"class": "my-3"}},
                             {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "词典同步开关（鼠标悬停 ? 可查看说明）"},
                             _row(
-                                _switch("dict_pack_enabled", "启用离线翻译词典包", md=4, tip="开启后离线毫秒级转换女优名、分类标签、片商、厂牌与缓存标题"),
-                                _switch("dict_pack_auto_update", "每24小时自动检查更新", md=4, tip="每 24 小时比对上游 version.txt 与 SHA-256 增量更新"),
-                                _switch("dict_pack_sync_now", "保存后立即拉取/更新", md=4, tip="保存配置后立刻触发一次词典同步", color="success"),
+                                _switch("dict_pack_enabled", "启用离线翻译词典包", md=3, tip="开启后离线毫秒级转换女优名、分类标签、片商、厂牌与缓存标题"),
+                                _switch("dict_pack_skip_titles", "跳过词典包标题", md=3, tip="仅用词典包中文化女优/分类标签/片商/厂牌，标题全部交由当前 AI（如本地 14B）实时精译"),
+                                _switch("dict_pack_auto_update", "每24小时自动检查更新", md=3, tip="每 24 小时比对上游 version.txt 与 SHA-256 增量更新"),
+                                _switch("dict_pack_sync_now", "保存后立即拉取/更新", md=3, tip="保存配置后立刻触发一次词典同步", color="success"),
                             ),
                         ],
                     ),
@@ -8664,6 +8666,7 @@ class JavOrganizer(_PluginBase):
             "sakura_custom_glossary": "",
             "plot_translate_mode": "follow_ai",
             "dict_pack_enabled": False,
+            "dict_pack_skip_titles": False,
             "dict_pack_url": "",
             "dict_pack_auto_update": True,
             "dict_pack_sync_now": False,
