@@ -1,10 +1,18 @@
 import importlib.util
 import pathlib
+import sys
+import types
 import unittest
 
 
-MODULE = pathlib.Path(__file__).parents[2] / 'plugins.v3' / 'customsitelogin' / 'accounts.py'
-SPEC = importlib.util.spec_from_file_location('customsitelogin_accounts', MODULE)
+ROOT = pathlib.Path(__file__).parents[2]
+PACKAGE = 'customsitelogin_accounts_pkg'
+pkg = types.ModuleType(PACKAGE)
+pkg.__path__ = [str(ROOT / 'plugins.v3' / 'customsitelogin')]
+sys.modules[PACKAGE] = pkg
+
+MODULE = ROOT / 'plugins.v3' / 'customsitelogin' / 'accounts.py'
+SPEC = importlib.util.spec_from_file_location(PACKAGE + '.accounts', MODULE)
 accounts = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(accounts)
 

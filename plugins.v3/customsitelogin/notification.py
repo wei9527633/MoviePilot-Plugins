@@ -249,11 +249,17 @@ def format_chiphell_summary(day, uid, result, timestamp):
     return _wrap_summary_card(title, [format_chiphell_block(uid, result)], timestamp)
 
 
-def format_dian115_block(uid, result, reward_amount=None, before_points=None):
+def format_dian115_block(uid, result, reward_amount=None, before_points=None, label=None):
     """Format Dian115 (MADREEL) status block matching the clean summary card style."""
     result = result or {}
     uid_str = str(uid or result.get('uid') or '未知')
-    header = f'👤 颠影 MADREEL（UID {uid_str}）'
+    acct_label = str(label or '').strip()
+    if acct_label and uid_str not in acct_label and uid_str != '未知':
+        header = f'👤 {acct_label}（UID {uid_str}）'
+    elif acct_label:
+        header = f'👤 {acct_label}'
+    else:
+        header = f'👤 颠影 MADREEL（UID {uid_str}）'
     complete = bool(result.get('reward_confirmed'))
     if complete:
         status_text = '今日已完成'
@@ -295,10 +301,15 @@ def format_dian115_block(uid, result, reward_amount=None, before_points=None):
     return '\n'.join(lines)
 
 
-def format_dian115_summary(day, uid, result, timestamp, reward_amount=None, before_points=None):
+def format_dian115_summary(day, uid, result, timestamp, reward_amount=None, before_points=None, label=None):
     title = f'🎬 颠影签到汇总（{day}）'
-    block = format_dian115_block(uid, result, reward_amount=reward_amount, before_points=before_points)
+    block = format_dian115_block(uid, result, reward_amount=reward_amount, before_points=before_points, label=label)
     return _wrap_summary_card(title, [block], timestamp)
+
+
+def format_dian115_batch_summary(day, blocks, timestamp):
+    title = f'🎬 颠影签到汇总（{day}）'
+    return _wrap_summary_card(title, blocks, timestamp)
 
 
 def format_multi_site_summary(day, blocks, timestamp):

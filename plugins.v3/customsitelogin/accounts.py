@@ -177,7 +177,7 @@ def parse_site_cookie(value, site_id='sehuatang'):
                 or not cookie_value or any(ch in cookie_value for ch in '\r\n;')):
             raise ValueError('invalid manual cookie')
         domains = {
-            'sehuatang': '.sehuatang.net', 'chiphell': '.chiphell.com',
+            'sehuatang': '.sehuatang.org', 'chiphell': '.chiphell.com',
             'dian115': 'm.dian115.com',
         }
         if site_id not in domains:
@@ -187,8 +187,12 @@ def parse_site_cookie(value, site_id='sehuatang'):
             'path': '/', 'secure': True, 'httpOnly': False,
         })
     names = {item['name'] for item in cookies}
-    complete = ('portal_token' in names if site_id == 'dian115' else
-                any(name.endswith('_auth') and name[:-5] + '_saltkey' in names for name in names))
+    if site_id == 'chiphell':
+        from .chiphell import has_auth_cookie
+        complete = has_auth_cookie(cookies)
+    else:
+        complete = ('portal_token' in names if site_id == 'dian115' else
+                    any(name.endswith('_auth') and name[:-5] + '_saltkey' in names for name in names))
     if not complete:
         raise ValueError('manual cookie lacks a complete login session')
     return cookies
@@ -204,6 +208,28 @@ def manual_candidate(spec, now, site_id='sehuatang'):
         'label': spec['label'], 'updated_at': now.isoformat(),
         'cookies': parse_site_cookie(spec['manual_cookie'], site_id),
     }
+
+
+def cookiecloud_candidates(downloaded, domains, site_id, now):
+    """Convert only exact target-domain CookieCloud headers to safe candidates."""
+    if not isinstance(downloaded, dict):
+        return []
+    allowed = {str(domain).lstrip('.').lower() for domain in domains}
+    result = []
+    for raw_domain, header in downloaded.items():
+        domain = str(raw_domain or '').lstrip('.').lower()
+        if domain not in allowed or not isinstance(header, str):
+            continue
+        try:
+            cookies = parse_site_cookie(header, site_id)
+        except ValueError:
+            continue
+        result.append({
+            'label': 'MP CookieCloud 即时同步',
+            'updated_at': now.isoformat(),
+            'cookies': cookies,
+        })
+    return result
 
 
 def public_account(account):

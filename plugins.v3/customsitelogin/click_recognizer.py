@@ -7,7 +7,9 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-MODEL_PATH=Path('/config/custom-site-login/models/ppocrv5-mobile.onnx')
+BUNDLED_MODEL_PATH=Path(__file__).resolve().parent/'models'/'ppocrv5-mobile.onnx'
+LEGACY_MODEL_PATH=Path('/config/custom-site-login/models/ppocrv5-mobile.onnx')
+MODEL_PATH=BUNDLED_MODEL_PATH if BUNDLED_MODEL_PATH.exists() else LEGACY_MODEL_PATH
 MODEL_SHA256='5825fc7ebf84ae7a412be049820b4d86d77620f204a041697b0494669b1742c5'
 
 class ClickTextRecognizer:

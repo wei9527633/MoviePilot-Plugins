@@ -28,23 +28,48 @@ def stamp(value):
 def snapshot_cookies(data, now, domains):
     """Return unexpired cookies for exact target domains from one decrypted upload."""
     cookies = {}
-    for items in data.get('cookie_data', {}).values():
+    for items in (data.get('cookie_data') or {}).values():
         if not isinstance(items, list):
             continue
         for c in items:
-            domain = (c.get('domain') or '').lstrip('.').lower()
-            if domain not in domains or not c.get('name') or not c.get('value'):
+            if not isinstance(c, dict):
                 continue
-            if c.get('expirationDate') and float(c['expirationDate']) < now.timestamp():
+            raw_domain = c.get('domain')
+            if not isinstance(raw_domain, str) or raw_domain.lstrip('.').lower() not in domains:
                 continue
-            cookies[(c['name'], c['domain'], c.get('path') or '/')] = dict(c)
+            if not all(isinstance(c.get(key), str) and c[key] for key in ('name', 'value')):
+                continue
+            expires = c.get('expirationDate')
+            try:
+                if expires not in (None, '', 0, -1) and not float(expires) > now.timestamp():
+                    continue
+            except (ValueError, TypeError, OverflowError):
+                continue
+            domain = raw_domain.lower()
+            if c.get('hostOnly') is True:
+                domain = domain.lstrip('.')
+            elif c.get('hostOnly') is False:
+                domain = '.' + domain.lstrip('.')
+            cookies[(c['name'], domain, c.get('path') or '/')] = dict(c, domain=domain)
     return list(cookies.values())
 
 
 def cookies_complete(cookies, domains):
+    if domains == SITES['chiphell']['domains']:
+        return chiphell.has_auth_cookie(cookies)
+    if domains == dian115.DOMAINS:
+        return any(dian115.is_portal_token(c) for c in cookies)
     names = {c['name'] for c in cookies}
-    return ('portal_token' in names if 'm.dian115.com' in domains else
-            any(n.endswith('_auth') and n[:-5] + '_saltkey' in names for n in names))
+    return any(n.endswith('_auth') and n[:-5] + '_saltkey' in names for n in names)
+
+
+def distinct_dian_candidates(rows, seen):
+    """Do not run the browser again for the same MADREEL login token."""
+    for row in rows:
+        token = frozenset(c['value'] for c in row['cookies'] if dian115.is_portal_token(c))
+        if token and token not in seen:
+            seen.add(token)
+            yield row
 
 
 def load_candidates(specs, cookie_root, decrypt, now, domains):
@@ -56,6 +81,9 @@ def load_candidates(specs, cookie_root, decrypt, now, domains):
             if not re.fullmatch(r'[a-zA-Z0-9]{5,128}', key):
                 raise ValueError('invalid key')
             path = cookie_root / (key + '.json')
+            if not path.is_file():
+                errors.append({'source': label, 'reason': 'snapshot_missing'})
+                continue
             container = json.loads(path.read_text())
             data = decrypt(container['encrypted'], key, spec['password'])
             when = stamp(data['update_time']) if data.get('update_time') else datetime.fromtimestamp(path.stat().st_mtime, TZ)
@@ -63,6 +91,12 @@ def load_candidates(specs, cookie_root, decrypt, now, domains):
                 raise ValueError('future timestamp')
             cookies = snapshot_cookies(data, now, domains)
             if not cookies_complete(cookies, domains):
+                if domains == SITES['chiphell']['domains']:
+                    errors.append({'source': label, 'reason': 'chiphell_auth_missing' if cookies else 'chiphell_no_cookies'})
+                    continue
+                if domains == dian115.DOMAINS:
+                    errors.append({'source': label, 'reason': 'dian_missing_portal_token' if cookies else 'dian_no_cookies'})
+                    continue
                 raise ValueError('missing complete login cookies')
             candidates.append({'label': label, 'updated_at': when.isoformat(), 'cookies': cookies})
         except Exception as exc:
@@ -110,9 +144,51 @@ class _Cancelled(RuntimeError):
 class _AccountRejected(RuntimeError):
     pass
 
+
+class _UidMismatch(_AccountRejected):
+    pass
+
+
 class _ResponseRejected(RuntimeError):
     """A response already recorded using a sanitized HTTP/category code."""
     pass
+
+
+def _site_session(session, origin, cookies, proxies):
+    session.trust_env = False
+    session.proxies.update(proxies or {})
+    session.headers.update({'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36',
+                            'Accept-Language': 'zh-CN,zh;q=0.9', 'Referer': origin})
+    for c in cookies:
+        session.cookies.set(c['name'], c['value'], domain=c['domain'], path=c.get('path') or '/', secure=bool(c.get('secure')))
+
+
+def check_chiphell_profile(candidates, expected_uid, *, session_factory=requests.Session, should_stop=lambda: False, proxies=None):
+    attempts = []
+    for index, candidate in enumerate(candidates):
+        if should_stop():
+            return {'status': 'cancelled', 'attempts': attempts}
+        try:
+            with session_factory() as session:
+                _site_session(session, chiphell.ORIGIN, candidate['cookies'], proxies)
+                response = session.get(chiphell.ORIGIN + chiphell.OWN_PROFILE_PATH, timeout=(5, 10), allow_redirects=False)
+                if should_stop():
+                    return {'status': 'cancelled', 'attempts': attempts}
+                if response.status_code != 200:
+                    reason = f'HTTP_{response.status_code}'
+                elif len(response.content) > 2 * 1024 * 1024:
+                    reason = 'ResponseTooLarge'
+                elif not (uid := chiphell.parse_own_profile_uid(response.content)):
+                    reason = 'profile_not_verified'
+                elif expected_uid and uid != expected_uid:
+                    reason = 'uid_mismatch'
+                else:
+                    return {'status': 'profile_verified', 'logged_in': True, 'uid': uid,
+                            'source_label': candidate['label'], 'attempts': attempts, '_candidate_index': index}
+        except Exception as exc:
+            reason = type(exc).__name__
+        attempts.append({'source': candidate['label'], 'status': reason})
+    return {'status': 'failed', 'attempts': attempts}
 
 
 def run_check(site_id, candidates, expected_uid, now, previous=None, session_factory=requests.Session,
@@ -141,7 +217,7 @@ def run_check(site_id, candidates, expected_uid, now, previous=None, session_fac
             return None
         return value - old[field] if isinstance(value, int) and isinstance(old.get(field), int) else None
 
-    for candidate in candidates:
+    for index, candidate in enumerate(candidates):
         origin = adapter.ORIGIN
         if site_id == 'sehuatang':
             origin = adapter.origin_for_cookies(candidate['cookies'])
@@ -150,12 +226,7 @@ def run_check(site_id, candidates, expected_uid, now, previous=None, session_fac
         try:
             check_running()
             with session_factory() as session:
-                session.trust_env = False
-                session.proxies.update(proxies or {})
-                session.headers.update({'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36',
-                                        'Accept-Language': 'zh-CN,zh;q=0.9', 'Referer': origin})
-                for c in candidate['cookies']:
-                    session.cookies.set(c['name'], c['value'], domain=c['domain'], path=c.get('path') or '/', secure=bool(c.get('secure')))
+                _site_session(session, origin, candidate['cookies'], proxies)
                 pages = []
                 for path in paths:
                     check_running()
@@ -168,14 +239,16 @@ def run_check(site_id, candidates, expected_uid, now, previous=None, session_fac
                             if kind:failure['response_error']=kind
                             attempts.append(failure)
                             raise _ResponseRejected()
-                        if site_id=='chiphell':attempts.append({'source':candidate['label'],'status':'HTTP_'+str(response.status_code) if response.status_code!=200 else 'ResponseTooLarge'})
+                        if site_id == 'chiphell':
+                            attempts.append({'source': candidate['label'], 'status': 'HTTP_' + str(response.status_code) if response.status_code != 200 else 'ResponseTooLarge'})
+                            raise _ResponseRejected()
                         raise ValueError('invalid HTTP response')
                     parsed = adapter.parse_page(response.content)
                     parsed_uid = str(parsed.get('uid') or '')
-                    if (not parsed['logged_in'] or not parsed_uid.isdigit()
-                            or parsed_uid == '0'
-                            or candidate_uid and parsed_uid != candidate_uid):
+                    if not parsed['logged_in'] or not parsed_uid.isdigit() or parsed_uid == '0':
                         raise _AccountRejected()
+                    if candidate_uid and parsed_uid != candidate_uid:
+                        raise _UidMismatch()
                     candidate_uid = candidate_uid or parsed_uid
                     verified.update(logged_in=True, uid=candidate_uid, source_label=candidate['label'],
                                     source_update=candidate['updated_at'], status='unconfirmed')
@@ -188,7 +261,9 @@ def run_check(site_id, candidates, expected_uid, now, previous=None, session_fac
                 check_running()
                 result = fresh(ended)
                 result.update(verified, **evidence)
-                result['reward_check_complete']=True
+                result['reward_check_complete'] = True
+                if site_id == 'chiphell':
+                    result['_candidate_index'] = index
                 field = SITES[site_id]['balance_field']
                 result['balance_change'] = balance_change(result.get(field), actual_uid=candidate_uid)
                 result['total_change'] = balance_change(result.get('total'), 'total', candidate_uid)
@@ -199,20 +274,28 @@ def run_check(site_id, candidates, expected_uid, now, previous=None, session_fac
                 return result
         except _Cancelled:
             return dict(fresh(), status='cancelled')
-        except _AccountRejected:
-            verified = {}
-            attempts.append({'source': candidate['label'], 'status': 'account_not_verified'})
+        except _AccountRejected as exc:
+            mismatch = isinstance(exc, _UidMismatch)
+            status = 'uid_mismatch' if mismatch else 'reward_page_unverified' if site_id == 'chiphell' and verified else 'account_not_verified'
+            if mismatch or site_id != 'chiphell':
+                verified = {}
+            attempts.append({'source': candidate['label'], 'status': status})
         except _ResponseRejected:
             pass
         except Exception as exc:
             attempts.append({'source': candidate['label'], 'status': type(exc).__name__})
         if verified and partial is None:
             partial = verified
+            if site_id == 'chiphell':
+                partial['_candidate_index'] = index
+                break
     result = fresh()
     if partial:
         result.update(partial, balance_change=balance_change(
             partial.get(SITES[site_id]['balance_field']), actual_uid=partial.get('uid')),
             total_change=balance_change(partial.get('total'), 'total', partial.get('uid')))
+        if site_id == 'chiphell':
+            result['reward_reason'] = 'reward_pages_unavailable'
         if site_id == 'sehuatang':
             result['money_change'] = result['balance_change']
     return result

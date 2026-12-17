@@ -32,7 +32,9 @@ def adapter(name):
 adapter('chiphell')
 sehuatang = adapter('sehuatang')
 sehuatang.origin_for_cookies = lambda cookies: 'https://example.test/'
-adapter('dian115')
+dian115 = adapter('dian115')
+dian115.is_portal_token = lambda cookie: cookie.get('name') == 'portal_token' and bool(cookie.get('value'))
+dian115.origin_matches_domain = lambda domain: str(domain or '').lstrip('.').lower() in ('m.dian115.com', 'dian115.com')
 spec = importlib.util.spec_from_file_location(
     PACKAGE + '.core', ROOT / 'plugins.v3' / 'customsitelogin' / 'core.py')
 core = importlib.util.module_from_spec(spec)
@@ -88,7 +90,7 @@ class IdentityTests(unittest.TestCase):
             'chiphell', self.candidates, '99', self.now,
             session_factory=Session)
         self.assertFalse(result['logged_in'])
-        self.assertEqual(result['attempts'][0]['status'], 'account_not_verified')
+        self.assertEqual(result['attempts'][0]['status'], 'uid_mismatch')
 
     def test_dian_cookiecloud_domain_and_portal_token_are_recognized(self):
         snapshot = {'cookie_data': {'https://m.dian115.com': [

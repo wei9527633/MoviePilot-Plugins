@@ -171,6 +171,29 @@ class NotificationTests(unittest.TestCase):
         self.assertIn('👤 颠影 MADREEL（UID 300001）', all_body)
         self.assertTrue(all_body.endswith('⏱️ 2026-12-17 09:45:00'))
 
+    def test_dian115_multi_account_batch_summary_card(self):
+        blocks = [
+            notification.format_dian115_block('300001', {
+                'logged_in': True, 'reward_confirmed': True,
+                'signin_confirmed': True, 'signin_reward_amount': 12,
+                'wheel_enabled': True, 'wheel_used': 20, 'wheel_limit': 20,
+                'wheel_award_today': 295, 'points_before': 1181, 'points': 1388,
+            }),
+            notification.format_dian115_block('300002', {
+                'logged_in': True, 'reward_confirmed': True,
+                'signin_confirmed': True, 'signin_reward_amount': 10,
+                'wheel_enabled': True, 'wheel_used': 20, 'wheel_limit': 20,
+                'wheel_award_today': 180, 'points_before': 500, 'points': 590,
+            }, label='小号'),
+        ]
+        title, body = notification.format_dian115_batch_summary(
+            '2026-12-17', blocks, '2026-12-17 09:45:00')
+        self.assertEqual(title, '🎬 颠影签到汇总（2026-12-17）')
+        self.assertIn('👤 颠影 MADREEL（UID 300001）', body)
+        self.assertIn('👤 小号（UID 300002）', body)
+        self.assertIn('━━━━━━━━━━━━━━━━━━━━━━', body)
+        self.assertTrue(body.endswith('⏱️ 2026-12-17 09:45:00'))
+
 
 if __name__ == '__main__':
     unittest.main()
