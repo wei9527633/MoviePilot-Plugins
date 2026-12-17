@@ -4494,6 +4494,99 @@ class TestV140Enhancements(unittest.TestCase):
             ]
             self.assertIsNone(fc2.scrape(client, "FC2-PPV-1312926"))
 
+    def test_v1413_reverse_actress_lookup_and_jp_title_recovery(self):
+        import gzip
+        import json
+        from unittest.mock import patch
+        from javorganizer.dict_pack import TranslationDictPack, sha256_key
+        from javorganizer.models import ActorInfo, JavMetadata, ParsedFile
+        from javorganizer.scrapers.engine import ScraperEngine
+        from javorganizer.translator import (
+            Translator,
+            _apply_actress_name_fallback,
+            _clean_sakura_masked_artifacts,
+            _fix_actress_romaji_tail,
+            to_simplified,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dp_dir = root / "dict_pack"
+            dp_dir.mkdir(parents=True, exist_ok=True)
+            with gzip.open(dp_dir / "actresses.json.gz", "wt", encoding="utf-8") as gf:
+                json.dump(
+                    {
+                        sha256_key("紗倉まな"): "纱仓真菜",
+                        sha256_key("涼森れむ"): "凉森玲梦",
+                        sha256_key("金谷うの"): "金谷宇乃",
+                        sha256_key("无关词"): "测试女优",
+                    },
+                    gf,
+                    ensure_ascii=False,
+                )
+            dp = TranslationDictPack(cache_dir=dp_dir, enabled=True)
+            recovered = dp.lookup_actresses_in_text(
+                ["朝から晩まで挿れっぱなし 紗倉まな", "涼森れむと過ごす青春"],
+                known_zh_actors=["纱仓真菜", "凉森玲梦"],
+            )
+            self.assertIn(("紗倉まな", "纱仓真菜", "女优名"), recovered)
+            self.assertIn(("涼森れむ", "凉森玲梦", "女优名"), recovered)
+            # Unmatched token not in known_zh_actors and not trailing kana should NOT trigger
+            self.assertFalse(any(x[0] == "无关词" for x in dp.lookup_actresses_in_text(["无关词出现在句首的标题"], known_zh_actors=["纱仓真菜"])))
+
+            # Translator._extract_actress_glossary recovers pairs from source_texts when actors are Chinese
+            tr = Translator(provider="sakura", base_url="http://192.168.0.30:8080/v1", dict_pack=dp, use_mp_proxy=False)
+            gl = tr._extract_actress_glossary(
+                [ActorInfo(name="纱仓真菜")],
+                source_texts=["巨根大乱交SP 紗倉まな", ""],
+            )
+            self.assertEqual(gl, [("紗倉まな", "纱仓真菜", "女优名")])
+            self.assertEqual(_fix_actress_romaji_tail("巨根大乱交SP 纱仓mana", gl), "巨根大乱交SP 纱仓真菜")
+            self.assertEqual(
+                to_simplified(_clean_sakura_masked_artifacts("新爱妻ダッチワイフ なまなかだし プレステージ専属")),
+                "新爱妻充气娃娃 无套中出 Prestige专属",
+            )
+
+            # ScraperEngine._aggregate prefers Japanese original_title from DMM over r18dev English
+            eng = ScraperEngine(cache_dir=root / "sc_cache", enabled_sources=["r18dev", "dmm", "javbus"])
+            r18_m = JavMetadata(number="ABP-135", title="120% Pussy Juice", original_title="120% Pussy Juice", source="r18dev")
+            dmm_m = JavMetadata(number="ABP-135", title="天然成分由来 乙都さきの汁 120%", original_title="天然成分由来 乙都さきの汁 120%", source="dmm")
+            agg = eng._aggregate("ABP-135", "censored", {"r18dev": r18_m, "dmm": dmm_m})
+            self.assertEqual(agg.original_title, "天然成分由来 乙都さきの汁 120%")
+
+            # ScraperEngine.fetch_japanese_metadata skips r18dev and returns DMM Japanese metadata
+            called_srcs = []
+            def fake_call_source(src, num):
+                called_srcs.append(src)
+                if src == "dmm":
+                    return dmm_m
+                return None
+
+            with patch.object(eng, "_call_source", side_effect=fake_call_source):
+                jp_meta = eng.fetch_japanese_metadata(ParsedFile(raw_name="ABP-135.mp4", number="ABP-135", category="censored"))
+            self.assertIsNotNone(jp_meta)
+            self.assertEqual(jp_meta.original_title, "天然成分由来 乙都さきの汁 120%")
+            self.assertNotIn("r18dev", called_srcs)
+
+            # Built-in actress fallback: simplified kanji+kana fallback + no-dict_pack glossary + meta.actors translation
+            self.assertEqual(
+                _apply_actress_name_fallback("擅长捉弄人的凉森小姐 凉森れむ", [("涼森れむ", "凉森玲梦", "女优名")]),
+                "擅长捉弄人的凉森小姐 凉森玲梦",
+            )
+            tr_no_dp = Translator(provider="sakura", base_url="http://127.0.0.1:8080")
+            gl_builtin = tr_no_dp._extract_actress_glossary(
+                [ActorInfo(name="涼森れむ")],
+                source_texts=["天然成分由来 芽森しずく汁120%"],
+            )
+            self.assertIn(("涼森れむ", "凉森玲梦", "女优名"), gl_builtin)
+            self.assertIn(("芽森しずく", "芽森雫", "女优名"), gl_builtin)
+            meta_actors = JavMetadata(
+                number="TEST-001",
+                actors=[ActorInfo(name="涼森れむ"), ActorInfo(name="あいだゆあ")],
+            )
+            tr_no_dp.apply_builtin_actress_names(meta_actors)
+            self.assertEqual([a.name for a in meta_actors.actors], ["凉森玲梦", "爱田由"])
+
 
 if __name__ == "__main__":
     unittest.main()

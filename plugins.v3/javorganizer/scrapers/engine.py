@@ -49,6 +49,7 @@ NOISE_GENRES = {
 
 
 _KANA_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff]")
+_CJK_OR_KANA_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
 
 
 def _is_japanese_collision_for_domestic(meta: JavMetadata) -> bool:
@@ -225,10 +226,22 @@ class ScraperEngine:
                     return val
             return None
 
-        merged.original_title = pick_first(["r18dev", "dmm", "mgstage", "jav321", "javbus", "avbase", "javmenu", "javgg", "fc2", "madou", "javdb"], "original_title") or ""
+        def pick_first_cjk(prio: List[str], attr: str):
+            for s in prio:
+                if s in results:
+                    val = getattr(results[s], attr, None)
+                    if isinstance(val, str) and val.strip() and _CJK_OR_KANA_RE.search(val):
+                        return val
+            for m in results.values():
+                val = getattr(m, attr, None)
+                if isinstance(val, str) and val.strip() and _CJK_OR_KANA_RE.search(val):
+                    return val
+            return pick_first(prio, attr)
+
+        merged.original_title = pick_first_cjk(["dmm", "r18dev", "mgstage", "jav321", "javbus", "avbase", "javmenu", "javgg", "fc2", "madou", "javdb"], "original_title") or ""
         merged.title = pick_first(["madou", "javdb", "javmenu", "r18dev", "dmm", "mgstage", "jav321", "javbus", "avbase", "javgg", "fc2"], "title") or merged.original_title
         merged.title_zh = pick_first(["madou", "javdb", "javmenu"], "title_zh") or ""
-        merged.plot = pick_first(["r18dev", "dmm", "mgstage", "jav321", "avbase", "javdb", "javbus", "javmenu", "madou"], "plot") or ""
+        merged.plot = pick_first_cjk(["r18dev", "dmm", "mgstage", "jav321", "avbase", "javdb", "javbus", "javmenu", "madou"], "plot") or ""
         if not merged.plot and category in ("censored", "amateur"):
             merged.plot = dmm.fetch_xcity_plot(self.client, number) or dmm.fetch_jav321_plot(self.client, number) or ""
         merged.release_date = pick_first(["r18dev", "dmm", "javdb", "javbus", "mgstage", "jav321", "javmenu", "javgg", "fc2", "madou", "avbase"], "release_date") or ""
@@ -399,3 +412,19 @@ class ScraperEngine:
         aggregated = self._aggregate(parsed.number, parsed.category, results, cover_check_cache=cover_check_cache)
         self.save_cache(aggregated)
         return aggregated
+
+    def fetch_japanese_metadata(self, parsed: ParsedFile) -> Optional[JavMetadata]:
+        """Try Japanese-native sources (skipping r18dev) to recover original Japanese title/plot."""
+        if not parsed or not parsed.number:
+            return None
+        enabled = set(self.enabled_sources or [])
+        for src in ("dmm", "javbus", "jav321", "mgstage", "avbase"):
+            if enabled and src not in enabled:
+                continue
+            meta = self._call_source(src, parsed.number)
+            if not meta:
+                continue
+            cand = (meta.original_title or meta.title or "").strip()
+            if cand and _CJK_OR_KANA_RE.search(cand):
+                return meta
+        return None

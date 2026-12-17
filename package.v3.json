@@ -2,11 +2,12 @@
   "JavOrganizer": {
     "name": "JavOrganizer",
     "description": "qB 与 115 转存双入口自动化：番号识别、多源刮削、Gemini 中文翻译、封面裁切水印、4级字幕同步、115 分流上传、OneSTRM 与 Emby 联动。",
-    "version": "1.4.12",
+    "version": "1.4.13",
     "icon": "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png",
     "author": "town",
     "level": 1,
     "history": {
+      "v1.4.13": "日文原标题回刮、重译女优词典反查与高频假名女优内置补全：1) 聚合与重译时优先保留日文/CJK 原标题，遇到 `r18dev` 纯英文源自动回刮 `dmm`/`javbus`/`jav321`/`mgstage`/`avbase` 日文标题，避免退化为 Google 英文机翻；2) 新增 `TranslationDictPack.lookup_actresses_in_text` 在重译阶段从原文反查日文->中文女优映射并支持日语助词切分，修复 `api_retranslate` 与 `run_batch_retranslate` 的女优术语表注入；3) 内置补全 `涼森れむ`、`芽森しずく`、`羽生アリサ`、`楓ふうあ`、`明日葉みつは`、`小宵こなん`、`葵いぶき`、`美乃すずめ`、`あいだゆあ` 等 25+ 高频缺失假名女优词条与 `BUILTIN_ACTRESS_ZH`，同步支持 `actors` 字段兜底与「简汉+假名」残留替换及 `ダッチワイフ`/`なまなかだし` 清理。",
       "v1.4.12": "翻译规则精修、115 广告清理增强与 24h 跳过冷却重试：1) 补全百余个繁体/日文新字体汉字到简体中文的映射并自动清理 `\ufffd` 乱码（避开女优常用名如 紬/咲/瑠），补充 DMM 圆圈遮罩符（`泥●`/`昏●`/`夜●`/`凌●`/`P○A`/`女○学生` 等）及 `プレステージ->Prestige` 等术语词条；2) 修复半音译女优罗马音尾缀（`纱仓mana->纱仓真菜`）、纯英文标题自动走 Google 兜底、短语连续重复退化折叠，以及假名/复读触发低温度采样重译并保持 Sakura 原生模板不回显指令；3) 增强 115 监控目录广告壳子清理（支持空格拆字繁体、裸域名、嵌套广告子目录及 `<50MB` 无番号宣传片）；4) `Cloud115Watcher.is_processed` 支持 `skipped_no_meta` 超过 24 小时自动允许重刮，并过滤 FC2 官方下架占位页避免入库假标题。",
       "v1.4.11": "AI 翻译规则与稳定性优化：默认启用 `ai_override_javdb_title` 强制对含外文/繁中源标题启用 AI 精译，并在 `translate_metadata` 链路注入全量女优中文名与动态 JAV 术语表。",
       "v1.4.10": "修复刮削入库顺序导致女优名未注入 Sakura 术语表的问题，并补全 DMM 屏蔽词库：1) 在 `_scrape_and_translate` 调用 `dict_pack.apply_to_metadata` 覆盖 `actors` 之前先提取原始日文女优名与规范中文名映射并透传给翻译器，确保 `佐々木あき`、`桜空もも` 等女优名被精确注入 `[Glossary]`；2) 新增模型译文残余原始女优名自动替换兜底，避免标题末尾残留日文假名；3) 内置 JAV 术语表补充 DMM 标题常见圆圈屏蔽词（`レ○プ->强奸`、`強●->强制`、`輪●->轮奸`、`犯●->侵犯`）及 `問題作品->争议话题大作`、`ギリモザ->极薄马赛克`。",

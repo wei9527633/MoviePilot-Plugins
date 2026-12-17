@@ -74,7 +74,7 @@ from .router import (
 from .scrapers import ScraperEngine
 from .subtitles import SUB_EXTS, SubtitleFinder, probe_video_duration_sec
 from .tg_bot import TgOfflineBot
-from .translator import DEFAULT_GEMINI_MODEL, Translator
+from .translator import DEFAULT_GEMINI_MODEL, Translator, _is_pure_english_text
 
 _RT = getattr(sys, "_javorganizer_runtime_locks", None)
 if not isinstance(_RT, dict):
@@ -101,7 +101,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "JavOrganizer"
     plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、离线 SQLite 词典包、封面角标与剧照、4级字幕同步、Emby 多版本与去重清理、TG 机器人及 OneSTRM / Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.4.12"
+    plugin_version = "1.4.13"
     plugin_author = "town"
     author_url = "https://github.com/town"
     plugin_config_prefix = "javorganizer_"
@@ -4095,6 +4095,38 @@ class JavOrganizer(_PluginBase):
             threading.Thread(target=_worker, args=(to_run,), daemon=True).start()
         return {"success": True, "count": len(launched), "items": launched}
 
+    def _prepare_retranslate_context(
+        self,
+        parsed: ParsedFile,
+        meta: JavMetadata,
+        src_title: str,
+    ) -> Tuple[str, List[Tuple[str, str, str]]]:
+        """Recover Japanese title/plot for pure-English caches and extract full actress glossary."""
+        cat = meta.category or parsed.category
+        actors_for_glossary: List[Any] = list(meta.actors or [])
+        if cat in ("censored", "amateur") and _is_pure_english_text(src_title):
+            jp_meta = self._scraper.fetch_japanese_metadata(parsed)
+            if jp_meta:
+                jp_title = (jp_meta.original_title or jp_meta.title or "").strip()
+                if jp_title and not _is_pure_english_text(jp_title):
+                    meta.original_title = jp_title
+                    meta.title = jp_title
+                    src_title = jp_title
+                jp_plot = (jp_meta.plot or "").strip()
+                if jp_plot and not _is_pure_english_text(jp_plot) and (not meta.plot or _is_pure_english_text(meta.plot)):
+                    meta.plot = jp_plot
+                if jp_meta.actors:
+                    actors_for_glossary = list(jp_meta.actors) + actors_for_glossary
+        actress_glossary = (
+            self._translator._extract_actress_glossary(
+                actors_for_glossary,
+                source_texts=[src_title, meta.plot or ""],
+            )
+            if cat != "domestic"
+            else []
+        )
+        return src_title, actress_glossary
+
     def api_retranslate(
         self,
         number: str,
@@ -4115,15 +4147,17 @@ class JavOrganizer(_PluginBase):
         old_title = meta.display_title
         src_title = meta.original_title or meta.title
         if parsed.category != "domestic":
+            src_title, actress_glossary = self._prepare_retranslate_context(parsed, meta, src_title)
             dp = getattr(self, "_dict_pack", None)
             if dp and dp.enabled:
                 dp.apply_to_metadata(meta)
+            self._translator.apply_builtin_actress_names(meta)
             if src_title:
-                meta.title_zh = self._translator.translate_text(src_title, kind="title") or meta.title_zh
+                meta.title_zh = self._translator.translate_text(src_title, kind="title", extra_glossary=actress_glossary) or meta.title_zh
             if getattr(self._translator, "plot_translate_mode", "follow_ai") == "off":
                 meta.plot_zh = ""
             elif meta.plot:
-                meta.plot_zh = self._translator.translate_plot(meta.plot) or meta.plot_zh
+                meta.plot_zh = self._translator.translate_plot(meta.plot, extra_glossary=actress_glossary) or meta.plot_zh
         self._scraper.save_cache(meta)
 
         use_stem = stem or parsed.output_stem
@@ -6778,11 +6812,7 @@ class JavOrganizer(_PluginBase):
                     continue
 
                 src_title = meta.original_title or meta.title or u_num
-                actress_glossary = (
-                    self._translator._extract_actress_glossary(list(meta.actors or []))
-                    if (meta.category or parsed.category) != "domestic"
-                    else []
-                )
+                src_title, actress_glossary = self._prepare_retranslate_context(parsed, meta, src_title)
                 title_zh, plot_zh, used_ai = self._translator.translate_title_and_plot(
                     src_title, meta.plot, fallback_google_on_block=True, extra_glossary=actress_glossary
                 )
@@ -6803,6 +6833,8 @@ class JavOrganizer(_PluginBase):
                 dp = getattr(self, "_dict_pack", None)
                 if parsed.category != "domestic" and dp and dp.enabled:
                     dp.apply_to_metadata(meta)
+                if parsed.category != "domestic":
+                    self._translator.apply_builtin_actress_names(meta)
                 meta.title_zh = title_zh
                 if getattr(self._translator, "plot_translate_mode", "follow_ai") == "off":
                     meta.plot_zh = ""

@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 from datetime import datetime
@@ -66,6 +67,11 @@ def _file_sha256(path: Path) -> str:
                 break
             h.update(chunk)
     return h.hexdigest().lower()
+
+
+_ACTRESS_TOKEN_SPLIT_RE = re.compile(r"[\s\u3000/・×＆&、。！？「」『』【】（）()《》<>～~….,!?:;\"']+")
+_ACTRESS_CJK_OR_KANA_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+_ACTRESS_KANA_RE = re.compile(r"[\u3040-\u30ff]")
 
 
 class TranslationDictPack:
@@ -613,6 +619,74 @@ class TranslationDictPack:
 
     def lookup_title(self, title: str) -> Optional[str]:
         return self._lookup("titles", title)
+
+    def lookup_actresses_in_text(
+        self,
+        texts: List[str],
+        known_zh_actors: Optional[List[str]] = None,
+    ) -> List[Tuple[str, str, str]]:
+        """Recover Japanese->Chinese actress pairs from source texts when metadata actors are already Chinese."""
+        if not self.enabled or not texts:
+            return []
+        self._ensure_db_ready()
+        conn = self._open_ro_db()
+        if conn is None:
+            return []
+        try:
+            known_zh_set = {
+                to_simplified(str(a)).strip()
+                for a in (known_zh_actors or [])
+                if a and str(a).strip()
+            }
+            candidates: List[str] = []
+            seen_tok: set[str] = set()
+            tail_tokens: set[str] = set()
+            for idx, txt in enumerate(texts):
+                if not txt or not str(txt).strip():
+                    continue
+                raw_toks = [
+                    t.strip()
+                    for t in _ACTRESS_TOKEN_SPLIT_RE.split(str(txt))
+                    if t and len(t.strip()) >= 2 and _ACTRESS_CJK_OR_KANA_RE.search(t)
+                ]
+                short_toks = [t for t in raw_toks if len(t) <= 10]
+                if idx == 0 and short_toks:
+                    tail_tokens.update(short_toks[-3:])
+                for t in raw_toks:
+                    if len(t) <= 10 and t not in seen_tok:
+                        seen_tok.add(t)
+                        candidates.append(t)
+                    # Also extract prefix/suffix stems bounded by Japanese particles (e.g. "涼森れむと過ごす青春")
+                    if len(t) > 3:
+                        for k in range(2, min(len(t), 9)):
+                            if t[k] in "とのがをにへではもちゃんさん":
+                                sub = t[:k]
+                                if _ACTRESS_CJK_OR_KANA_RE.search(sub) and sub not in seen_tok:
+                                    seen_tok.add(sub)
+                                    candidates.append(sub)
+                            if t[k - 1] in "とのがをにへではも":
+                                sub2 = t[k : k + 8]
+                                if 2 <= len(sub2) <= 8 and _ACTRESS_CJK_OR_KANA_RE.search(sub2) and sub2 not in seen_tok:
+                                    seen_tok.add(sub2)
+                                    candidates.append(sub2)
+
+            out: List[Tuple[str, str, str]] = []
+            for tok in candidates:
+                zh_name = self._query_with_conn(conn, "actresses", tok)
+                if not zh_name or zh_name == tok:
+                    continue
+                zh_simp = to_simplified(zh_name).strip()
+                if not zh_simp or zh_simp == tok:
+                    continue
+                in_known = zh_simp in known_zh_set
+                is_tail_kana = (
+                    tok in tail_tokens and len(tok) >= 3 and bool(_ACTRESS_KANA_RE.search(tok))
+                )
+                if in_known or is_tail_kana:
+                    out.append((tok, zh_simp, "女优名"))
+            return out
+        finally:
+            conn.close()
 
     @staticmethod
     def _translate_unique_list(items: List[str], lookup_fn) -> Tuple[List[str], bool]:

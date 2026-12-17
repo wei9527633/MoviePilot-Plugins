@@ -140,7 +140,7 @@ SAKURA_BUILTIN_GLOSSARY: List[Tuple[str, str, str]] = [
     ("キャスト", "阵容", ""),
     ("しまぱん", "条纹内裤", ""),
     ("ダッチワイフ", "充气娃娃", ""),
-    ("楓ふうあ", "枫风羽", "女优名"),
+    ("楓ふうあ", "枫富爱", "女优名"),
     ("楓カレン", "枫花怜", "女优名"),
     ("輝月あんり", "辉月杏里", "女优名"),
     ("ひなたまりん", "日向真凛", "女优名"),
@@ -150,7 +150,38 @@ SAKURA_BUILTIN_GLOSSARY: List[Tuple[str, str, str]] = [
     ("問題作", "争议大作", ""),
     ("ギリモザ", "极薄马赛克", ""),
     ("プレステージ", "Prestige", "厂商"),
+    ("なまなかだし", "无套中出", ""),
+    ("あいだゆあ", "爱田由", "女优名"),
+    ("涼森れむ", "凉森玲梦", "女优名"),
+    ("芽森しずく", "芽森雫", "女优名"),
+    ("羽生アリサ", "羽生亚里沙", "女优名"),
+    ("羽生ありさ", "羽生亚里沙", "女优名"),
+    ("明日葉みつは", "明日叶三叶", "女优名"),
+    ("小宵こなん", "小宵虎南", "女优名"),
+    ("葵いぶき", "葵伊吹", "女优名"),
+    ("美乃すずめ", "美乃雀", "女优名"),
+    ("うんぱい", "Unpai", "女优名"),
+    ("一ノ瀬アメリ", "一之濑亚美莉", "女优名"),
+    ("夏希まろん", "夏希栗", "女优名"),
+    ("水咲ローラ", "水咲萝拉", "女优名"),
+    ("愛乃なみ", "爱乃娜美", "女优名"),
+    ("設楽ゆうひ", "设乐夕日", "女优名"),
+    ("朝日奈るみな", "朝日奈留美奈", "女优名"),
+    ("天音まひな", "天音真比奈", "女优名"),
+    ("さくらゆら", "樱由罗", "女优名"),
+    ("月野江すい", "月野江翠", "女优名"),
+    ("女神ジュン", "女神纯", "女优名"),
+    ("みなと羽琉", "凑羽琉", "女优名"),
+    ("美ノ嶋めぐり", "美之岛惠理", "女优名"),
+    ("柚月ひまわり", "柚月向日葵", "女优名"),
+    ("藤咲エレン", "藤咲艾伦", "女优名"),
 ]
+
+BUILTIN_ACTRESS_ZH: Dict[str, str] = {
+    src: dst for src, dst, note in SAKURA_BUILTIN_GLOSSARY if note == "女优名"
+}
+# 仅精确匹配演员名，不放入标题子串术语表以免误伤日文「巡り」
+BUILTIN_ACTRESS_ZH["めぐり"] = "藤浦惠"
 
 _AI_REFUSAL_RE = re.compile(
     r"(?:抱歉.{0,12}(?:无法|不能).{0,12}(?:翻译|完成|处理|生成)"
@@ -260,8 +291,13 @@ def _apply_actress_name_fallback(text: str, extra_glossary: Optional[List[Tuple[
         return text
     out = text
     for orig, zh, _ in sorted(extra_glossary, key=lambda x: len(x[0]), reverse=True):
-        if orig and zh and orig in out:
+        if not orig or not zh:
+            continue
+        if orig in out:
             out = out.replace(orig, zh)
+        orig_simp = to_simplified(orig)
+        if orig_simp and orig_simp != orig and orig_simp in out:
+            out = out.replace(orig_simp, zh)
     return out
 
 
@@ -308,6 +344,10 @@ _MASKED_ARTIFACT_REPLACEMENTS: Tuple[Tuple[str, str], ...] = (
     ("近親相○", "近亲相奸"),
     ("近亲相●", "近亲相奸"),
     ("近亲相○", "近亲相奸"),
+    ("ダッチワイフ", "充气娃娃"),
+    ("なまなかだし", "无套中出"),
+    ("プレステージ", "Prestige"),
+    ("あいだゆあ", "爱田由"),
 )
 
 
@@ -418,27 +458,80 @@ class Translator:
         lines = [f"{s}->{d} #{n}" if n else f"{s}->{d}" for s, d, n in ordered]
         return "\n".join(lines)
 
-    def _extract_actress_glossary(self, actors: Optional[List[Any]]) -> List[Tuple[str, str, str]]:
-        """Lookup Chinese actress names from dict_pack before metadata actors are rewritten."""
+    def _extract_actress_glossary(
+        self,
+        actors: Optional[List[Any]],
+        source_texts: Optional[List[str]] = None,
+    ) -> List[Tuple[str, str, str]]:
+        """Lookup Chinese actress names from dict_pack and built-in actress map before metadata actors are rewritten."""
         dp = getattr(self, "dict_pack", None)
-        if not dp or not getattr(dp, "enabled", False) or not actors:
-            return []
+        dp_ok = bool(dp and getattr(dp, "enabled", False))
         out: List[Tuple[str, str, str]] = []
         seen: set[str] = set()
-        for raw_name in actors:
+        actor_names: List[str] = []
+        for raw_name in actors or []:
             orig = str(getattr(raw_name, "name", raw_name) or "").strip()
             if not orig or orig in seen:
                 continue
             seen.add(orig)
-            try:
-                zh_name = dp.lookup_actress(orig)
-            except Exception:
-                zh_name = None
+            actor_names.append(orig)
+            zh_name = None
+            if dp_ok:
+                try:
+                    zh_name = dp.lookup_actress(orig)
+                except Exception:
+                    zh_name = None
+            if not zh_name:
+                zh_name = BUILTIN_ACTRESS_ZH.get(orig)
             if zh_name:
                 zh_simp = to_simplified(zh_name.strip())
                 if zh_simp and zh_simp != orig:
                     out.append((orig, zh_simp, "女优名"))
+        existing_orig = {x[0] for x in out}
+        if source_texts and dp_ok and hasattr(dp, "lookup_actresses_in_text"):
+            try:
+                recovered = dp.lookup_actresses_in_text(source_texts, known_zh_actors=actor_names)
+            except Exception:
+                recovered = []
+            for item in recovered:
+                if item and item[0] and item[1] and item[0] not in existing_orig:
+                    existing_orig.add(item[0])
+                    out.append(item)
+        if source_texts:
+            joined_src = "\n".join(str(t or "") for t in source_texts if t)
+            if joined_src:
+                for s, d, note in SAKURA_BUILTIN_GLOSSARY:
+                    if note != "女优名" or not s or not d or s in existing_orig:
+                        continue
+                    s_simp = to_simplified(s)
+                    if s in joined_src or (s_simp and s_simp in joined_src):
+                        existing_orig.add(s)
+                        out.append((s, to_simplified(d), "女优名"))
         return out
+
+    def apply_builtin_actress_names(self, meta: JavMetadata) -> None:
+        """Fallback-translate meta.actors using BUILTIN_ACTRESS_ZH when dict_pack lacks an actress."""
+        if not meta or not getattr(meta, "actors", None):
+            return
+        seen_lower: set[str] = set()
+        new_actors = []
+        for actor in meta.actors:
+            is_str = isinstance(actor, str)
+            raw = (actor if is_str else getattr(actor, "name", "") or "").strip()
+            if not raw:
+                continue
+            zh = BUILTIN_ACTRESS_ZH.get(raw)
+            final_name = to_simplified(zh.strip()) if zh else raw
+            low = final_name.lower()
+            if low in seen_lower:
+                continue
+            seen_lower.add(low)
+            if is_str:
+                new_actors.append(final_name)
+            else:
+                actor.name = final_name
+                new_actors.append(actor)
+        meta.actors = new_actors
 
     def is_ai_ready(self) -> bool:
         """Return True when the configured AI translation provider has sufficient credentials/endpoint."""
@@ -840,7 +933,8 @@ class Translator:
         meta: JavMetadata,
         extra_glossary: Optional[List[Tuple[str, str, str]]] = None,
     ) -> JavMetadata:
-        extracted = self._extract_actress_glossary(list(meta.actors or [])) if meta.category != "domestic" else []
+        src_texts = [meta.original_title or meta.title or "", meta.plot or ""]
+        extracted = self._extract_actress_glossary(list(meta.actors or []), source_texts=src_texts) if meta.category != "domestic" else []
         merged_map: Dict[str, Tuple[str, str, str]] = {}
         for item in extracted:
             merged_map[item[0]] = item
@@ -851,6 +945,8 @@ class Translator:
         dp = getattr(self, "dict_pack", None)
         if dp and getattr(dp, "enabled", False) and meta.category != "domestic":
             dp.apply_to_metadata(meta)
+        if meta.category != "domestic":
+            self.apply_builtin_actress_names(meta)
 
         has_kana = bool(re.search(r"[\u3040-\u30ff]", meta.title_zh or ""))
         if self.provider == "off":
