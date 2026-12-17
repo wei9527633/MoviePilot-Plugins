@@ -1554,12 +1554,19 @@ class TestNfoAndTranslator(unittest.TestCase):
         self.assertTrue(is_junk_ad_file("(_ 最新bt合集发布}.mht", 1004753))
         self.assertTrue(is_junk_ad_file("98堂最新防走失网址.txt", 1024))
         self.assertTrue(is_junk_ad_file("1024宣传片.mp4", 15 * 1024 * 1024))
+        self.assertTrue(is_junk_ad_file("社 區 最 新 情 報.mp4", 15089802))
+        self.assertTrue(is_junk_ad_file("台湾uu美少女直播 20年信誉保证服务全球.mp4", 13890047))
+        self.assertTrue(is_junk_ad_file("最 新 位 址 獲 取：489155.com 收藏不迷路.txt", 136))
+        self.assertTrue(is_junk_ad_file("聚 合 全 網 H 直 播.html", 145))
+        self.assertTrue(is_junk_ad_file("三国志H版HH.22HY.CC.mp4", 1769855))
+        self.assertTrue(is_junk_ad_file("斗罗大陆18禁成人游戏--小舞归来.txt", 19))
 
         # Protected library files must NEVER be treated as junk
         self.assertFalse(is_junk_ad_file("SSDV-19-流出-poster.jpg", 87414))
         self.assertFalse(is_junk_ad_file("SSDV-19-流出-fanart.jpg", 179126))
         self.assertFalse(is_junk_ad_file("SSDV-19-流出-thumb.jpg", 180158))
         self.assertFalse(is_junk_ad_file("SSDV-19-流出.mp4", 2138003483))
+        self.assertFalse(is_junk_ad_file("SSDV-19-流出.mp4", 40 * 1024 * 1024))
         self.assertFalse(is_junk_ad_file("CAWD-992.nfo", 2717))
         self.assertFalse(is_junk_ad_file("CAWD-992.chs.srt", 36298))
 
@@ -1712,6 +1719,12 @@ class TestNfoAndTranslator(unittest.TestCase):
         self.assertTrue(is_cleanable_watch_subfolder("HSODA-053", [FileItem(storage="u115", type="dir", path="/云下载/HSODA-053/@eaDir/", name="@eaDir")]))
         self.assertTrue(is_cleanable_watch_subfolder("MIDA-459", [FileItem(storage="u115", type="file", path="/云下载/MIDA-459/MIDA-459-U.ltx.srt", name="MIDA-459-U.ltx.srt", size=11042)]))
         self.assertTrue(is_cleanable_watch_subfolder("SSDV-19", [FileItem(storage="u115", type="file", path="/云下载/SSDV-19/(_1024社区最新地址.mht", name="(_1024社区最新地址.mht", size=500000)]))
+        self.assertTrue(is_cleanable_watch_subfolder("390JAC-174_LTX", [
+            FileItem(storage="u115", type="dir", path="/云下载/390JAC-174_LTX/2048/", name="2048"),
+            FileItem(storage="u115", type="dir", path="/云下载/390JAC-174_LTX/宣傳文件/", name="宣傳文件"),
+            FileItem(storage="u115", type="file", path="/云下载/390JAC-174_LTX/三国志H版HH.22HY.CC.mp4", name="三国志H版HH.22HY.CC.mp4", size=1769855),
+            FileItem(storage="u115", type="file", path="/云下载/390JAC-174_LTX/最 新 位 址 獲 取：489155.com 收藏不迷路.txt", name="最 新 位 址 獲 取：489155.com 收藏不迷路.txt", size=136),
+        ]))
 
         # Safety guards: must NOT delete folders with videos, real subdirs, protected names, or non-JAV personal folders
         self.assertFalse(is_cleanable_watch_subfolder("115bot", []))
@@ -3214,7 +3227,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.4.10")
+        self.assertEqual(JavOrganizer.plugin_version, "1.4.12")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -4267,6 +4280,219 @@ class TestV140Enhancements(unittest.TestCase):
         self.assertEqual(len(seen_prompts), 1)
         self.assertIn("佐々木あき->佐佐木明希 #女优名", seen_prompts[0])
         self.assertEqual(out.title_zh, "中文标题测试 佐佐木明希")
+
+    def test_v1411_override_javdb_title_glossary_and_masked_cleanup(self):
+        from unittest.mock import MagicMock, patch
+        from javorganizer import JavOrganizer
+        from javorganizer.models import ActorInfo, JavMetadata
+        from javorganizer.translator import Translator, _clean_sakura_masked_artifacts, to_simplified
+
+        # 1) Traditional/variant Kanji map and masked artifact cleanup
+        self.assertEqual(to_simplified("脅迫 讓 勢 氣 褲 姊 櫻 絕 強 滝川"), "胁迫 让 势 气 裤 姐 樱 绝 强 滝川".replace("滝", "泷"))
+        self.assertEqual(
+            _clean_sakura_masked_artifacts("痴●与强●以及犯●和P●A会长催●奴●"),
+            "痴汉与强奸以及侵犯和PTA会长催眠奴隶",
+        )
+
+        # 2) Refined glossary: アナル->肛门, no 寝取られ->绿帽NTR
+        tr = Translator(
+            provider="sakura",
+            base_url="http://192.168.0.30:8080/v1",
+            ai_override_javdb_title=True,
+            use_mp_proxy=False,
+        )
+        gl = tr.build_sakura_glossary("アナルと寝取られとエステティシャンと痴●とP●A")
+        self.assertIn("アナル->肛门", gl)
+        self.assertNotIn("后庭肛交", gl)
+        self.assertNotIn("寝取られ", gl)
+        self.assertIn("エステティシャン->美容师", gl)
+        self.assertIn("痴●->痴汉", gl)
+        self.assertIn("P●A->PTA", gl)
+
+        # 3) ai_override_javdb_title skips pre-filled Chinese JavDB title & translates original_title instead
+        seen_prompts = []
+
+        class FakeResp:
+            def __init__(self, txt):
+                self.status_code = 200
+                self._txt = txt
+                self.text = txt
+
+            def json(self):
+                return {"choices": [{"message": {"content": self._txt}}]}
+
+        class FakeSession:
+            def __init__(self):
+                self.trust_env = True
+
+            def post(self, url, json=None, headers=None, proxies=None, timeout=None):
+                seen_prompts.append(json["messages"][1]["content"])
+                return FakeResp("形势逆转！叫上门女郎却来了公司坏女上司")
+
+            def close(self):
+                pass
+
+        meta = JavMetadata(
+            number="IPX-585",
+            title="形勢逆転！即尺デリヘル呼んだら",
+            original_title="形勢逆転！即尺デリヘル呼んだら",
+            title_zh="形勢逆转！叫传播妹結果來的是女上司",
+            actors=[ActorInfo(name="岬ななみ")],
+        )
+        plugin = JavOrganizer.__new__(JavOrganizer)
+        plugin._dict_pack = None
+        plugin._translator = tr
+        plugin._scraper = MagicMock()
+        plugin._scraper.scrape.return_value = meta
+
+        with patch("javorganizer.translator.requests.Session", return_value=FakeSession()):
+            out = plugin._scrape_and_translate(MagicMock(number="IPX-585", category="censored"))
+
+        self.assertEqual(len(seen_prompts), 1)
+        self.assertIn("形勢逆転！即尺デリヘル呼んだら", seen_prompts[0])
+        self.assertEqual(out.title_zh, "形势逆转！叫上门女郎却来了公司坏女上司")
+        self.assertTrue(out.title_zh_by_ai)
+
+        # UI form includes ai_override_javdb_title switch
+        plugin2 = JavOrganizer.__new__(JavOrganizer)
+        plugin2._enabled = True
+        plugin2._config = {"target_storage": "u115"}
+        with patch.object(JavOrganizer, "_fetch_u115_dir_options", return_value=["/媒体库/小姐姐"]), \
+             patch.object(JavOrganizer, "_fetch_qb_downloader_options", return_value=[]), \
+             patch.object(JavOrganizer, "_fetch_storage_options", return_value=[{"title": "115网盘 (u115)", "value": "u115"}]):
+            form, defaults = plugin2.get_form()
+        self.assertIn("ai_override_javdb_title", str(form))
+        self.assertIs(defaults.get("ai_override_javdb_title"), False)
+
+    def test_translator_v1412_edge_case_fixes(self):
+        from unittest.mock import patch
+        from javorganizer.translator import (
+            Translator,
+            _clean_sakura_masked_artifacts,
+            _collapse_repeated_phrases,
+            _fix_actress_romaji_tail,
+            to_simplified,
+        )
+
+        # 1) Traditional/variant Kanji & \ufffd cleanup, preserving actress Kanji (紬/咲/瑠)
+        self.assertEqual(
+            to_simplified("楓花怜 美乃鈴芽 恥辱 极楽 渋谷 强姦 瀨乃南 輝月 \ufffd恵美 明里紬 奥田咲 坂道美瑠"),
+            "枫花怜 美乃铃芽 耻辱 极乐 涩谷 强奸 濑乃南 辉月 惠美 明里紬 奥田咲 坂道美瑠",
+        )
+
+        # 2) Masked artifact replacements
+        self.assertEqual(
+            _clean_sakura_masked_artifacts("泥● 昏● 夜● 凌● P○A 女○学生 奴隶● 近亲相●"),
+            "泥醉 昏睡 夜袭 凌辱 PTA 女学生 奴隶 近亲相奸",
+        )
+
+        # 3) Actress romaji tail fix & repeated phrase collapse
+        self.assertEqual(
+            _fix_actress_romaji_tail("被调教的 纱仓mana", [("紗倉まな", "纱仓真菜", "女优名")]),
+            "被调教的 纱仓真菜",
+        )
+        self.assertEqual(
+            _collapse_repeated_phrases("深夜 纽约分店 纽约分店 纽约分店 剧情"),
+            "深夜 纽约分店 剧情",
+        )
+
+        # 4) Pure English title falls back to Google Translate when provider=sakura
+        tr = Translator(
+            provider="sakura",
+            base_url="http://192.168.0.30:8080/v1",
+            use_mp_proxy=False,
+        )
+        with patch.object(tr, "_translate_google", return_value="禁忌的诱惑") as mock_g:
+            out_t = tr.translate_text("Forbidden Temptation", kind="title")
+            self.assertEqual(out_t, "禁忌的诱惑")
+            mock_g.assert_called_once_with("Forbidden Temptation")
+
+        with patch.object(tr, "_translate_google", return_value="禁忌的诱惑") as mock_g2:
+            t_zh, p_zh, used = tr.translate_title_and_plot("Forbidden Temptation", "")
+            self.assertEqual((t_zh, p_zh, used), ("禁忌的诱惑", "", True))
+            mock_g2.assert_called_once_with("Forbidden Temptation")
+
+        # 5) _translate_sakura retries once on lingering kana or phrase repetition
+        calls = []
+
+        class FakeResp:
+            def __init__(self, txt):
+                self.status_code = 200
+                self._txt = txt
+                self.text = txt
+
+            def json(self):
+                return {"choices": [{"message": {"content": self._txt}}]}
+
+        class RetrySession:
+            def __init__(self, responses):
+                self.trust_env = True
+                self._resps = list(responses)
+
+            def post(self, url, json=None, headers=None, proxies=None, timeout=None):
+                calls.append((json["temperature"], json["frequency_penalty"], json["messages"][1]["content"]))
+                return FakeResp(self._resps.pop(0))
+
+            def close(self):
+                pass
+
+        # 5a) Lingering kana retry picks cleaner second output without mutating Sakura prompt
+        calls.clear()
+        with patch(
+            "javorganizer.translator.requests.Session",
+            return_value=RetrySession(["被侵犯的サイレント女教师", "被侵犯的无声女教师"]),
+        ):
+            res_kana = tr._translate_sakura("犯されたサイレント女教師")
+        self.assertEqual(res_kana, "被侵犯的无声女教师")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual((calls[1][0], calls[1][1]), (0.1, 0.25))
+        self.assertEqual(calls[1][2], calls[0][2])
+
+        # 5b) Phrase repetition retry picks non-repetitive output
+        calls.clear()
+        with patch(
+            "javorganizer.translator.requests.Session",
+            return_value=RetrySession(["纽约分店 纽约分店 纽约分店 开业", "纽约分店开业"]),
+        ):
+            res_rep = tr._translate_sakura("ニューヨーク支店オープン")
+        self.assertEqual(res_rep, "纽约分店开业")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1][2], calls[0][2])
+
+        # 5c) Glossary includes Prestige
+        self.assertIn("プレステージ->Prestige", tr.build_sakura_glossary("プレステージ専属"))
+
+    def test_v1412_skipped_cooldown_and_fc2_not_found_filter(self):
+        import sqlite3
+        import time
+        from unittest.mock import MagicMock
+        from bs4 import BeautifulSoup
+        from javorganizer.cloud115 import Cloud115Watcher
+        from javorganizer.scrapers import fc2
+
+        with tempfile.TemporaryDirectory() as td:
+            watcher = Cloud115Watcher(Path(td) / "cloud115.db")
+            watcher.mark_processed("k_recent_skip", "/最近接收/A.mp4", "", "skipped_no_meta")
+            watcher.mark_processed("k_old_skip", "/最近接收/B.mp4", "", "skipped_no_meta")
+            watcher.mark_processed("k_old_done", "/最近接收/C.mp4", "/媒体库/C.mp4", "done")
+            old_ts = int(time.time()) - 90000
+            with sqlite3.connect(watcher.db_path) as conn:
+                conn.execute(
+                    "UPDATE cloud115_processed SET created_at = ? WHERE file_key IN ('k_old_skip', 'k_old_done')",
+                    (old_ts,),
+                )
+                conn.commit()
+            self.assertTrue(watcher.is_processed("k_recent_skip"))
+            self.assertFalse(watcher.is_processed("k_old_skip"))
+            self.assertTrue(watcher.is_processed("k_old_done"))
+
+        for msg in ("非常抱歉，找不到您要的商品。", "お探しの商品が見つかりません"):
+            client = MagicMock()
+            client.get_soup.side_effect = [
+                None,
+                BeautifulSoup(f'<div class="items_article_headerInfo"><h3>{msg}</h3></div>', "html.parser"),
+            ]
+            self.assertIsNone(fc2.scrape(client, "FC2-PPV-1312926"))
 
 
 if __name__ == "__main__":

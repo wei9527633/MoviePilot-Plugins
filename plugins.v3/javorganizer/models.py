@@ -119,6 +119,7 @@ class JavMetadata:
     source_url: str = ""
     sources_used: List[str] = field(default_factory=list)
     category: str = "censored"
+    title_zh_by_ai: bool = False
     raw_snapshots: Dict[str, Any] = field(default_factory=dict)
 
     @property

@@ -7,6 +7,13 @@ from typing import List, Optional
 from ..models import ActorInfo, JavMetadata
 from .base import HttpClient, clean_text
 
+_FC2_NOT_FOUND_MARKERS = (
+    "找不到您要的商品",
+    "お探しの商品が見つかりません",
+    "sorry, the product you are looking for",
+    "cannot be found",
+)
+
 
 def scrape(client: HttpClient, number: str) -> Optional[JavMetadata]:
     m = re.search(r"(\d{5,8})", number)
@@ -67,7 +74,7 @@ def scrape(client: HttpClient, number: str) -> Optional[JavMetadata]:
         return None
     h3 = fsoup.select_one(".items_article_headerInfo h3") or fsoup.select_one("h3")
     title = clean_text(h3.get_text() if h3 else "")
-    if not title:
+    if not title or any(marker in title.lower() for marker in _FC2_NOT_FOUND_MARKERS):
         return None
     img = fsoup.select_one(".items_article_MainitemThumb img")
     cover_url = img.get("src") if img else ""

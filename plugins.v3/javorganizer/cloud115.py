@@ -14,8 +14,10 @@ from .subtitles import SUB_EXTS
 
 LIFE_HISTORY_URL = "https://life.115.com/api/1.0/web/1.0/life/life_list"
 MIN_VIDEO_SIZE_BYTES = 50 * 1024 * 1024
+SKIPPED_NO_META_RETRY_SEC = 86400
 
 SYSTEM_JUNK_DIRS = {"@eadir", ".@__thumb", "#recycle", "__macosx"}
+JUNK_AD_DIRS = {"2048", "宣传文件", "广告", "推广", "广告文件", "最新地址", "网址", "福利"}
 SYSTEM_JUNK_FILES = {".ds_store", "thumbs.db", "desktop.ini"}
 PROTECTED_WATCH_DIRS = {"115bot", "download", "downloads", "temp", "tmp"}
 
@@ -32,10 +34,29 @@ _ARTWORK_PROTECTED_SUFFIXES = (
     "-poster.jpg", "-fanart.jpg", "-thumb.jpg", "-landscape.jpg", "-clearart.png", "-disc.png",
 )
 _MANUAL_CLEANABLE_META_EXTS = {".nfo", ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".strm"}
+
+_JUNK_TRAD_TRANS = str.maketrans(
+    "區報網獲遊戲傳廣發佈樂門賭場訊載碼論壇資視頻檔點擊進開機請關閉連結寶館廳灣臺體愛後無號譽證服務歸來國陸畫",
+    "区报网获游戏传广发布乐门赌场讯载码论坛资视频档点击进开机请关闭连结宝馆厅湾台体爱后无号誉证服务归来国陆画",
+)
+
+
+def _normalize_junk_name(name: str) -> str:
+    """Strip all whitespace (incl. fullwidth spaces) and normalize Traditional Chinese."""
+    cleaned = re.sub(r"\s+", "", str(name or "").strip()).translate(_JUNK_TRAD_TRANS)
+    return cleaned.lower()
+
+
+_JUNK_DOMAIN_RE = re.compile(
+    r"(?:[a-z0-9-]+\.)+(?:com|net|org|cc|la|xyz|vip|me|tv|top|club|icu|buzz|info|pw|app|site|online)(?![a-z0-9])",
+    re.IGNORECASE,
+)
 JUNK_NAME_RE = re.compile(
-    r"(?:1024|社区|最新地址|免翻墙|发布器|bt合集|合集发布|98t|98堂|草榴|核基地|2048|"
-    r"宣传|推广|扫码|网址|地址发布|回家|防走失|av解说|美女荷官|澳门|葡京|威尼斯|"
-    r"彩票|棋牌|直播app|下载app|www\.[a-z0-9-]+\.[a-z]{2,})",
+    r"(?:1024|社区|最新地址|最新位址|位址获取|免翻墙|发布器|bt合集|合集发布|98t|98堂|草榴|核基地|2048|"
+    r"宣传|推广|扫码|网址|地址发布|回家|防走失|收藏不迷路|不迷路|av解说|美女荷官|澳门|葡京|威尼斯|"
+    r"彩票|棋牌|直播app|下载app|美少女直播|全网h直播|聚合全网|信誉保证|服务全球|最新情报|"
+    r"成人游戏|成人色情|18禁游戏|18禁成人|三国志h|斗罗大陆|小舞归来|纯精殿|宣传文件|免费看|在线观看|同城约炮|裸聊|"
+    r"www\.[a-z0-9-]+\.[a-z]{2,})",
     re.IGNORECASE,
 )
 
@@ -45,7 +66,9 @@ def is_junk_ad_file(name: str, size: Optional[int] = None) -> bool:
     raw = str(name or "").strip()
     if not raw:
         return False
-    low = PurePosixPath(raw).name.lower()
+    base = PurePosixPath(raw).name
+    low = base.lower()
+    norm = _normalize_junk_name(base)
     ext = Path(low).suffix
     if ext in SUB_EXTS:
         return False
@@ -53,11 +76,12 @@ def is_junk_ad_file(name: str, size: Optional[int] = None) -> bool:
         return False
     if ext in JUNK_EXTS:
         return True
-    if ext in JUNK_TEXT_EXTS and JUNK_NAME_RE.search(low):
+    if ext in JUNK_TEXT_EXTS and (JUNK_NAME_RE.search(norm) or _JUNK_DOMAIN_RE.search(norm)):
         return True
     if is_video_file(low):
-        if size is not None and 0 < int(size) < MIN_VIDEO_SIZE_BYTES and JUNK_NAME_RE.search(low):
-            return True
+        if size is not None and 0 < int(size) < MIN_VIDEO_SIZE_BYTES:
+            if JUNK_NAME_RE.search(norm) or _JUNK_DOMAIN_RE.search(norm) or extract_number(raw) is None:
+                return True
         return False
     return False
 
@@ -70,7 +94,7 @@ def is_disposable_cloud_entry(item: Any, allow_subtitles: bool = False) -> bool:
     if not low:
         return False
     if itype == "dir":
-        return low in SYSTEM_JUNK_DIRS
+        return low in SYSTEM_JUNK_DIRS or _normalize_junk_name(name) in JUNK_AD_DIRS
     if itype == "file":
         if low in SYSTEM_JUNK_FILES or is_junk_ad_file(name, getattr(item, "size", None)):
             return True
@@ -83,7 +107,7 @@ def is_cleanable_watch_subfolder(dir_name: str, sub_entries: List[Any], clean_ju
     """
     Return True when a 115 watch subfolder should be auto-removed:
     - completely empty, OR only Synology/macOS/Windows metadata (@eaDir/.DS_Store),
-    - OR (when clean_junk=True) only ad junk and/or leftover subtitles of a JAV release.
+    - OR (when clean_junk=True) only ad junk, ad subdirs (2048/宣传文件), and/or leftover subtitles.
     """
     dname = str(dir_name or "").strip()
     if not dname or dname.startswith(".") or dname.lower() in PROTECTED_WATCH_DIRS:
@@ -93,8 +117,9 @@ def is_cleanable_watch_subfolder(dir_name: str, sub_entries: List[Any], clean_ju
         etype = str(getattr(entry, "type", "") or "").lower()
         ename = str(getattr(entry, "name", "") or "").strip()
         elow = PurePosixPath(ename).name.lower() if ename else ""
+        enorm = _normalize_junk_name(ename)
         if etype == "dir":
-            if elow not in SYSTEM_JUNK_DIRS:
+            if elow not in SYSTEM_JUNK_DIRS and not (clean_junk and enorm in JUNK_AD_DIRS):
                 return False
         elif etype == "file":
             if is_video_file(ename) and not is_junk_ad_file(ename, getattr(entry, "size", None)):
@@ -256,12 +281,21 @@ class Cloud115Watcher:
             )
             conn.commit()
 
-    def is_processed(self, file_key: str) -> bool:
+    def is_processed(self, file_key: str, retry_skipped_after_sec: int = SKIPPED_NO_META_RETRY_SEC) -> bool:
         with sqlite3.connect(self.db_path) as conn:
             row = conn.execute(
-                "SELECT 1 FROM cloud115_processed WHERE file_key = ?", (file_key,)
+                "SELECT status, created_at FROM cloud115_processed WHERE file_key = ?", (file_key,)
             ).fetchone()
-        return row is not None
+        if not row:
+            return False
+        status, created_at = row[0], row[1]
+        if (
+            status == "skipped_no_meta"
+            and retry_skipped_after_sec > 0
+            and (int(time.time()) - int(created_at or 0)) >= retry_skipped_after_sec
+        ):
+            return False
+        return True
 
     def mark_processed(self, file_key: str, src_path: str, dest_path: str, status: str) -> None:
         with sqlite3.connect(self.db_path) as conn:

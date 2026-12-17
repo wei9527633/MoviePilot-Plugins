@@ -101,7 +101,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "JavOrganizer"
     plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、离线 SQLite 词典包、封面角标与剧照、4级字幕同步、Emby 多版本与去重清理、TG 机器人及 OneSTRM / Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.4.10"
+    plugin_version = "1.4.12"
     plugin_author = "town"
     author_url = "https://github.com/town"
     plugin_config_prefix = "javorganizer_"
@@ -200,6 +200,7 @@ class JavOrganizer(_PluginBase):
             dict_pack=self._dict_pack,
             custom_glossary=str(cfg.get("sakura_custom_glossary", "") or ""),
             dict_pack_skip_titles=bool(cfg.get("dict_pack_skip_titles", False)),
+            ai_override_javdb_title=bool(cfg.get("ai_override_javdb_title", False)),
         )
         self._sub_finder = SubtitleFinder(
             local_sub_dir=str(cfg.get("local_sub_dir", "") or "").strip(),
@@ -1606,9 +1607,17 @@ class JavOrganizer(_PluginBase):
         has_kana = bool(_re.search(r"[\u3040-\u30ff]", meta.title_zh or ""))
         plot_mode = getattr(self._translator, "plot_translate_mode", "follow_ai")
         need_plot_zh = bool(meta.plot and not meta.plot_zh and plot_mode != "off")
+        need_ai_title_override = bool(
+            getattr(self._translator, "ai_override_javdb_title", False)
+            and callable(getattr(self._translator, "is_ai_ready", None))
+            and self._translator.is_ai_ready()
+            and getattr(meta, "source", "") != "local"
+            and not getattr(meta, "title_zh_by_ai", False)
+            and (meta.original_title or meta.title)
+        )
         if plot_mode == "off" and meta.plot_zh:
             meta.plot_zh = ""
-        if not meta.title_zh or has_kana or need_plot_zh or force_refresh:
+        if not meta.title_zh or has_kana or need_plot_zh or force_refresh or need_ai_title_override:
             if force_refresh:
                 src_title = meta.original_title or meta.title
                 if src_title:
@@ -7653,6 +7662,14 @@ class JavOrganizer(_PluginBase):
                                 ),
                             ),
                             _row(
+                                _switch(
+                                    "ai_override_javdb_title",
+                                    "强制由 AI 翻译原题（跳过 JavDB 中文标题）",
+                                    md=12,
+                                    tip="开启后即使 JavDB 返回了社区中文标题，也统一用当前 AI 对日文原题重新精译（避免繁体/台湾腔/截断乱译）",
+                                ),
+                            ),
+                            _row(
                                 _field("VTextField", "javdb_cookie", "JavDB Cookie（可选）", md=12, type="password", autocomplete="new-password", placeholder="仅需登录才可见的条目使用"),
                             ),
                         ],
@@ -8685,6 +8702,7 @@ class JavOrganizer(_PluginBase):
             "ai_api_key": "",
             "ai_base_url": "",
             "sakura_custom_glossary": "",
+            "ai_override_javdb_title": False,
             "plot_translate_mode": "follow_ai",
             "dict_pack_enabled": False,
             "dict_pack_skip_titles": False,
