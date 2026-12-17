@@ -47,5 +47,20 @@
       "v1.0.2": "插件显示名称更改为英文 JavOrganizer。",
       "v1.0.0": "初始版本：支持 MP 原生整理链补充识别与重命名分流、115 转存双引擎监控、多源聚合刮削、Gemini/Google 翻译、高清封面裁切与中文角标水印、4级同步字幕、Emby NFO、OneSTRM Webhook 补发与 Emby 延迟刷新。"
     }
+  },
+  "CustomSiteLogin": {
+    "name": "自定义网站自动登录",
+    "description": "集中管理色花堂、Chiphell、颠影 MADREEL 自动登录、验证码签到、每日转盘与极简卡片式汇总通知。",
+    "version": "1.8.0",
+    "icon": "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/customsitelogin.png",
+    "author": "wei9527633",
+    "level": 2,
+    "history": {
+      "v1.8.0": "1) 新增专属 CustomSiteLogin 512x512 插件 Logo 图标；2) 整合色花堂多账号、自动重试与全站汇总通知为一条极简卡片式推送（含分割线、账号状态、每日登录到账时间、金钱今日增量、累计签到天数与底部时间戳）；3) 统一 Chiphell 与颠影单站通知为同款卡片风格。",
+      "v1.7.7": "增加启动补跑与发布包隐私扫描。",
+      "v1.7.6": "增加色花堂账号安全删除与总览逐个展示。",
+      "v1.7.5": "支持渠道类型与名称选择，Chiphell、颠影自动识别并绑定 UID。",
+      "v1.7.0": "支持 CookieCloud 与手动账号 Cookie，保存凭据后自动执行一次。"
+    }
   }
 }
