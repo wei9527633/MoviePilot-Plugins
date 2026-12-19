@@ -66,15 +66,15 @@ def build_form(server_options: List[Dict[str, str]], library_options: List[str])
         {"title": "强制全量覆盖元数据与图片", "value": "full"},
     ]
     type_items = [
-        {"title": "电影 (Movie)", "value": "Movie"},
-        {"title": "剧集 (Series)", "value": "Series"},
-        {"title": "单集 (Episode)", "value": "Episode"},
+        {"title": "电影", "value": "Movie"},
+        {"title": "剧集", "value": "Series"},
+        {"title": "单集", "value": "Episode"},
     ]
     check_field_items = [
-        {"title": "封面图 (Primary)", "value": "primary"},
-        {"title": "背景图 (Backdrop，仅电影/剧集)", "value": "backdrop"},
-        {"title": "简介 (Overview)", "value": "overview"},
-        {"title": "外部ID (TMDB/IMDB 等，仅电影/剧集)", "value": "provider_ids"},
+        {"title": "封面图", "value": "primary"},
+        {"title": "背景图", "value": "backdrop"},
+        {"title": "简介", "value": "overview"},
+        {"title": "外部ID", "value": "provider_ids"},
     ]
 
     basic_section = _section(
@@ -110,9 +110,9 @@ def build_form(server_options: List[Dict[str, str]], library_options: List[str])
         ],
     )
 
-    strategy_section = _section(
-        "刷新范围与智能策略",
-        "支持自动分页拉取、父子剧集去重、缺失预检跳过完整条目与请求节流。",
+    scope_section = _section(
+        "刷新范围与节流",
+        "配置刷新模式、条目类型、单轮扫描上限与请求节流间隔。",
         [
             _col(
                 _node(
@@ -120,17 +120,6 @@ def build_form(server_options: List[Dict[str, str]], library_options: List[str])
                     model="meta_refresh_scope",
                     label="刷新范围",
                     items=scope_items,
-                ),
-                md=6,
-            ),
-            _col(
-                _node(
-                    "VTextField",
-                    model="meta_refresh_days",
-                    label="最新入库天数（仅 recent 模式）",
-                    type="number",
-                    hint="自动分页拉取最近 N 天入库条目，突破单页 200 条限制",
-                    persistentHint=True,
                 ),
                 md=6,
             ),
@@ -145,9 +134,20 @@ def build_form(server_options: List[Dict[str, str]], library_options: List[str])
             ),
             _col(
                 _node(
+                    "VTextField",
+                    model="meta_refresh_days",
+                    label="最新入库天数",
+                    type="number",
+                    hint="仅「最新入库」模式生效",
+                    persistentHint=True,
+                ),
+                md=6,
+            ),
+            _col(
+                _node(
                     "VSelect",
                     model="item_types",
-                    label="条目类型过滤（recent 模式）",
+                    label="条目类型过滤",
                     items=type_items,
                     multiple=True,
                     chips=True,
@@ -156,70 +156,12 @@ def build_form(server_options: List[Dict[str, str]], library_options: List[str])
                 md=6,
             ),
             _col(
-                _switch(
-                    "smart_missing_check",
-                    "智能缺失预检（推荐）",
-                    "仅补全模式下先逐条检查缺失再做父子去重，避免完整剧集误跳过缺失单集",
-                ),
-                md=12,
-            ),
-            _col(
-                _node(
-                    "VSelect",
-                    model="missing_check_fields",
-                    label="缺失检查维度（智能预检开启时生效）",
-                    items=check_field_items,
-                    multiple=True,
-                    chips=True,
-                    closableChips=True,
-                ),
-                md=8,
-            ),
-            _col(
-                _node(
-                    "VTextField",
-                    model="cooldown_days",
-                    label="缺项刷新冷却天数",
-                    type="number",
-                    hint="刷过仍缺失的条目在此天数内不再重复刷，填 0 关闭",
-                    persistentHint=True,
-                ),
-                md=4,
-            ),
-            _col(
-                _switch(
-                    "refresh_placeholder_episode_title",
-                    "单集占位标题自动更新（推荐）",
-                    "检测到单集标题仍为 第X集 / Episode X / EP05 / 纯数字 时，仅覆写文字元数据不动图，TMDB 更新正式标题后自动补齐",
-                ),
-                md=12,
-            ),
-            _col(
-                _switch(
-                    "event_refresh_enabled",
-                    "入库事件实时增量刷新（推荐）",
-                    "监听 TransferComplete 入库事件，延迟几秒精准匹配并刷新新入库条目（摆脱 DateCreated 不准）",
-                ),
-                md=8,
-            ),
-            _col(
-                _node(
-                    "VTextField",
-                    model="event_refresh_delay",
-                    label="入库事件延迟（秒）",
-                    type="number",
-                    hint="等待媒体服务器完成入库扫盘后再查，默认 15 秒",
-                    persistentHint=True,
-                ),
-                md=4,
-            ),
-            _col(
                 _node(
                     "VTextField",
                     model="max_items_per_lib",
                     label="单库/单次查询上限",
                     type="number",
-                    hint="recent 截断或 missing_scan 每轮扫描条数，默认 500",
+                    hint="单轮扫描上限，默认 500",
                     persistentHint=True,
                 ),
                 md=6,
@@ -230,7 +172,53 @@ def build_form(server_options: List[Dict[str, str]], library_options: List[str])
                     model="request_interval_ms",
                     label="刷新请求间隔（毫秒）",
                     type="number",
-                    hint="逐条触发刷新间的节流停顿，默认 200ms，避免并发打满媒体服务器",
+                    hint="逐条刷新间隔，默认 200ms",
+                    persistentHint=True,
+                ),
+                md=6,
+            ),
+        ],
+    )
+
+    smart_section = _section(
+        "智能策略与增量刷新",
+        "先逐条预检缺失再做父子去重，支持单集占位标题自动更新、冷却防重与入库事件增量。",
+        [
+            _col(_switch("smart_missing_check", "智能缺失预检", "补缺模式下跳过完整条目"), md=4),
+            _col(_switch("refresh_placeholder_episode_title", "占位标题自动更新", "单集占位符仅覆写文字不动图"), md=4),
+            _col(_switch("event_refresh_enabled", "入库事件实时增量", "监听入库事件精准刷新"), md=4),
+            _col(
+                _node(
+                    "VSelect",
+                    model="missing_check_fields",
+                    label="缺失检查维度",
+                    items=check_field_items,
+                    multiple=True,
+                    chips=True,
+                    closableChips=True,
+                    hint="仅智能预检开启时生效；背景图与外部ID仅检查电影/剧集",
+                    persistentHint=True,
+                ),
+                md=12,
+            ),
+            _col(
+                _node(
+                    "VTextField",
+                    model="cooldown_days",
+                    label="缺项刷新冷却天数",
+                    type="number",
+                    hint="刷过仍缺失在此天数内跳过，0 关闭",
+                    persistentHint=True,
+                ),
+                md=6,
+            ),
+            _col(
+                _node(
+                    "VTextField",
+                    model="event_refresh_delay",
+                    label="入库事件延迟（秒）",
+                    type="number",
+                    hint="等待媒体服务器扫盘后再查，默认 15",
                     persistentHint=True,
                 ),
                 md=6,
@@ -343,7 +331,8 @@ def build_form(server_options: List[Dict[str, str]], library_options: List[str])
                     text="提示：「仅补全缺失」已采用 FullRefresh + ReplaceAll=false 真正联网补缺；「全库轻量缺项巡检」按游标分批扫大库且不触发全库扫盘；开启「入库事件实时增量」可摆脱 DateCreated 时间戳不准的问题。",
                 ),
                 basic_section,
-                strategy_section,
+                scope_section,
+                smart_section,
                 target_section,
                 notify_section,
             ],
