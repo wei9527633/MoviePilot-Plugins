@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 VALID_ITEM_TYPES = ("Movie", "Series", "Episode")
+VALID_CHECK_FIELDS = ("primary", "backdrop", "overview", "provider_ids")
+DEFAULT_CHECK_FIELDS = ("primary", "overview", "provider_ids")
 _EPISODE_TOKEN_RE = re.compile(r"^S\d+E\d+$")
 _TIME_TOKEN_RE = re.compile(r"^\d{1,2}:\d{2}$")
 
@@ -35,6 +37,23 @@ def parse_item_types(raw: Any) -> List[str]:
         if canonical and canonical not in result:
             result.append(canonical)
     return result or list(VALID_ITEM_TYPES)
+
+
+def parse_check_fields(raw: Any) -> List[str]:
+    """解析智能缺失预检字段列表，忽略非法项，为空回退默认字段。"""
+    if raw is None:
+        return list(DEFAULT_CHECK_FIELDS)
+    if isinstance(raw, (list, tuple, set)):
+        candidates = [str(x).strip() for x in raw]
+    else:
+        candidates = [x.strip() for x in str(raw or "").replace("，", ",").split(",")]
+    valid_map = {item.casefold(): item for item in VALID_CHECK_FIELDS}
+    result: List[str] = []
+    for candidate in candidates:
+        canonical = valid_map.get(candidate.casefold())
+        if canonical and canonical not in result:
+            result.append(canonical)
+    return result or list(DEFAULT_CHECK_FIELDS)
 
 
 def build_library_records(
@@ -150,24 +169,133 @@ def parse_schedule_spec(raw_cron: str, interval_hours: int) -> Optional[Tuple[st
     return None
 
 
-def check_item_missing_metadata(item: Dict[str, Any]) -> List[str]:
+def check_item_missing_metadata(
+    item: Dict[str, Any],
+    check_fields: Optional[List[str]] = None,
+) -> List[str]:
     """检查条目缺失的关键元数据维度，返回缺失项列表（空列表表示已完整）。"""
+    fields = set(parse_check_fields(check_fields) if check_fields is not None else DEFAULT_CHECK_FIELDS)
     missing: List[str] = []
-    image_tags = item.get("ImageTags")
-    if not isinstance(image_tags, dict) or not image_tags.get("Primary"):
-        missing.append("封面图")
-
-    overview = str(item.get("Overview") or "").strip()
-    if not overview:
-        missing.append("简介")
-
     item_type = str(item.get("Type") or "").strip()
-    if item_type in ("Movie", "Series"):
+
+    if "primary" in fields:
+        image_tags = item.get("ImageTags")
+        if not isinstance(image_tags, dict) or not image_tags.get("Primary"):
+            missing.append("封面图")
+
+    if "backdrop" in fields and item_type in ("Movie", "Series"):
+        backdrop_tags = item.get("BackdropImageTags")
+        if not isinstance(backdrop_tags, list) or not any(str(t or "").strip() for t in backdrop_tags):
+            missing.append("背景图")
+
+    if "overview" in fields:
+        overview = str(item.get("Overview") or "").strip()
+        if not overview:
+            missing.append("简介")
+
+    if "provider_ids" in fields and item_type in ("Movie", "Series"):
         provider_ids = item.get("ProviderIds")
         if not isinstance(provider_ids, dict) or not any(str(v or "").strip() for v in provider_ids.values()):
             missing.append("外部ID")
 
     return missing
+
+
+def prune_cooldown_map(
+    cooldown_map: Any,
+    now_ts: float,
+    cooldown_days: int,
+    max_entries: int = 20000,
+) -> Dict[str, float]:
+    """裁剪过期或无效的冷却缓存条目，并限制最大条目数。"""
+    days = int(cooldown_days or 0)
+    if days <= 0 or not isinstance(cooldown_map, dict):
+        return {}
+    ttl = days * 86400.0
+    valid: List[Tuple[str, float]] = []
+    for k, v in cooldown_map.items():
+        key = str(k or "").strip()
+        if not key:
+            continue
+        try:
+            ts = float(v)
+        except (TypeError, ValueError):
+            continue
+        if now_ts - ts < ttl:
+            valid.append((key, ts))
+    if len(valid) > max_entries:
+        valid.sort(key=lambda kv: kv[1], reverse=True)
+        valid = valid[:max_entries]
+    return {k: ts for k, ts in valid}
+
+
+def is_in_cooldown(
+    cooldown_map: Any,
+    key: str,
+    now_ts: float,
+    cooldown_days: int,
+) -> bool:
+    """判断指定条目键是否仍在刷新冷却窗口内。"""
+    days = int(cooldown_days or 0)
+    if days <= 0 or not key or not isinstance(cooldown_map, dict):
+        return False
+    raw_ts = cooldown_map.get(key)
+    if raw_ts is None:
+        return False
+    try:
+        ts = float(raw_ts)
+    except (TypeError, ValueError):
+        return False
+    return (now_ts - ts) < (days * 86400.0)
+
+
+def extract_transfer_query(event_data: Any) -> Optional[Dict[str, Any]]:
+    """从 TransferComplete event_data 安全提取用于 Emby/Jellyfin 精准查询的载荷。"""
+    if not isinstance(event_data, dict):
+        return None
+    mediainfo = event_data.get("mediainfo")
+    transferinfo = event_data.get("transferinfo")
+    meta = event_data.get("meta")
+
+    def _get(obj: Any, attr: str, default: Any = None) -> Any:
+        if obj is None:
+            return default
+        if isinstance(obj, dict):
+            return obj.get(attr, default)
+        return getattr(obj, attr, default)
+
+    title = str(_get(mediainfo, "title") or _get(meta, "name") or "").strip()
+    tmdb_raw = _get(mediainfo, "tmdb_id")
+    tmdb_id = str(tmdb_raw).strip() if tmdb_raw not in (None, "", 0, "0") else ""
+    imdb_id = str(_get(mediainfo, "imdb_id") or "").strip()
+    year_raw = _get(mediainfo, "year") or _get(meta, "year")
+    year = str(year_raw).strip() if year_raw not in (None, "", 0, "0") else ""
+
+    raw_type = _get(mediainfo, "type")
+    type_val = str(getattr(raw_type, "value", raw_type) or "").strip().casefold()
+    if any(tok in type_val for tok in ("电影", "movie")):
+        media_type = "Movie"
+    elif any(tok in type_val for tok in ("电视剧", "剧集", "tv", "series")):
+        media_type = "Series"
+    elif "episode" in type_val or "集" in type_val:
+        media_type = "Episode"
+    else:
+        media_type = ""
+
+    target_item = _get(transferinfo, "target_item")
+    target_path = str(_get(target_item, "path") or _get(transferinfo, "target_path") or "").strip()
+
+    if not tmdb_id and not imdb_id and not title:
+        return None
+
+    return {
+        "title": title,
+        "tmdb_id": tmdb_id,
+        "imdb_id": imdb_id,
+        "year": year,
+        "media_type": media_type,
+        "target_path": target_path,
+    }
 
 
 def format_item_label(item: Dict[str, Any]) -> str:

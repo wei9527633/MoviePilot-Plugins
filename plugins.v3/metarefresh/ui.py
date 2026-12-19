@@ -58,6 +58,7 @@ def build_form(server_options: List[Dict[str, str]], library_options: List[str])
     """构建插件配置表单（MP v3 原生 Schema）。"""
     scope_items = [
         {"title": "仅最新入库（按天数，不扫全库）（推荐）", "value": "recent"},
+        {"title": "全库轻量缺项巡检（游标分批，推荐大库）", "value": "missing_scan"},
         {"title": "全部媒体库（扫描所选库）", "value": "library"},
     ]
     mode_items = [
@@ -68,6 +69,12 @@ def build_form(server_options: List[Dict[str, str]], library_options: List[str])
         {"title": "电影 (Movie)", "value": "Movie"},
         {"title": "剧集 (Series)", "value": "Series"},
         {"title": "单集 (Episode)", "value": "Episode"},
+    ]
+    check_field_items = [
+        {"title": "封面图 (Primary)", "value": "primary"},
+        {"title": "背景图 (Backdrop，仅电影/剧集)", "value": "backdrop"},
+        {"title": "简介 (Overview)", "value": "overview"},
+        {"title": "外部ID (TMDB/IMDB 等，仅电影/剧集)", "value": "provider_ids"},
     ]
 
     basic_section = _section(
@@ -152,9 +159,51 @@ def build_form(server_options: List[Dict[str, str]], library_options: List[str])
                 _switch(
                     "smart_missing_check",
                     "智能缺失预检（推荐）",
-                    "仅补全模式下，若条目已具备封面图、简介和外部 ID 则自动跳过，大幅减少媒体服务器压力",
+                    "仅补全模式下先逐条检查缺失再做父子去重，避免完整剧集误跳过缺失单集",
                 ),
                 md=12,
+            ),
+            _col(
+                _node(
+                    "VSelect",
+                    model="missing_check_fields",
+                    label="缺失检查维度（智能预检开启时生效）",
+                    items=check_field_items,
+                    multiple=True,
+                    chips=True,
+                    closableChips=True,
+                ),
+                md=8,
+            ),
+            _col(
+                _node(
+                    "VTextField",
+                    model="cooldown_days",
+                    label="缺项刷新冷却天数",
+                    type="number",
+                    hint="刷过仍缺失的条目在此天数内不再重复刷，填 0 关闭",
+                    persistentHint=True,
+                ),
+                md=4,
+            ),
+            _col(
+                _switch(
+                    "event_refresh_enabled",
+                    "入库事件实时增量刷新（推荐）",
+                    "监听 TransferComplete 入库事件，延迟几秒精准匹配并刷新新入库条目（摆脱 DateCreated 不准）",
+                ),
+                md=8,
+            ),
+            _col(
+                _node(
+                    "VTextField",
+                    model="event_refresh_delay",
+                    label="入库事件延迟（秒）",
+                    type="number",
+                    hint="等待媒体服务器完成入库扫盘后再查，默认 15 秒",
+                    persistentHint=True,
+                ),
+                md=4,
             ),
             _col(
                 _node(
@@ -162,7 +211,7 @@ def build_form(server_options: List[Dict[str, str]], library_options: List[str])
                     model="max_items_per_lib",
                     label="单库/单次查询上限",
                     type="number",
-                    hint="防止单次拉取过多历史条目，默认 500",
+                    hint="recent 截断或 missing_scan 每轮扫描条数，默认 500",
                     persistentHint=True,
                 ),
                 md=6,
@@ -283,7 +332,7 @@ def build_form(server_options: List[Dict[str, str]], library_options: List[str])
                     type="info",
                     variant="tonal",
                     style="margin-bottom:14px;",
-                    text="提示：「仅最新入库」模式会自动分页拉取近 N 天条目、合并同一剧集下重复的子集请求，并在「仅补全缺失」模式下自动跳过已有封面/简介/外部 ID 的完整作品。",
+                    text="提示：「仅补全缺失」已采用 FullRefresh + ReplaceAll=false 真正联网补缺；「全库轻量缺项巡检」按游标分批扫大库且不触发全库扫盘；开启「入库事件实时增量」可摆脱 DateCreated 时间戳不准的问题。",
                 ),
                 basic_section,
                 strategy_section,
@@ -332,6 +381,8 @@ def build_page(plugin: Any) -> List[dict]:
     interval_h = int(getattr(plugin, "_meta_refresh_interval", 0) or 0)
     sched_desc = f"定时：{cron_str}" if cron_str else (f"每 {interval_h} 小时" if interval_h > 0 else "未设自动定时")
 
+    cooldown_data = plugin.get_data("cooldown")
+    cooldown_count = len(cooldown_data) if isinstance(cooldown_data, dict) else 0
     cards = _node(
         "VRow",
         style="margin-bottom:14px;",
@@ -342,7 +393,7 @@ def build_page(plugin: Any) -> List[dict]:
             _stat_card(
                 "智能跳过 / 失败",
                 f"{stats.get('total_skipped', 0)} / {stats.get('total_failed', 0)}",
-                "已跳过完整条目 / 请求异常数",
+                f"冷却缓存：{cooldown_count} 项",
             ),
         ],
     )
@@ -355,6 +406,13 @@ def build_page(plugin: Any) -> List[dict]:
         prepend_icon="mdi-refresh",
         events={"click": {"api": "plugin/MetaRefresh/run_now", "method": "POST", "params": {}}},
     )
+    clear_cooldown_btn = _node(
+        "VBtn",
+        text="清空冷却与游标",
+        variant="outlined",
+        prepend_icon="mdi-cached",
+        events={"click": {"api": "plugin/MetaRefresh/clear_cooldown", "method": "POST", "params": {}}},
+    )
     clear_btn = _node(
         "VBtn",
         text="清空历史记录",
@@ -365,7 +423,7 @@ def build_page(plugin: Any) -> List[dict]:
     actions = _node(
         "div",
         style="display:flex;align-items:center;gap:10px;margin-bottom:16px;flex-wrap:wrap;",
-        content=[run_btn, clear_btn],
+        content=[run_btn, clear_cooldown_btn, clear_btn],
     )
 
     headers = ["执行时间", "触发方式", "范围 / 模式", "刷新 / 跳过 / 失败", "耗时", "状态与摘要"]

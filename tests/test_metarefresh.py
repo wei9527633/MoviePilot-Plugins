@@ -92,13 +92,35 @@ def _install_mp_mocks() -> None:
         class _MessageType:
             MediaServer = "MediaServer"
 
+        class _EventType:
+            TransferComplete = "transfer.complete"
+
+        core_mod = types.ModuleType("app.core")
+        core_event = types.ModuleType("app.core.event")
+
+        class _Event:
+            def __init__(self, event_type=None, event_data=None):
+                self.event_type = event_type
+                self.event_data = event_data
+
+        class _EventManager:
+            @staticmethod
+            def register(*_a, **_kw):
+                return lambda fn: fn
+
+        core_event.Event = _Event
+        core_event.eventmanager = _EventManager()
+
         sdk_plugin._PluginBase = _DummyPluginBase
         sdk_logging.logger = _DummyLogger()
         sdk_services.MediaServerHelper = _DummyMediaServerHelper
         schemas_types.MessageType = _MessageType
+        schemas_types.EventType = _EventType
         runtime_settings.get_runtime_setting = lambda key: ""
 
         sys.modules["app"] = app_mod
+        sys.modules["app.core"] = core_mod
+        sys.modules["app.core.event"] = core_event
         sys.modules["app.sdk"] = sdk_mod
         sys.modules["app.sdk.plugin"] = sdk_plugin
         sys.modules["app.sdk.logging"] = sdk_logging
@@ -311,7 +333,12 @@ class TestPluginExecution(unittest.TestCase):
 
         # 只刷新了缺失的 1 条，完整电影被跳过
         self.assertEqual(inst.post_data.call_count, 1)
-        self.assertIn("Items/missing_1/Refresh", inst.post_data.call_args.kwargs["url"])
+        refresh_url = inst.post_data.call_args.kwargs["url"]
+        self.assertIn("Items/missing_1/Refresh", refresh_url)
+        self.assertIn("MetadataRefreshMode=FullRefresh", refresh_url)
+        self.assertIn("ImageRefreshMode=FullRefresh", refresh_url)
+        self.assertIn("ReplaceAllMetadata=false", refresh_url)
+        self.assertIn("ReplaceAllImages=false", refresh_url)
         # TG 失败后自动回退到 MP 通知
         self.assertEqual(len(plugin.sent_messages), 1)
         self.assertIn("跳过完整 1 项", plugin.sent_messages[0]["text"])
@@ -321,6 +348,206 @@ class TestPluginExecution(unittest.TestCase):
         self.assertEqual(history[0]["refreshed"], 1)
         self.assertEqual(history[0]["skipped"], 1)
         self.assertEqual(history[0]["status"], "success")
+
+    def test_precheck_before_dedup_keeps_missing_episode(self):
+        plugin = MetaRefresh()
+        plugin.init_plugin({
+            "enabled": True,
+            "meta_refresh_scope": "recent",
+            "meta_refresh_mode": "missing",
+            "smart_missing_check": True,
+            "cooldown_days": 0,
+            "request_interval_ms": 0,
+            "meta_refresh_notify": False,
+        })
+        now = datetime.now(timezone.utc).isoformat()
+        inst = MagicMock()
+        inst.get_librarys.return_value = [{"id": "lib_tv", "name": "剧集"}]
+        inst.get_data.return_value = {
+            "Items": [
+                {
+                    "Id": "series_ok",
+                    "Type": "Series",
+                    "Name": "完整剧集",
+                    "DateCreated": now,
+                    "ImageTags": {"Primary": "p"},
+                    "Overview": "有剧集简介",
+                    "ProviderIds": {"Tmdb": "999"},
+                },
+                {
+                    "Id": "ep_miss",
+                    "Type": "Episode",
+                    "SeriesId": "series_ok",
+                    "SeriesName": "完整剧集",
+                    "ParentIndexNumber": 1,
+                    "IndexNumber": 8,
+                    "DateCreated": now,
+                    "ImageTags": {},
+                    "Overview": "",
+                },
+            ]
+        }
+        inst.post_data.return_value = MagicMock(status_code=204)
+        service_info = MagicMock(type="emby", instance=inst)
+
+        with patch.object(plugin, "_services", return_value={"MyEmby": service_info}):
+            plugin.run_meta_refresh(trigger_source="顺序测试")
+
+        self.assertEqual(inst.post_data.call_count, 1)
+        url = inst.post_data.call_args.kwargs["url"]
+        self.assertIn("Items/ep_miss/Refresh?Recursive=false", url)
+
+    def test_custom_missing_check_fields_backdrop_and_no_provider(self):
+        movie = {
+            "Id": "m_nb",
+            "Type": "Movie",
+            "ImageTags": {"Primary": "p"},
+            "BackdropImageTags": [],
+            "Overview": "有简介",
+            "ProviderIds": {},
+        }
+        # 默认不含 backdrop，含 provider_ids
+        self.assertEqual(core.check_item_missing_metadata(movie), ["外部ID"])
+        # 开启 backdrop 且关闭 provider_ids
+        self.assertEqual(
+            core.check_item_missing_metadata(movie, ["primary", "backdrop", "overview"]),
+            ["背景图"],
+        )
+        movie_with_bd = dict(movie, BackdropImageTags=["bd1"])
+        self.assertEqual(
+            core.check_item_missing_metadata(movie_with_bd, ["primary", "backdrop", "overview"]),
+            [],
+        )
+
+    def test_cooldown_skips_repeat_refresh_and_clear_resets(self):
+        plugin = MetaRefresh()
+        plugin.init_plugin({
+            "enabled": True,
+            "meta_refresh_scope": "recent",
+            "meta_refresh_mode": "missing",
+            "smart_missing_check": True,
+            "cooldown_days": 7,
+            "request_interval_ms": 0,
+            "meta_refresh_notify": False,
+        })
+        now = datetime.now(timezone.utc).isoformat()
+        inst = MagicMock()
+        inst.get_librarys.return_value = [{"id": "lib1", "name": "电影"}]
+        inst.get_data.return_value = {
+            "Items": [
+                {
+                    "Id": "cold_1",
+                    "Type": "Movie",
+                    "Name": "冷门缺图",
+                    "DateCreated": now,
+                    "ImageTags": {},
+                    "Overview": "",
+                    "ProviderIds": {},
+                }
+            ]
+        }
+        inst.post_data.return_value = MagicMock(status_code=204)
+        service_info = MagicMock(type="emby", instance=inst)
+
+        with patch.object(plugin, "_services", return_value={"MyEmby": service_info}):
+            plugin.run_meta_refresh(trigger_source="第1轮")
+            self.assertEqual(inst.post_data.call_count, 1)
+
+            plugin.run_meta_refresh(trigger_source="第2轮冷却内")
+            self.assertEqual(inst.post_data.call_count, 1)
+            self.assertEqual(plugin.get_data("history")[0]["skipped"], 1)
+
+            res = plugin.api_clear_cooldown()
+            self.assertTrue(res["success"])
+            plugin.run_meta_refresh(trigger_source="第3轮清空后")
+            self.assertEqual(inst.post_data.call_count, 2)
+
+    def test_missing_scan_cursor_advances_and_resets(self):
+        plugin = MetaRefresh()
+        plugin.init_plugin({
+            "enabled": True,
+            "meta_refresh_scope": "missing_scan",
+            "meta_refresh_mode": "missing",
+            "smart_missing_check": True,
+            "max_items_per_lib": 2,
+            "cooldown_days": 7,
+            "request_interval_ms": 0,
+            "meta_refresh_notify": False,
+        })
+        inst = MagicMock()
+        inst.get_librarys.return_value = [{"id": "lib1", "name": "大库"}]
+        inst.get_data.side_effect = [
+            {
+                "TotalRecordCount": 3,
+                "Items": [
+                    {"Id": "a1", "Type": "Movie", "Name": "A1", "ImageTags": {"Primary": "p"}, "Overview": "ok", "ProviderIds": {"Tmdb": "1"}},
+                    {"Id": "a2", "Type": "Movie", "Name": "A2", "ImageTags": {}, "Overview": "", "ProviderIds": {}},
+                ],
+            },
+            {
+                "TotalRecordCount": 3,
+                "Items": [
+                    {"Id": "a3", "Type": "Movie", "Name": "A3", "ImageTags": {}, "Overview": "ok", "ProviderIds": {"Tmdb": "3"}},
+                ],
+            },
+        ]
+        inst.post_data.return_value = MagicMock(status_code=204)
+        service_info = MagicMock(type="emby", instance=inst)
+
+        with patch.object(plugin, "_services", return_value={"MyEmby": service_info}):
+            plugin.run_meta_refresh(trigger_source="巡检第1轮")
+            self.assertEqual(plugin.get_data("scan_cursors")["MyEmby:ALL"], 2)
+            self.assertIn("StartIndex=0&Limit=2", inst.get_data.call_args_list[0].kwargs["url"])
+            self.assertIn("Items/a2/Refresh", inst.post_data.call_args_list[0].kwargs["url"])
+
+            plugin.run_meta_refresh(trigger_source="巡检第2轮")
+            self.assertEqual(plugin.get_data("scan_cursors")["MyEmby:ALL"], 0)
+            self.assertIn("StartIndex=2&Limit=2", inst.get_data.call_args_list[1].kwargs["url"])
+            self.assertIn("Items/a3/Refresh", inst.post_data.call_args_list[1].kwargs["url"])
+
+    def test_event_transfer_complete_targets_by_tmdb(self):
+        plugin = MetaRefresh()
+        plugin.init_plugin({
+            "enabled": True,
+            "event_refresh_enabled": True,
+            "event_refresh_delay": 0,
+            "meta_refresh_mode": "missing",
+            "smart_missing_check": True,
+            "meta_refresh_notify": False,
+        })
+        inst = MagicMock()
+        inst.get_librarys.return_value = [{"id": "lib1", "name": "电影"}]
+        inst.get_data.return_value = {
+            "Items": [
+                {
+                    "Id": "ev_1",
+                    "Type": "Movie",
+                    "Name": "测试电影",
+                    "ImageTags": {},
+                    "Overview": "",
+                    "ProviderIds": {"Tmdb": "12345"},
+                }
+            ]
+        }
+        inst.post_data.return_value = MagicMock(status_code=204)
+        service_info = MagicMock(type="emby", instance=inst)
+
+        mediainfo = types.SimpleNamespace(title="测试电影", tmdb_id=12345, imdb_id="", year="2026", type="电影")
+        transferinfo = types.SimpleNamespace(target_item=types.SimpleNamespace(path="/media/测试电影.mkv"))
+        query = core.extract_transfer_query({"mediainfo": mediainfo, "transferinfo": transferinfo})
+        self.assertIsNotNone(query)
+        self.assertEqual(query["tmdb_id"], "12345")
+        self.assertEqual(query["media_type"], "Movie")
+
+        with patch.object(plugin, "_services", return_value={"MyEmby": service_info}):
+            plugin._run_event_refresh(query)
+
+        self.assertIn("AnyProviderIdEquals=tmdb.12345", inst.get_data.call_args.kwargs["url"])
+        self.assertEqual(inst.post_data.call_count, 1)
+        self.assertIn("Items/ev_1/Refresh?Recursive=false", inst.post_data.call_args.kwargs["url"])
+        self.assertIn("MetadataRefreshMode=FullRefresh", inst.post_data.call_args.kwargs["url"])
+        self.assertIn("ReplaceAllMetadata=false", inst.post_data.call_args.kwargs["url"])
+        self.assertEqual(plugin.get_data("history")[0]["trigger"], "入库事件")
 
     def test_reentrancy_lock_blocks_concurrent_run(self):
         plugin = MetaRefresh()
