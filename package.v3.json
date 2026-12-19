@@ -58,10 +58,10 @@
     }
   },
   "CustomSiteLogin": {
-    "name": "自定义网站自动登录",
-    "description": "集中管理色花堂、Chiphell、颠影 MADREEL 多账号 CookieCloud 与手动登录、验证码签到、每日转盘与极简卡片式汇总通知。",
+    "name": "站点自动签到",
+    "description": "色花堂、Chiphell、颠影 MADREEL 多账号自动签到、登录核验、每日转盘与卡片汇总通知。",
     "labels": "站点,签到,CookieCloud,多账号",
-    "version": "1.9.1",
+    "version": "2.0.0",
     "icon": "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/customsitelogin.png",
     "author": "wei9527633",
     "level": 2,
@@ -69,6 +69,7 @@
     "v3": true,
     "system_version": ">=3.2.6,<4",
     "history": {
+      "v2.0.0": "重磅界面重构与更名：1) 插件显示名称升级为「站点自动签到」（底层 ID 保持 CustomSiteLogin 无损兼容）；2) 详情看板大瘦身：移除旧时间提示条、大段安装帮助与展开卡片，顶部改放极简 CookieCloud 状态胶囊，统计卡片改为按「已启用账号」维度计算；3) 新增顶部「站点一键切换栏」（总览 / 色花堂 / Chiphell / 颠影 MADREEL），多账号站点支持账号胶囊快速切换，并在站点页新增「立即执行」按钮；4) 设置页大幅精简冗余说明文字，收紧排版间距；5) 统一「颠影 MADREEL」与「色花堂」的横排 2 列多账号卡片风格；6) 新增/更新 Cookie 输入框改为明文方便核对（保存后仍只写入私密 sources.json，永不回显旧值）。",
       "v1.9.1": "1) 修复色花堂手动 Cookie 域名匹配问题（不再将 `.sehuatang.org` 错配到 `sehuatang.net`）；2) 修复 `/run/sehuatang` 未走多账号签到路由的问题；3) 修复颠影额外账号 `_dian_extra_accounts_raw` 未初始化引发的 `AttributeError`；4) 新增颠影 `429 rate_limited` 阶梯退避策略（页面 35/65/90s、转盘 65/90/120s 并拉长默认抽奖间隔）；5) 补齐核心回归单元测试（共 37 项通过）。",
       "v1.9.0": "1) 颠影 MADREEL 新增多账号管理（绑定名称/UID/Cookie 防串号）、「手动立即签到一次」即时补跑开关及远程 CookieCloud 兼容，并将主账号与全部额外账号整合为单条极简汇总卡片；2) Chiphell 强化登录与每日邪恶指数 +1 流水核对、同 UID 凭据保护及「从个人主页读取 UID」按钮；3) 内置 OCR 点选模型与 pyproject.toml（numpy>=2.5,<3），开箱即用免手动配模型，并自动兼容迁移原有私密 sources.json；4) 保留 sehuatang.net 域名与色花堂多账号 300～600 秒错峰签到。",
       "v1.8.0": "新增专属插件 Logo 图标，整合色花堂多账号、自动重试与全站汇总通知为极简卡片式推送，并统一 Chiphell / 颠影卡片风格。",

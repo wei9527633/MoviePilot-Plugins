@@ -116,7 +116,8 @@ class OverviewTests(unittest.TestCase):
         form, defaults = ui.form(PluginStub())
         panels = [item for item in components(form, 'VExpansionPanels')
                   if 'grid-template-columns' in item.get('props', {}).get('style', '')]
-        self.assertEqual(len(panels), 1)
+        # 3 个站点均采用统一的账号卡片网格
+        self.assertEqual(len(panels), 3)
         self.assertEqual(len(panels[0]['content']), 2)
         titles = components(panels[0], 'VExpansionPanelTitle')
         self.assertTrue(all(title['props'].get('hide-actions') for title in titles))
@@ -137,6 +138,26 @@ class OverviewTests(unittest.TestCase):
         text = rendered_text(ui.page(PluginStub()))
         self.assertIn('Cookie 已就绪 · 任务未启用', text)
         self.assertIn('CookieCloud 已找到完整登录 Cookie；尚未执行', text)
+
+    def test_overview_has_site_switch_bar_and_no_install_help(self):
+        rendered = ui.page(PluginStub())
+        text = rendered_text(rendered)
+        for label in ('总览', '色花堂', 'Chiphell', '颠影 MADREEL'):
+            self.assertIn(label, text)
+        self.assertNotIn('安装、升级与备份帮助', text)
+        self.assertNotIn('Docker Compose', text)
+
+    def test_dian115_extra_accounts_use_grid_cards_like_sehuatang(self):
+        stub = PluginStub()
+        stub._dian_extra_accounts = [{'id': 'd2', 'label': '颠影小号', 'uid': '888001'}]
+        form, defaults = ui.form(stub)
+        panels = [item for item in components(form, 'VExpansionPanels')
+                  if 'grid-template-columns' in item.get('props', {}).get('style', '')]
+        self.assertEqual(len(panels), 3)
+        # 颠影网格含主账号 + 额外账号共 2 张卡片
+        self.assertEqual(len(panels[2]['content']), 2)
+        self.assertIn('已绑定账号：颠影小号（UID 888001）', rendered_text(panels[2]))
+        self.assertIn('dian115_extra_delete_888001', defaults)
 
 
 if __name__ == '__main__':

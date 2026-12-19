@@ -23,9 +23,9 @@ _STATE_LOCK = threading.RLock()
 
 
 class CustomSiteLogin(_PluginBase):
-    plugin_name = '自定义网站自动登录'
-    plugin_desc = '集中管理自定义网站登录、每日奖励与分站点日志，支持 CookieCloud 和手动账号 Cookie。'
-    plugin_version = '1.9.1'
+    plugin_name = '站点自动签到'
+    plugin_desc = '色花堂、Chiphell、颠影 MADREEL 多账号自动签到、登录核验、每日转盘与卡片汇总通知。'
+    plugin_version = '2.0.0'
     plugin_author = 'wei9527633'
     author_url = 'https://github.com/wei9527633/MoviePilot-Plugins'
     plugin_icon = 'https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/customsitelogin.png'
@@ -2120,6 +2120,19 @@ class CustomSiteLogin(_PluginBase):
             self.save_data('view_v1', state)
         if state['site_id'] == 'chiphell' and selection.get('action') == 'read_chiphell_profile':
             return self._read_chiphell_profile()
+        if state['site_id'] in core.SITES and selection.get('action') == 'run_site_now':
+            target_site = state['site_id']
+            threading.Thread(
+                target=self.run_site,
+                args=(target_site,),
+                kwargs={'verify_only': False},
+                daemon=True,
+            ).start()
+            self._manual_run_notice = {
+                'site_id': target_site,
+                'text': f'已提交后台执行（{self._now().strftime("%H:%M:%S")}），稍后刷新查看结果',
+            }
+            return {'success': True, 'message': '已提交后台执行', 'data': state}
         return {'success': True, 'message': '', 'data': state}
 
     def get_form(self):

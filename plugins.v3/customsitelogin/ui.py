@@ -172,45 +172,45 @@ def deployment_help():
 
 def form(plugin):
     def col(child, md=12):
-        return node('VCol', content=[child], cols=12, md=md, style='min-width:0;padding-top:16px;padding-bottom:16px;')
+        return node('VCol', content=[child], cols=12, md=md, style='min-width:0;padding-top:6px;padding-bottom:6px;')
 
     def field(model, label, **extra):
         hint = extra.pop('hint', '')
         children = [node('VTextField', model=model, label=label, variant='outlined',
                          density='comfortable', **{'hide-details': True, **extra})]
         if hint:
-            children.append(node('p', text=hint, style=MUTED + 'margin:10px 0 0;'))
-        return node('div', content=children, style='padding-top:10px;margin-bottom:20px;')
+            children.append(node('p', text=hint, style=MUTED + 'margin:4px 0 0;'))
+        return node('div', content=children, style='padding-top:4px;margin-bottom:8px;')
 
-    def switch(model, label, hint):
-        return node('div', content=[
-            node('VSwitch', model=model, label=label, color='primary', **{'hide-details': True}),
-            node('p', text=hint, style=MUTED + 'margin:8px 0 0;'),
-        ], style='margin-bottom:24px;')
+    def switch(model, label, hint=''):
+        children = [node('VSwitch', model=model, label=label, color='primary', **{'hide-details': True})]
+        if hint:
+            children.append(node('p', text=hint, style=MUTED + 'margin:2px 0 0;'))
+        return node('div', content=children, style='margin-bottom:10px;')
 
     def note(text, kind='info'):
         return node('VAlert', text=text, type=kind, variant='tonal', density='compact',
-                    style='line-height:1.7;margin-bottom:16px;')
+                    style='line-height:1.5;margin-bottom:10px;')
 
     def section(title, subtitle, children):
-        heading = [node('h3', text=title, style='font-size:17px;margin:0 0 8px;'),
-                   node('p', text=subtitle, style='opacity:.75;line-height:1.7;margin:0 0 18px;')]
-        return node('VCard', content=[node('VCardText', content=heading + children)],
-                    variant='outlined', style='margin-bottom:18px;')
+        heading = [node('h3', text=title, style='font-size:16px;font-weight:600;margin:0 0 4px;'),
+                   node('p', text=subtitle, style='opacity:.72;font-size:12px;line-height:1.5;margin:0 0 12px;')]
+        return node('VCard', content=[node('VCardText', content=heading + children, style='padding:16px 18px;')],
+                    variant='outlined', style='margin-bottom:14px;')
 
     def schedule(site_id):
         spec = core.SITES[site_id]
         defaults[site_id + '_cron'] = spec['cron']
         defaults[site_id + '_proxy'] = spec['proxy']
         return node('VExpansionPanels', content=[node('VExpansionPanel', content=[
-            node('VExpansionPanelTitle', text='检查时间与网络 · 进阶设置'),
+            node('VExpansionPanelTitle', text='定时与代理'),
             node('VExpansionPanelText', content=[node('VRow', content=[
-                col(field(site_id + '_cron', '定时检查周期（北京时间）',
-                          hint=spec['cron'] + ' 表示每天 ' + {'sehuatang':'09:43、21:43','chiphell':'09:37、21:37','dian115':'09:17、21:17'}[site_id] + ' 检查。修改时需使用 Cron 表达式。')),
-                col(switch(site_id + '_proxy', '通过 MoviePilot 的代理访问',
-                           '代理地址沿用 MP 系统设置。色花堂的验证码签到需要可用代理。' if site_id == 'sehuatang' else '开启后沿用 MP 系统代理；关闭时直接连接本站。')),
+                col(field(site_id + '_cron', 'Cron 表达式（北京时间）',
+                          hint='默认 ' + spec['cron'] + '（每天 ' + {'sehuatang':'09:43 / 21:43','chiphell':'09:37 / 21:37','dian115':'09:17 / 21:17'}[site_id] + '）'), md=6),
+                col(switch(site_id + '_proxy', '使用 MP 系统代理',
+                           '色花堂建议开启代理' if site_id == 'sehuatang' else '关闭则直连本站'), md=6),
             ])]),
-        ], value=site_id)], style='margin-top:12px;')
+        ], value=site_id)], style='margin-top:8px;')
 
     defaults = {'enabled': False, 'enabled_sites': list(core.SITES), 'notify': False,
                 'mac_key': '', 'mac_password': '', 'sehuatang_checkin': False, 'dian115_wheel': False,
@@ -246,32 +246,30 @@ def form(plugin):
                 node('VChip', text='已绑定账号：' + account['name'] +
                      '（UID ' + account['expected_uid'] + '）', variant='tonal', size='small'),
                 node('span', text='编辑', style='margin-left:10px;color:rgb(var(--v-theme-primary));font-size:13px;font-weight:600;'),
-            ], **{'hide-actions':True}, style='min-height:52px;'),
+            ], **{'hide-actions':True}, style='min-height:48px;'),
             node('VExpansionPanelText', content=[
-                note('只填写需要修改的项目，留空会保留现有值。出于安全考虑，原 Cookie 永不回显。'),
                 node('VRow', content=[
-                    col(field(prefix + 'name', '新的显示名称（可留空）', autocomplete='off',
-                              hint='当前：' + account['name'])),
-                    col(field(prefix + 'uid', '新的数字 UID（可留空）', autocomplete='off',
-                              hint='当前：' + account['expected_uid'])),
+                    col(field(prefix + 'name', '新显示名称（留空不改）', autocomplete='off',
+                              hint='当前：' + account['name']), md=6),
+                    col(field(prefix + 'uid', '新数字 UID（留空不改）', autocomplete='off',
+                              hint='当前：' + account['expected_uid']), md=6),
                 ]),
-                col(field(prefix + 'cookie', '新的完整 Cookie（可留空）', type='password',
-                          autocomplete='new-password',
-                          hint='Cookie 留空即继续使用已保存的值；填写后会覆盖旧 Cookie。')),
-                node('p', text='修改后点击插件设置页底部的“保存”。保存成功会自动执行一次登录核验；开启验证码签到时继续尝试签到。',
-                     style=MUTED),
-                node('VDivider', style='margin:18px 0;'),
-                node('VCheckbox', model=prefix + 'delete', label='删除这个账号',
-                     color='error', **{'hide-details':True}),
-                field(prefix + 'delete_confirm', '输入账号标识以确认删除：' + account['id'],
-                      autocomplete='off', hint='勾选删除后，必须准确填写上面的账号标识再保存。Cookie 会移除，历史记录暂时保留。'),
+                field(prefix + 'cookie', '新完整 Cookie（留空不改）', autocomplete='off',
+                      hint='明文便于核对；保存后写入私密文件，不回显旧值。'),
+                node('VDivider', style='margin:10px 0;'),
+                node('VRow', content=[
+                    col(node('VCheckbox', model=prefix + 'delete', label='删除这个账号',
+                             color='error', **{'hide-details':True}), md=4),
+                    col(field(prefix + 'delete_confirm', '确认标识：' + account['id'],
+                              autocomplete='off', hint='勾选删除时须填写上方标识'), md=8),
+                ]),
             ]),
         ]))
     account_editor = node(
         'VExpansionPanels', content=account_panels, multiple=True,
-        style='display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin-bottom:16px;align-items:start;') if account_panels else node(
+        style='display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;margin-bottom:12px;align-items:start;') if account_panels else node(
             'VChip', text='尚未绑定色花堂账号', variant='tonal', size='small',
-            style='margin-bottom:16px;')
+            style='margin-bottom:12px;')
 
     def site_credential_panel(site_id, cookie_hint):
         chiphell = site_id == 'chiphell'
@@ -280,73 +278,68 @@ def form(plugin):
             str(status.get('message') or '') +
             ((' · ' + str(status.get('at'))) if status.get('at') else ''),
             'success' if status.get('success') else 'error') if status else node('div')
-        return node('VExpansionPanels', content=[node('VExpansionPanel', content=[
-            node('VExpansionPanelTitle', text='登录来源与手动凭据'),
+        raw_uid = uids.get(site_id)
+        has_uid = raw_uid not in (None, '', '0')
+        chip_label = f'已绑定账号：主账号（UID {raw_uid}）' if has_uid else '主账号：尚未绑定 UID'
+        return node('VExpansionPanel', content=[
+            node('VExpansionPanelTitle', content=[
+                node('VChip', text=chip_label, variant='tonal', size='small'),
+                node('span', text='编辑', style='margin-left:10px;color:rgb(var(--v-theme-primary));font-size:13px;font-weight:600;'),
+            ], **{'hide-actions': True}, style='min-height:48px;'),
             node('VExpansionPanelText', content=[
                 node('VSelect', model=site_id + '_source_mode', label='Cookie 来源',
-                     items=[{'title':'从 MoviePilot CookieCloud 读取','value':'mp'},
+                     items=[{'title':'MoviePilot CookieCloud','value':'mp'},
                             {'title':'手动输入 Cookie','value':'manual'}],
                      variant='outlined', density='comfortable',
-                     **{'hide-details':True}, style='margin-bottom:16px;'),
+                     **{'hide-details':True}, style='margin-bottom:12px;'),
                 node('VRow', content=[
-                    col(field(site_id + '_manual_uid', '数字 UID' if chiphell else '数字 UID（MP 来源可留空）', autocomplete='off',
-                              hint=('不知道 UID 可先留空并保存 Cookie，再到「查看数据 → Chiphell」从个人主页读取。'
-                                    if chiphell else 'MP CookieCloud 模式可留空，首次登录成功后从站点响应自动识别并绑定；手动 Cookie 模式必须填写。'))),
+                    col(field(site_id + '_manual_uid', '数字 UID（可留空自动识别）', autocomplete='off',
+                              hint='手动模式建议填写以防串号' if not chiphell else '留空可在站点页点击读取 UID'), md=6),
                     col(field(site_id + '_manual_cookie', '完整 Cookie（手动模式必填）',
-                              type='password', autocomplete='new-password', hint=cookie_hint)),
+                              autocomplete='off', hint=cookie_hint), md=6),
                 ]),
-                note('保存后凭据只写入私密 sources.json。' + ('手动 Cookie 尚未绑定 UID 时，不会自动执行。' if chiphell else '总开关开启且站点已选中时，约 5 秒后自动执行一次。')),
-                *([note('默认从 MoviePilot CookieCloud 读取。已绑定 UID 时只接受该账号；旧登录态失效后，只有同 UID 的新 Cookie 验证成功才会替换。手动模式单独保存。')]
-                  if chiphell else []),
                 feedback,
             ]),
-        ], value=site_id + '-credential')], style='margin-bottom:16px;')
-    site_select = node('VSelect', model='enabled_sites', label='要自动执行的网站',
+        ], value=site_id + '-credential')
+
+    site_select = node('VSelect', model='enabled_sites', label='启用的签到网站',
                        multiple=True, chips=True,
                        items=[{'title': site['name'], 'value': key} for key, site in core.SITES.items()],
-                       variant='outlined', style='margin-top:10px;',
+                       variant='outlined', density='comfortable',
                        **{'closable-chips': True, 'hide-details': True})
-    basic = section('1 · 开启任务与选择网站', '操作顺序：同步浏览器 Cookie → 选择网站 → 开启任务 → 保存。', [
-        switch('enabled', '开启自动任务（总开关）', '保存后生效。开启时运行所选网站的定时检查；关闭时停止自动任务。'),
-        site_select,
-        node('p', text='选中后，再按下方对应站点的设置执行。', style=MUTED + 'margin:12px 0 0;'),
-        note('如果插件在当天第一个计划时间之后才启动，且该站点当天没有任何执行记录，会自动安排一次启动补跑；不会补跑未选择的网站。'),
+    basic = section('1 · 基础设置', '选择启用站点并开启总开关，保存后生效。', [
+        node('VRow', content=[
+            col(switch('enabled', '开启自动签到（总开关）', '错过首轮计划时间且当日无记录时自动补跑'), md=6),
+            col(site_select, md=6),
+        ], align='center'),
     ])
-    sehuatang = section('2 · 色花堂', '登录检查和验证码签到是两个步骤，奖励会分别核验。', [
+    sehuatang = section('2 · 色花堂', '手动多账号 Cookie，登录后按开关执行验证码签到。', [
         account_editor,
-        note('色花堂只使用手动 UID/Cookie，不读取 MP CookieCloud。多账号通过 /accounts、/login、/status API 分别核验。'),
         node('VExpansionPanels', content=[node('VExpansionPanel', content=[
-            node('VExpansionPanelTitle', text='手动添加或更新色花堂账号'),
+            node('VExpansionPanelTitle', text='+ 添加或更新色花堂账号'),
             node('VExpansionPanelText', content=[
                 node('VRow', content=[
                     col(field('sehuatang_manual_id', '账号标识', autocomplete='off',
-                              hint='例如 main、account_2；用于 API 路径，保存后不能包含中文或空格。')),
+                              hint='英文/数字，如 main、acc2'), md=6),
                     col(field('sehuatang_manual_name', '显示名称', autocomplete='off',
-                              hint='例如 主账号；仅用于界面和日志标签。')),
+                              hint='界面与通知标签'), md=6),
                 ]),
                 node('VRow', content=[
                     col(field('sehuatang_manual_uid', '数字 UID', autocomplete='off',
-                              hint='填写个人资料链接 uid= 后面的数字。')),
-                    col(field('sehuatang_manual_cookie', '完整 Cookie', type='password',
-                              autocomplete='new-password',
-                              hint='从已登录浏览器复制 Cookie 请求头，例如 xxx_saltkey=...; xxx_auth=...')),
+                              hint='资料页 uid= 后的数字'), md=6),
+                    col(field('sehuatang_manual_cookie', '完整 Cookie', autocomplete='off',
+                              hint='明文核对，保存后不回显'), md=6),
                 ]),
-                note('四项填写后保存即写入 /config/plugins/CustomSiteLogin/sources.json；Cookie 字段不会保存在普通插件配置，也不会回显。相同账号标识会安全更新。'),
                 manual_feedback,
             ]),
-        ], value='manual-account')], style='margin-bottom:16px;'),
-        note('① 登录检查：使用手动 Cookie 访问网站，核对账号与每日登录奖励。保存后会自动执行一次；开启下方签到开关时继续完成验证码签到。'),
-        switch('sehuatang_checkin', '开启验证码签到', '开启后，在登录检查通过时继续进入签到页，识别验证码、提交签到并核对金钱到账。关闭时仅检查登录与每日登录奖励。'),
-        node('p', text='当天已签到就跳过提交。失败后随机等待 60–120 分钟，每天最多 5 轮；最终以账号一致、签到状态和奖励证据判断结果。', style=MUTED),
-        note('余额示例：上次 116 → 登录后 117（每日登录 +1）→ 签到后 119（签到 +2）。通知中的签到前后余额为 117 → 119，实际奖励以站点为准。'),
+        ], value='manual-account')], style='margin-bottom:10px;'),
+        switch('sehuatang_checkin', '开启验证码签到', '关闭时仅核验登录与每日登录奖励'),
         schedule('sehuatang'),
     ])
-    chiphell = section('3 · Chiphell', '访问网站领取每日登录奖励，并查询奖励记录确认是否到账。', [
-        node('VChip', text='已绑定 UID ' + uids['chiphell'] if uids.get('chiphell') not in (None, '0') else '尚未绑定 UID',
-             variant='tonal', size='small', style='margin-bottom:16px;'),
-        site_credential_panel('chiphell', '从浏览器请求头复制；需要包含匹配的 *_saltkey 和 *_auth。选择 MP 来源时 Cookie 可留空。'),
-        note('默认从 MP CookieCloud 读取；UID 可留空，首次登录成功后自动识别并绑定。也可切换为手动 Cookie。'),
-        node('p', text='窗口内每天最多 5 轮，失败后随机等待 60–120 分钟；确认奖励到账后停止当天检查。页面没有独立的验证码签到开关。', style=MUTED),
+    grid_style = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;margin-bottom:12px;align-items:start;'
+    chiphell = section('3 · Chiphell', '访问领取每日登录奖励并核验流水。', [
+        node('VExpansionPanels', content=[site_credential_panel('chiphell', '需包含 *_saltkey 与 *_auth')],
+             multiple=True, style=grid_style),
         schedule('chiphell'),
     ])
     dian_extra_status = plugin.get_data('dian115_extra_update_status_v1') or {}
@@ -355,66 +348,64 @@ def form(plugin):
         ((' · ' + str(dian_extra_status.get('at'))) if dian_extra_status.get('at') else ''),
         'success' if dian_extra_status.get('success') else 'error') if dian_extra_status else node('div')
     dian_extra_uids = plugin.get_data('dian115_extra_uids_v1') or {}
-    dian_extra_chips = [
-        node('VChip',
-             text=f"已绑定账号：{acct['label']}（UID {acct.get('uid') or dian_extra_uids.get(acct['id']) or '待识别'}）",
-             variant='tonal', size='small', style='margin:0 8px 10px 0;')
-        for acct in dian_extra_accounts
-    ]
-    dian_extra_delete_rows = [
-        switch('dian115_extra_delete_' + str(acct['uid']),
-               f"删除额外账号：{acct['label']}（UID {acct['uid']}）",
-               '开启后点击「保存」将该账号从私密配置中移除。')
-        for acct in dian_extra_accounts if acct.get('uid')
-    ]
-    dian = section('4 · 颠影 MADREEL', '按所选模式签到，并按站点当天已完成次数补足转盘，最多 20 次。', [
-        node('div', style='display:flex;flex-wrap:wrap;align-items:center;margin-bottom:6px;', content=[
-            node('VChip', text='主账号：已绑定 UID ' + uids['dian115'] if uids.get('dian115') else '主账号：尚未绑定 UID',
-                 variant='tonal', size='small', style='margin:0 8px 10px 0;'),
-            *dian_extra_chips,
-        ]),
-        site_credential_panel('dian115', '从浏览器请求头复制；手动模式必须包含 portal_token。选择 MP 来源时 Cookie 可留空。'),
-        note('默认从 MP CookieCloud 读取；UID 可留空，首次访问 /api/portal/me 登录成功后自动识别并绑定。缺少 Cookie 或登录态失效时会即时同步一次 CookieCloud 后重试。也可切换为手动 Cookie。'),
-        node('VExpansionPanels', variant='accordion', style='margin:12px 0 18px;', content=[
-            node('VExpansionPanel', title='手动添加或更新颠影账号（多账号）', content=[
-                node('VExpansionPanelText', content=[
-                    node('VRow', content=[
-                        col(field('dian115_manual_add_name', '显示名称', autocomplete='off',
-                                  hint='例如 小号；仅用于界面、日志与通知标签。')),
-                        col(field('dian115_manual_add_uid', '数字 UID', autocomplete='off',
-                                  hint='填写该账号的数字 UID，用于防串号校验。')),
-                    ]),
-                    field('dian115_manual_add_cookie', '完整 Cookie', type='password',
-                          autocomplete='new-password',
-                          hint='从已登录浏览器复制 Cookie 请求头，需包含 portal_token'),
-                    note('填写后点击保存即写入私密 sources.json（不回显）；相同 UID 会安全更新。'),
-                    dian_extra_feedback,
-                    *dian_extra_delete_rows,
+    dian_account_panels = [site_credential_panel('dian115', '需包含 portal_token')]
+    for acct in dian_extra_accounts:
+        acct_uid = str(acct.get('uid') or dian_extra_uids.get(acct['id']) or '待识别')
+        panel_content = [
+            node('p', text='已绑定额外账号，保存后自动按 UID 核验。', style=MUTED + 'margin:0 0 8px;'),
+        ]
+        if acct.get('uid'):
+            panel_content.append(
+                switch('dian115_extra_delete_' + str(acct['uid']),
+                       '删除这个账号', '开启后点击保存移除此额外账号')
+            )
+        dian_account_panels.append(node('VExpansionPanel', content=[
+            node('VExpansionPanelTitle', content=[
+                node('VChip', text=f"已绑定账号：{acct['label']}（UID {acct_uid}）",
+                     variant='tonal', size='small'),
+                node('span', text='编辑', style='margin-left:10px;color:rgb(var(--v-theme-primary));font-size:13px;font-weight:600;'),
+            ], **{'hide-actions': True}, style='min-height:48px;'),
+            node('VExpansionPanelText', content=panel_content),
+        ]))
+    dian_account_editor = node(
+        'VExpansionPanels', content=dian_account_panels, multiple=True, style=grid_style)
+    dian = section('4 · 颠影 MADREEL', '支持主副多账号签到及每日转盘补足 20 次。', [
+        dian_account_editor,
+        node('VExpansionPanels', content=[node('VExpansionPanel', content=[
+            node('VExpansionPanelTitle', text='+ 添加或更新颠影额外账号'),
+            node('VExpansionPanelText', content=[
+                node('VRow', content=[
+                    col(field('dian115_manual_add_name', '显示名称', autocomplete='off',
+                              hint='如 小号'), md=6),
+                    col(field('dian115_manual_add_uid', '数字 UID', autocomplete='off',
+                              hint='防串号校验'), md=6),
                 ]),
+                field('dian115_manual_add_cookie', '完整 Cookie', autocomplete='off',
+                      hint='需包含 portal_token；明文核对，保存后不回显'),
+                dian_extra_feedback,
             ]),
-        ]),
-        node('VSelect', model='dian115_signin_mode', label='签到模式',
-             items=[{'title':'普通签到','value':'normal'},{'title':'幸运签到','value':'lucky'}],
-             variant='outlined', density='comfortable', **{'hide-details':True},
-             style='margin-top:12px;margin-bottom:20px;'),
-        node('p', text='幸运签到使用站点现有的幸运奖励规则；不另行假设中奖概率或保底奖励。', style=MUTED),
-        switch('dian115_wheel', '每日转盘补足 20 次', '每次消耗 5 积分，每天最多提交 20 次、消耗 100 积分。已有次数计入当天上限；余额不足、价格改变或提交结果不明时停止。'),
-        switch('dian115_run_once', '手动立即签到一次', '开启后点击底部「保存」，立即在后台执行一次颠影签到与转盘（主账号 + 额外账号），触发后自动复位。'),
-        node('p', text='09:17 执行，21:17 补查。转盘未满 20 次且不是积分不足等明确停止状态时，10 分钟后自动重试，当天最多补跑 20 轮；每轮都会先重新读取站点次数。关闭转盘只执行所选模式签到。', style=MUTED),
+        ], value='dian-add-account')], style='margin-bottom:20px;'),
+        node('VRow', content=[
+            col(node('VSelect', model='dian115_signin_mode', label='签到模式',
+                     items=[{'title':'普通签到','value':'normal'},{'title':'幸运签到','value':'lucky'}],
+                     variant='outlined', density='comfortable', **{'hide-details':True}), md=6),
+        ], style='margin-top:6px;margin-bottom:6px;'),
+        node('VRow', content=[
+            col(switch('dian115_wheel', '每日转盘补足 20 次', '每次 5 积分，最多 20 次'), md=6),
+            col(switch('dian115_run_once', '保存后立即签到一次', '后台执行主副账号签到与转盘，触发后自动复位'), md=6),
+        ], style='margin-top:2px;margin-bottom:4px;'),
         schedule('dian115'),
     ])
     channel_options = plugin.notification_channel_options()
-    notifications = section('5 · 结果通知', '色花堂合并同批多账号签到结果；Chiphell 和颠影发送各自登录、签到与奖励结果。', [
-        switch('notify', '推送执行结果', '通过 MoviePilot 统一通知发送结果。'),
-        node('VSelect', model='notification_channels', label='通知渠道（可多选）',
-             items=channel_options, multiple=True, chips=True,
-             variant='outlined', density='comfortable', style='margin:12px 0 16px;',
-             **{'closable-chips':True, 'hide-details':True,
-                'no-data-text':'未读取到已启用的 MoviePilot 通知渠道'}),
-        note('留空：按 MoviePilot 默认规则发送到所有允许「站点」消息的渠道；选中：仅发送到这些名称对应的渠道。为兼容旧版 MP，选择按渠道类型和名称保存；渠道改名后需重新选择。'),
-        note('接收平台及「站点」消息开关仍在「MP 设定 → 通知」中管理。插件不会读取或显示渠道 Token。'),
-        note('这里选择的通知渠道对色花堂、Chiphell、颠影全部生效。色花堂定时批量执行时，同批成功账号合并为一条消息。'),
-        node('p', text='色花堂每天成功后发送一条签到结果，包含签到奖励、签到前后余额和核验依据。失败进入重试时，可能另有待重试提醒。', style=MUTED),
+    notifications = section('5 · 结果通知', '通过 MoviePilot 渠道推送卡片式汇总通知。', [
+        node('VRow', content=[
+            col(switch('notify', '推送执行结果', '多账号结果合并为卡片消息'), md=6),
+            col(node('VSelect', model='notification_channels', label='通知渠道（留空走默认规则）',
+                     items=channel_options, multiple=True, chips=True,
+                     variant='outlined', density='comfortable',
+                     **{'closable-chips':True, 'hide-details':True,
+                        'no-data-text':'未读取到已启用的通知渠道'}), md=6),
+        ], align='center'),
     ])
     defaults['notification_channels'] = list(
         getattr(plugin, '_notification_channel_ids', []))
@@ -464,55 +455,75 @@ def page(plugin):
                           'status':status,'label':label,'balance':balance,
                           'accounts':accounts_view,
                           'latest_account_name':last.get('account_name') or ''})
-    metrics=[('已接入站点',len(summaries)),('今日登录成功',sum(x['status'] in ['success','unconfirmed'] for x in summaries)),('今日奖励确认',sum(x['status']=='success' for x in summaries)),('今日登录异常',sum(x['status']=='failed' for x in summaries))]
-    header=node('div',content=[node('div',text='自定义网站 · 登录监控',style='font-size:22px;font-weight:650;letter-spacing:-.3px;'),node('div',text='北京时间 · '+now.strftime('%Y-%m-%d %H:%M:%S'),style=MUTED)],style='margin:0 0 18px;')
-    counters=node('VRow',content=[node('VCol',content=[node('VCard',content=[node('VCardText',content=[node('div',text=title,style=MUTED),node('div',text=number,style='font-size:26px;font-weight:650;font-variant-numeric:tabular-nums;margin-top:4px;')])],variant='tonal')],cols=6,md=3) for title,number in metrics],style='margin-bottom:18px;')
-    children=[header,counters]
-    update=plugin.get_data('source_update_status_v1')
-    if update:children.append(node('VAlert',text=update.get('at','')+' · '+update.get('message',''),type='success' if update.get('success') else 'warning',variant='tonal',density='compact',style='margin:0 0 18px;'))
-    source_status = ('远程来源 · 执行时核验' if any(s.get('remote') for s in sources) else
-                     f'{sum(s.get("decrypted", False) for s in sources)}/{len(sources)} 份本地快照可解密')
-    source_detail=node('details',content=[node('summary',text='MP CookieCloud 状态 · '+source_status,style='cursor:pointer;font-size:13px;font-weight:500;padding:12px 0;'),source_cards(sources)],style='margin:4px 0 20px;')
-    if not view['site_id']:
-        children+=[source_detail,deployment_help(),node('h3',text='站点总览',style='font-size:16px;margin:12px 0;'),filters(view,overview=True)]
-        rows=[]
-        for summary in summaries:
-            if summary['id']=='sehuatang' and summary['accounts']:
-                for account in summary['accounts']:
-                    account_status,account_label=state_of(account['last'],today)
-                    rows.append(dict(summary,last=account['last'],history=account['history'],
+    # Build account-level overview rows (used by both top counters and overview table)
+    all_rows=[]
+    for summary in summaries:
+        if summary['id']=='sehuatang' and summary['accounts']:
+            for account in summary['accounts']:
+                account_status,account_label=state_of(account['last'],today)
+                all_rows.append(dict(summary,last=account['last'],history=account['history'],
                                      balance=account['balance'],status=account_status,
                                      label=account_label,account_id=account['id'],
                                      account_uid=account['uid'],
                                      latest_account_name=account['name']))
-            elif summary['id']=='dian115':
-                primary_uid = plugin._uids.get('dian115') or summary['last'].get('uid') or ''
-                rows.append(dict(summary, account_id='', account_uid=primary_uid,
+        elif summary['id']=='dian115':
+            primary_uid = plugin._uids.get('dian115') or summary['last'].get('uid') or ''
+            all_rows.append(dict(summary, account_id='', account_uid=primary_uid,
                                  latest_account_name=('主账号' if getattr(plugin, '_dian_extra_accounts', []) else '')))
-                extra_success = plugin.get_data('dian115_extra_success_v1') or {}
-                extra_history = plugin.get_data('dian115_extra_history_v1') or []
-                extra_uids = plugin.get_data('dian115_extra_uids_v1') or {}
-                for acct in getattr(plugin, '_dian_extra_accounts', []):
-                    e_uid = str(acct.get('uid') or extra_uids.get(acct['id']) or '')
-                    e_key = e_uid or acct['id']
-                    e_last = extra_success.get(e_key) or {}
-                    e_hist = [
-                        r for r in extra_history
-                        if (e_uid and str(r.get('uid') or '') == e_uid) or r.get('account_id') == acct['id']
-                    ]
-                    if not e_last and e_hist:
-                        e_last = e_hist[-1]
-                    e_status, e_label = state_of(e_last, today)
-                    e_bal = {'points': e_last.get('points'), 'day': e_last.get('day', '暂无有效记录')}
-                    rows.append(dict(summary, last=e_last, history=e_hist,
+            extra_success = plugin.get_data('dian115_extra_success_v1') or {}
+            extra_history = plugin.get_data('dian115_extra_history_v1') or []
+            extra_uids = plugin.get_data('dian115_extra_uids_v1') or {}
+            for acct in getattr(plugin, '_dian_extra_accounts', []):
+                e_uid = str(acct.get('uid') or extra_uids.get(acct['id']) or '')
+                e_key = e_uid or acct['id']
+                e_last = extra_success.get(e_key) or {}
+                e_hist = [
+                    r for r in extra_history
+                    if (e_uid and str(r.get('uid') or '') == e_uid) or r.get('account_id') == acct['id']
+                ]
+                if not e_last and e_hist:
+                    e_last = e_hist[-1]
+                e_status, e_label = state_of(e_last, today)
+                e_bal = {'points': e_last.get('points'), 'day': e_last.get('day', '暂无有效记录')}
+                all_rows.append(dict(summary, last=e_last, history=e_hist,
                                      balance=e_bal, status=e_status, label=e_label,
                                      account_id=acct['id'], account_uid=e_uid,
                                      latest_account_name=acct['label']))
-            else:
-                rows.append(dict(summary,account_id='',account_uid=''))
-        rows=sorted(rows,key=lambda x:(0 if x['status']=='failed' else 1,
-                                      x['spec']['name'],x.get('latest_account_name','')))
-        if view['status']!='all':rows=[x for x in rows if matches(x['status'],view['status'])]
+        else:
+            all_rows.append(dict(summary,account_id='',account_uid=''))
+
+    enabled_rows=[x for x in all_rows if x['id'] in plugin._sites]
+    metrics=[
+        ('已启用账号',len(enabled_rows)),
+        ('今日已达标',sum(x['status']=='success' for x in enabled_rows)),
+        ('今日待确认',sum(x['status']=='unconfirmed' for x in enabled_rows)),
+        ('今日异常',sum(x['status']=='failed' for x in enabled_rows)),
+    ]
+
+    cc_ok=any(s.get('decrypted',False) for s in sources)
+    cc_remote=any(s.get('remote') for s in sources)
+    cc_text=('CookieCloud 远程' if cc_remote else
+             f'CookieCloud {"正常" if cc_ok else "异常"} {sum(s.get("decrypted", False) for s in sources)}/{len(sources)}')
+    cc_color='info' if cc_remote else ('success' if cc_ok else 'warning')
+    header=node('div',content=[
+        node('div',content=[
+            node('div',text='站点自动签到',style='font-size:20px;font-weight:650;letter-spacing:-.2px;'),
+            node('div',text='北京时间 · '+now.strftime('%Y-%m-%d %H:%M:%S'),style=MUTED),
+        ]),
+        node('VChip',text=cc_text,color=cc_color,variant='tonal',size='small'),
+    ],style='display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 14px;')
+
+    counters=node('VRow',content=[node('VCol',content=[node('VCard',content=[node('VCardText',content=[node('div',text=title,style=MUTED),node('div',text=number,style='font-size:24px;font-weight:650;font-variant-numeric:tabular-nums;margin-top:2px;')],style='padding:12px 14px;')],variant='tonal')],cols=6,md=3) for title,number in metrics],style='margin-bottom:14px;')
+
+    site_tabs=[button('总览',{'site_id':'','account_id':'','section':'overview','page':1,'status':'all','record_id':'','day':''},active=not view['site_id'],icon='mdi-view-dashboard-outline')]
+    for key,spec in core.SITES.items():
+        site_tabs.append(button(spec['name'],{'site_id':key,'account_id':'','section':'daily','page':1,'status':'all','record_id':'','day':''},active=view['site_id']==key))
+    nav_bar=node('div',content=site_tabs,style='display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:0 0 12px;margin-bottom:14px;border-bottom:1px solid rgba(var(--v-theme-on-surface),.10);')
+
+    children=[header,counters,nav_bar]
+    if not view['site_id']:
+        rows=sorted(all_rows,key=lambda x:(0 if x['status']=='failed' else 1,
+                                           x['spec']['name'],x.get('latest_account_name','')))
         display,p,last,total=pages(rows,view);table_rows=[]
         for item in display:
             spec=item['spec'];latest=item['last'];balance=item['balance']
@@ -537,6 +548,16 @@ def page(plugin):
     else:
         item=next(x for x in summaries if x['id']==view['site_id']);spec=item['spec']
         selected_account=None
+        site_account_tabs=[]
+        if item['id']=='sehuatang' and len(item['accounts'])>1:
+            site_account_tabs.append(button('全部账号',base_params(view,account_id='',page=1,record_id=''),active=not view.get('account_id')))
+            for acct in item['accounts']:
+                site_account_tabs.append(button(acct['name'],base_params(view,account_id=acct['id'],page=1,record_id=''),active=view.get('account_id')==acct['id']))
+        elif item['id']=='dian115' and getattr(plugin, '_dian_extra_accounts', []):
+            site_account_tabs.append(button('主账号',base_params(view,account_id='',page=1,record_id=''),active=not view.get('account_id')))
+            for acct in getattr(plugin, '_dian_extra_accounts', []):
+                site_account_tabs.append(button(acct['label'],base_params(view,account_id=acct['id'],page=1,record_id=''),active=view.get('account_id')==acct['id']))
+
         if item['id']=='sehuatang' and view.get('account_id'):
             selected_account=next((account for account in item['accounts']
                                    if account['id']==view['account_id']),None)
@@ -563,18 +584,25 @@ def page(plugin):
                 item = dict(item, last=e_last, history=e_hist, balance=e_bal, status=e_status, label=e_label)
         history=item['history'];balance=item['balance']
         page_title=spec['name']+(' · '+selected_account['name'] if selected_account else '')
-        back=button('所有站点',{'site_id':'','account_id':'','section':'overview','page':1,'status':'all','record_id':'','day':''},icon='mdi-arrow-left')
-        children += [node('div',content=[back,node('h2',text=page_title,style='font-size:20px;margin:0;'),badge(item['label'],item['status'])],style='display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:8px 0 18px;'),
-                     node('div',text=f'最近有效余额：积分 {balance.get("total", "—")} · {spec["currency"]} {balance.get(spec["balance_field"], "—")}（{balance.get("day", "暂无记录")}）',style=MUTED+'margin:0 0 14px;'),
-                     node('div',content=[button('每日变化',base_params(view,section='daily',page=1,day='',record_id=''),active=view['section']=='daily',icon='mdi-chart-timeline-variant'),button('执行日志',base_params(view,section='runs',page=1,day='',record_id=''),active=view['section']=='runs',icon='mdi-format-list-bulleted')],style='display:flex;gap:8px;border-bottom:1px solid rgba(var(--v-theme-on-surface),.12);padding:0 0 12px;margin-bottom:12px;'),filters(view)]
-        if item['id'] == 'chiphell':
+        run_btn=button('立即执行',base_params(view,action='run_site_now'),icon='mdi-play-circle-outline',variant='tonal')
+        title_right=[run_btn]
+        if item['id']=='chiphell':
+            title_right.append(button('读取 UID',base_params(view,action='read_chiphell_profile'),icon='mdi-account-search-outline',variant='outlined'))
+        children += [node('div',content=[
+            node('div',content=[node('h2',text=page_title,style='font-size:19px;margin:0;'),badge(item['label'],item['status'])],style='display:flex;align-items:center;gap:12px;flex-wrap:wrap;'),
+            node('div',content=title_right,style='display:flex;align-items:center;gap:8px;flex-wrap:wrap;'),
+        ],style='display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:2px 0 10px;')]
+        manual_notice=getattr(plugin,'_manual_run_notice',None)
+        if manual_notice and manual_notice.get('site_id')==item['id']:
+            children.append(node('VAlert',text=manual_notice['text'],type='info',variant='tonal',density='compact',style='margin-bottom:10px;'))
+        if item['id']=='chiphell':
             lookup = getattr(plugin, '_chiphell_profile_result', None)
-            controls = [button('从个人主页读取 UID', base_params(view, action='read_chiphell_profile'),
-                               icon='mdi-account-search-outline', variant='tonal')]
             if lookup:
-                controls.append(node('span', text=lookup['message'],
-                                     style='user-select:text;color:'+COLORS['success' if lookup['ok'] else 'failed']+';'))
-            children.append(node('div', content=controls, style='display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:0 0 16px;'))
+                children.append(node('div',text=lookup['message'],style='font-size:12px;margin:0 0 10px;color:'+COLORS['success' if lookup['ok'] else 'failed']+';'))
+        if site_account_tabs:
+            children.append(node('div',content=site_account_tabs,style='display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 10px;'))
+        children += [node('div',text=f'最近有效余额：积分 {balance.get("total", "—")} · {spec["currency"]} {balance.get(spec["balance_field"], "—")}（{balance.get("day", "暂无记录")}）',style=MUTED+'margin:0 0 12px;'),
+                     node('div',content=[button('每日变化',base_params(view,section='daily',page=1,day='',record_id=''),active=view['section']=='daily',icon='mdi-chart-timeline-variant'),button('执行日志',base_params(view,section='runs',page=1,day='',record_id=''),active=view['section']=='runs',icon='mdi-format-list-bulleted')],style='display:flex;gap:8px;border-bottom:1px solid rgba(var(--v-theme-on-surface),.12);padding:0 0 10px;margin-bottom:10px;'),filters(view)]
         if item['id'] in ('chiphell','sehuatang'):
             budget_key=(f'sehuatang_account_{selected_account["id"]}_retry_v1'
                         if selected_account else item['id']+'_retry_v1')
