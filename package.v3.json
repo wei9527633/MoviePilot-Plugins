@@ -1,11 +1,15 @@
 {
   "JavOrganizer": {
     "name": "JavOrganizer",
-    "description": "qB 与 115 转存双入口自动化：番号识别、多源刮削、Gemini 中文翻译、封面裁切水印、4级字幕同步、115 分流上传、OneSTRM 与 Emby 联动。",
+    "description": "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。",
+    "labels": "媒体库,刮削,整理,115,Emby",
     "version": "1.4.14",
     "icon": "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png",
-    "author": "town",
+    "author": "wei9527633",
     "level": 1,
+    "release": true,
+    "v3": true,
+    "system_version": ">=3.2.6,<4",
     "history": {
       "v1.4.14": "剧照 6 线程并发下载 + 批量重译流水线 + DMM 缩略图自动升级高清图与补齐接口：1) 新增 `download_extrafanart_files` 6 线程并发下载剧照，批量重译升级为「翻译 + 115 上传/补剧照 + 异步刷新 Emby」流水线；2) 自动将 `pics.dmm.co.jp` 剧照缩略图（`-N.jpg`）升级为高清图（`jp-N.jpg`），失败自动回退；3) 新增 `extrafanart_unavailable` 无剧照统计，确保「新补 + 已有跳过 + 无剧照 == 已处理总数」；4) 新增 `/backfill_artwork` 接口，支持一键补齐缺封面、多版本 STRM 配套 NFO/封面及 DMM 缩略图高清剧照。",
       "v1.4.13": "日文原标题回刮、重译女优词典反查与高频假名女优内置补全：1) 聚合与重译时优先保留日文/CJK 原标题，遇到 `r18dev` 纯英文源自动回刮 `dmm`/`javbus`/`jav321`/`mgstage`/`avbase` 日文标题，避免退化为 Google 英文机翻；2) 新增 `TranslationDictPack.lookup_actresses_in_text` 在重译阶段从原文反查日文->中文女优映射并支持日语助词切分，修复 `api_retranslate` 与 `run_batch_retranslate` 的女优术语表注入；3) 内置补全 `涼森れむ`、`芽森しずく`、`羽生アリサ`、`楓ふうあ`、`明日葉みつは`、`小宵こなん`、`葵いぶき`、`美乃すずめ`、`あいだゆあ` 等 25+ 高频缺失假名女优词条与 `BUILTIN_ACTRESS_ZH`，同步支持 `actors` 字段兜底与「简汉+假名」残留替换及 `ダッチワイフ`/`なまなかだし` 清理。",
@@ -75,7 +79,7 @@
   },
   "MetaRefresh": {
     "name": "媒体库元数据刷新",
-    "description": "定时或按事件刷新 Emby / Jellyfin / Plex 媒体库元数据，支持补缺直刷、大库游标巡检、父子级去重、入库事件实时增量、冷却防重与运行看板。",
+    "description": "定时或按入库事件增量刷新 Emby / Jellyfin / Plex 缺失元数据，专为大库优化。",
     "labels": "媒体库,元数据,Emby,Jellyfin,Plex",
     "version": "1.1.0",
     "icon": "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/metarefresh.png",

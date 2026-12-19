@@ -60,7 +60,7 @@ class MetaRefresh(_PluginBase):
     """Emby / Jellyfin / Plex 媒体库元数据智能定时刷新插件。"""
 
     plugin_name = "媒体库元数据刷新"
-    plugin_desc = "定时或按事件刷新 Emby / Jellyfin / Plex 元数据，支持补缺直刷、大库游标巡检、父子去重、入库事件实时增量与冷却防重。"
+    plugin_desc = "定时或按入库事件增量刷新 Emby / Jellyfin / Plex 缺失元数据，专为大库优化。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/metarefresh.png"
     plugin_version = "1.1.0"
     plugin_author = "wei9527633"

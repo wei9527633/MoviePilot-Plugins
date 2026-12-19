@@ -101,11 +101,11 @@ _U115_DIR_CACHE: Tuple[float, List[str]] = (0.0, [])
 
 class JavOrganizer(_PluginBase):
     plugin_name = "JavOrganizer"
-    plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、离线 SQLite 词典包、封面角标与剧照、4级字幕同步、Emby 多版本与去重清理、TG 机器人及 OneSTRM / Emby 联动。"
+    plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
     plugin_version = "1.4.14"
-    plugin_author = "town"
-    author_url = "https://github.com/town"
+    plugin_author = "wei9527633"
+    author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
     plugin_order = 15
     auth_level = 1
