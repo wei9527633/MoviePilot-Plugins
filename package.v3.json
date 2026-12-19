@@ -81,7 +81,7 @@
     "name": "媒体库元数据刷新",
     "description": "定时或按入库事件增量刷新 Emby / Jellyfin / Plex 缺失元数据，专为大库优化。",
     "labels": "媒体库,元数据,Emby,Jellyfin,Plex",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "icon": "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/metarefresh.png",
     "author": "wei9527633",
     "level": 1,
@@ -89,6 +89,7 @@
     "v3": true,
     "system_version": ">=3.2.6,<4",
     "history": {
+      "v1.2.0": "新增「单集占位标题自动更新」可选开关（默认开启）：仅针对标题为空或仍为 第X集 / Episode X / EP05 / S01E05 / 纯数字 的单集，单独发送 ReplaceAllMetadata=true&ReplaceAllImages=false 只更新文字元数据不动图；正式标题更新后自动止损，并复用冷却防重机制。",
       "v1.1.0": "1) 修正「仅补全缺失」刷新参数为 FullRefresh + ReplaceAll=false，确保真正联网补缺不覆盖现有 NFO/封面；2) 调换预检与父子去重顺序，修复完整剧集误跳过缺失单集的问题，并支持自定义检查维度（封面图/背景图/简介/外部 ID）；3) 新增缺项冷却缓存与一键清空冷却/游标 API，避免冷门条目反复无效请求；4) 新增大库「全库轻量缺项巡检」（游标分批）与 TransferComplete 入库事件延迟精准刷新。",
       "v1.0.0": "1) 自动分页拉取最近 N 天入库条目（突破单页 200 条限制，支持可配置查询上限与条目类型过滤）；2) 父子级去重：同一剧集存在 Series 刷新时自动合并旗下 Episode，避免重复刷新风暴；3) 智能缺失预检：仅补全模式下自动跳过已具备封面图、简介和外部 ID 的完整条目；4) 支持媒体库白名单与黑名单过滤、请求毫秒级节流、进程级防重入锁及历史运行看板与一键立即刷新。"
     }

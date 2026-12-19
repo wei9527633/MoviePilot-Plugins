@@ -12,6 +12,24 @@ VALID_CHECK_FIELDS = ("primary", "backdrop", "overview", "provider_ids")
 DEFAULT_CHECK_FIELDS = ("primary", "overview", "provider_ids")
 _EPISODE_TOKEN_RE = re.compile(r"^S\d+E\d+$")
 _TIME_TOKEN_RE = re.compile(r"^\d{1,2}:\d{2}$")
+_PLACEHOLDER_EP_PATTERNS = (
+    re.compile(r"^第\s*\d+\s*[集话話回期]$"),
+    re.compile(r"^(?:episode|ep|e|part)\s*\.?\s*\d+$", re.IGNORECASE),
+    re.compile(r"^s\d+\s*e\d+$", re.IGNORECASE),
+    re.compile(r"^\d+$"),
+)
+
+
+def is_placeholder_episode_title(item: Dict[str, Any]) -> bool:
+    """判断单集（Episode）标题是否为空或占位符（如 第5集 / Episode 5 / EP05 / S01E05 / 纯数字）。"""
+    if not isinstance(item, dict):
+        return False
+    if str(item.get("Type") or "").strip() != "Episode":
+        return False
+    name = str(item.get("Name") or "").strip()
+    if not name:
+        return True
+    return any(pat.fullmatch(name) is not None for pat in _PLACEHOLDER_EP_PATTERNS)
 
 
 def parse_name_set(raw: Any) -> set[str]:
@@ -172,6 +190,7 @@ def parse_schedule_spec(raw_cron: str, interval_hours: int) -> Optional[Tuple[st
 def check_item_missing_metadata(
     item: Dict[str, Any],
     check_fields: Optional[List[str]] = None,
+    check_placeholder_title: bool = False,
 ) -> List[str]:
     """检查条目缺失的关键元数据维度，返回缺失项列表（空列表表示已完整）。"""
     fields = set(parse_check_fields(check_fields) if check_fields is not None else DEFAULT_CHECK_FIELDS)
@@ -197,6 +216,9 @@ def check_item_missing_metadata(
         provider_ids = item.get("ProviderIds")
         if not isinstance(provider_ids, dict) or not any(str(v or "").strip() for v in provider_ids.values()):
             missing.append("外部ID")
+
+    if check_placeholder_title and is_placeholder_episode_title(item):
+        missing.append("占位标题")
 
     return missing
 

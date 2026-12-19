@@ -261,6 +261,21 @@ class TestCoreLogic(unittest.TestCase):
         self.assertLessEqual(len(truncated), 4000)
         self.assertIn("截断", truncated)
 
+    def test_is_placeholder_episode_title(self):
+        for title in ("", "   ", "第 5 集", "第05话", "第5回", "第 5 期", "Episode 5", "Ep 5", "EP05", "E05", "S01E05", "Part 2", "05"):
+            self.assertTrue(
+                core.is_placeholder_episode_title({"Type": "Episode", "Name": title}),
+                msg=f"expected placeholder for {title!r}",
+            )
+        for title in ("初入道宗", "第 5 集 初入道宗", "Episode 5: Pilot"):
+            self.assertFalse(
+                core.is_placeholder_episode_title({"Type": "Episode", "Name": title}),
+                msg=f"expected non-placeholder for {title!r}",
+            )
+        # 非 Episode 类型即使标题像占位符也绝不触发
+        self.assertFalse(core.is_placeholder_episode_title({"Type": "Movie", "Name": "Episode 5"}))
+        self.assertFalse(core.is_placeholder_episode_title({"Type": "Series", "Name": "第 5 集"}))
+
 
 class TestPluginExecution(unittest.TestCase):
     def test_pagination_and_cutoff(self):
@@ -548,6 +563,92 @@ class TestPluginExecution(unittest.TestCase):
         self.assertIn("MetadataRefreshMode=FullRefresh", inst.post_data.call_args.kwargs["url"])
         self.assertIn("ReplaceAllMetadata=false", inst.post_data.call_args.kwargs["url"])
         self.assertEqual(plugin.get_data("history")[0]["trigger"], "入库事件")
+
+    def test_placeholder_episode_replaces_metadata_only(self):
+        plugin = MetaRefresh()
+        plugin.init_plugin({
+            "enabled": True,
+            "meta_refresh_scope": "recent",
+            "meta_refresh_mode": "missing",
+            "smart_missing_check": True,
+            "refresh_placeholder_episode_title": True,
+            "cooldown_days": 0,
+            "request_interval_ms": 0,
+            "meta_refresh_notify": False,
+        })
+        now = datetime.now(timezone.utc).isoformat()
+        inst = MagicMock()
+        inst.get_librarys.return_value = [{"id": "lib1", "name": "混合"}]
+        inst.get_data.return_value = {
+            "Items": [
+                {
+                    "Id": "ep_ph",
+                    "Type": "Episode",
+                    "Name": "第 5 集",
+                    "SeriesId": "s1",
+                    "SeriesName": "凡人",
+                    "ParentIndexNumber": 1,
+                    "IndexNumber": 5,
+                    "DateCreated": now,
+                    "ImageTags": {"Primary": "p"},
+                    "Overview": "已有临时简介",
+                },
+                {
+                    "Id": "ep_ok",
+                    "Type": "Episode",
+                    "Name": "初入道宗",
+                    "SeriesId": "s1",
+                    "SeriesName": "凡人",
+                    "ParentIndexNumber": 1,
+                    "IndexNumber": 6,
+                    "DateCreated": now,
+                    "ImageTags": {"Primary": "p"},
+                    "Overview": "已有正式简介",
+                },
+                {
+                    "Id": "mv_miss",
+                    "Type": "Movie",
+                    "Name": "缺图电影",
+                    "DateCreated": now,
+                    "ImageTags": {},
+                    "Overview": "",
+                    "ProviderIds": {},
+                },
+            ]
+        }
+        inst.post_data.return_value = MagicMock(status_code=204)
+        service_info = MagicMock(type="emby", instance=inst)
+
+        with patch.object(plugin, "_services", return_value={"MyEmby": service_info}):
+            plugin.run_meta_refresh(trigger_source="占位测试")
+
+        self.assertEqual(inst.post_data.call_count, 2)
+        urls = [c.kwargs["url"] for c in inst.post_data.call_args_list]
+        ep_url = next(u for u in urls if "Items/ep_ph/Refresh" in u)
+        mv_url = next(u for u in urls if "Items/mv_miss/Refresh" in u)
+        self.assertIn("Recursive=false", ep_url)
+        self.assertIn("ReplaceAllMetadata=true", ep_url)
+        self.assertIn("ReplaceAllImages=false", ep_url)
+        self.assertIn("ReplaceAllMetadata=false", mv_url)
+        self.assertIn("ReplaceAllImages=false", mv_url)
+        self.assertEqual(plugin.get_data("history")[0]["skipped"], 1)
+
+        # 关闭开关后占位单集被跳过
+        plugin.init_plugin({
+            "enabled": True,
+            "meta_refresh_scope": "recent",
+            "meta_refresh_mode": "missing",
+            "smart_missing_check": True,
+            "refresh_placeholder_episode_title": False,
+            "cooldown_days": 0,
+            "request_interval_ms": 0,
+            "meta_refresh_notify": False,
+        })
+        inst.post_data.reset_mock()
+        with patch.object(plugin, "_services", return_value={"MyEmby": service_info}):
+            plugin.run_meta_refresh(trigger_source="关闭占位开关")
+        self.assertEqual(inst.post_data.call_count, 1)
+        self.assertIn("Items/mv_miss/Refresh", inst.post_data.call_args.kwargs["url"])
 
     def test_reentrancy_lock_blocks_concurrent_run(self):
         plugin = MetaRefresh()

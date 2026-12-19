@@ -188,6 +188,14 @@ def build_form(server_options: List[Dict[str, str]], library_options: List[str])
             ),
             _col(
                 _switch(
+                    "refresh_placeholder_episode_title",
+                    "单集占位标题自动更新（推荐）",
+                    "检测到单集标题仍为 第X集 / Episode X / EP05 / 纯数字 时，仅覆写文字元数据不动图，TMDB 更新正式标题后自动补齐",
+                ),
+                md=12,
+            ),
+            _col(
+                _switch(
                     "event_refresh_enabled",
                     "入库事件实时增量刷新（推荐）",
                     "监听 TransferComplete 入库事件，延迟几秒精准匹配并刷新新入库条目（摆脱 DateCreated 不准）",

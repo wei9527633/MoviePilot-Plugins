@@ -62,7 +62,7 @@ class MetaRefresh(_PluginBase):
     plugin_name = "媒体库元数据刷新"
     plugin_desc = "定时或按入库事件增量刷新 Emby / Jellyfin / Plex 缺失元数据，专为大库优化。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/metarefresh.png"
-    plugin_version = "1.1.0"
+    plugin_version = "1.2.0"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "metarefresh_"
@@ -85,6 +85,7 @@ class MetaRefresh(_PluginBase):
         self._item_types: List[str] = list(core.VALID_ITEM_TYPES)
         self._smart_missing_check = True
         self._missing_check_fields: List[str] = list(core.DEFAULT_CHECK_FIELDS)
+        self._refresh_placeholder_episode_title = True
         self._cooldown_days = 7
         self._event_refresh_enabled = True
         self._event_refresh_delay = 15
@@ -116,6 +117,7 @@ class MetaRefresh(_PluginBase):
             self._item_types = core.parse_item_types(config.get("item_types"))
             self._smart_missing_check = bool(config.get("smart_missing_check", True))
             self._missing_check_fields = core.parse_check_fields(config.get("missing_check_fields"))
+            self._refresh_placeholder_episode_title = bool(config.get("refresh_placeholder_episode_title", True))
             raw_cooldown = config.get("cooldown_days")
             self._cooldown_days = max(0, min(365, 7 if raw_cooldown in (None, "") else int(raw_cooldown)))
             self._event_refresh_enabled = bool(config.get("event_refresh_enabled", True))
@@ -218,6 +220,7 @@ class MetaRefresh(_PluginBase):
             "item_types": list(core.VALID_ITEM_TYPES),
             "smart_missing_check": True,
             "missing_check_fields": list(core.DEFAULT_CHECK_FIELDS),
+            "refresh_placeholder_episode_title": True,
             "cooldown_days": 7,
             "event_refresh_enabled": True,
             "event_refresh_delay": 15,
@@ -303,14 +306,23 @@ class MetaRefresh(_PluginBase):
         return bool(resp)
 
     @staticmethod
-    def _build_refresh_url(item_id: str, recursive: bool, full_mode: bool) -> str:
+    def _build_refresh_url(
+        item_id: str,
+        recursive: bool,
+        full_mode: bool,
+        replace_metadata: Optional[bool] = None,
+        replace_images: Optional[bool] = None,
+    ) -> str:
         """构建 Emby/Jellyfin 刷新 URL（missing 模式使用 FullRefresh + ReplaceAll=false 真正联网补缺）。"""
         rec_str = "true" if recursive else "false"
-        rep_str = "true" if full_mode else "false"
+        rep_meta = full_mode if replace_metadata is None else replace_metadata
+        rep_img = full_mode if replace_images is None else replace_images
+        rep_meta_str = "true" if rep_meta else "false"
+        rep_img_str = "true" if rep_img else "false"
         return (
             f"[HOST]Items/{item_id}/Refresh?Recursive={rec_str}"
             f"&MetadataRefreshMode=FullRefresh&ImageRefreshMode=FullRefresh"
-            f"&ReplaceAllMetadata={rep_str}&ReplaceAllImages={rep_str}&api_key=[APIKEY]"
+            f"&ReplaceAllMetadata={rep_meta_str}&ReplaceAllImages={rep_img_str}&api_key=[APIKEY]"
         )
 
     _ITEM_FIELDS = (
@@ -439,7 +451,11 @@ class MetaRefresh(_PluginBase):
         srv_cooldown_skipped = 0
         for item in unique_items:
             item_id = str(item.get("Id") or "").strip()
-            if use_smart_check and not core.check_item_missing_metadata(item, self._missing_check_fields):
+            if use_smart_check and not core.check_item_missing_metadata(
+                item,
+                self._missing_check_fields,
+                check_placeholder_title=self._refresh_placeholder_episode_title,
+            ):
                 srv_skipped += 1
                 continue
             if (not full_mode) and core.is_in_cooldown(cooldown_map, f"{name}:{item_id}", now_ts, self._cooldown_days):
@@ -456,7 +472,21 @@ class MetaRefresh(_PluginBase):
             if _STOP_EVENT.is_set():
                 break
             item_id = str(item["Id"])
-            url = self._build_refresh_url(item_id, bool(item.get("recursive")), full_mode)
+            is_ep_placeholder = (
+                (not full_mode)
+                and self._refresh_placeholder_episode_title
+                and core.is_placeholder_episode_title(item)
+            )
+            if is_ep_placeholder:
+                url = self._build_refresh_url(
+                    item_id,
+                    False,
+                    False,
+                    replace_metadata=True,
+                    replace_images=False,
+                )
+            else:
+                url = self._build_refresh_url(item_id, bool(item.get("recursive")), full_mode)
             resp = inst.post_data(url=url)
             if self._is_post_ok(resp):
                 srv_refreshed += 1
@@ -758,7 +788,11 @@ class MetaRefresh(_PluginBase):
                     candidates: List[Dict[str, Any]] = []
                     srv_skipped = 0
                     for item in unique_items:
-                        if use_smart_check and not core.check_item_missing_metadata(item, self._missing_check_fields):
+                        if use_smart_check and not core.check_item_missing_metadata(
+                            item,
+                            self._missing_check_fields,
+                            check_placeholder_title=self._refresh_placeholder_episode_title,
+                        ):
                             srv_skipped += 1
                             continue
                         candidates.append(item)
@@ -770,7 +804,21 @@ class MetaRefresh(_PluginBase):
                     for item in to_refresh:
                         if _STOP_EVENT.is_set():
                             break
-                        url = self._build_refresh_url(str(item["Id"]), bool(item.get("recursive")), full_mode)
+                        is_ep_placeholder = (
+                            (not full_mode)
+                            and self._refresh_placeholder_episode_title
+                            and core.is_placeholder_episode_title(item)
+                        )
+                        if is_ep_placeholder:
+                            url = self._build_refresh_url(
+                                str(item["Id"]),
+                                False,
+                                False,
+                                replace_metadata=True,
+                                replace_images=False,
+                            )
+                        else:
+                            url = self._build_refresh_url(str(item["Id"]), bool(item.get("recursive")), full_mode)
                         if self._is_post_ok(inst.post_data(url=url)):
                             srv_refreshed += 1
                             labels.append(item.get("_label") or str(item["Id"]))
