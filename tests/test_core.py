@@ -4772,6 +4772,47 @@ class TestV140Enhancements(unittest.TestCase):
             ],
         )
 
+    def test_jav321_blocked_host_prefers_avbase_cover(self):
+        from javorganizer.scrapers.engine import _is_blocked_image_host, _is_preferred_hd_cover, ScraperEngine
+        from javorganizer.models import JavMetadata, ParsedFile
+
+        self.assertTrue(_is_blocked_image_host("https://www.jav321.com/images/348ntr/117/pb_e_348ntr-117.jpg"))
+        self.assertFalse(_is_preferred_hd_cover("https://www.jav321.com/images/348ntr/117/pb_e_348ntr-117.jpg"))
+        self.assertTrue(_is_preferred_hd_cover("https://image.mgstage.com/images/sp/348ntr/117/pake-03_sp-348ntr-117.jpg"))
+
+        eng = ScraperEngine.__new__(ScraperEngine)
+        eng.client = MagicMock()
+        eng.enabled_sources = ["jav321", "avbase"]
+        eng._is_verified_hd_cover = lambda url, cache: True
+        eng._cache_get = lambda number: None
+        eng._cache_set = lambda number, meta: None
+
+        meta_321 = JavMetadata(
+            number="348NTR-117",
+            title="t",
+            original_title="タイトル",
+            cover_url="https://www.jav321.com/images/348ntr/117/pb_e_348ntr-117.jpg",
+            poster_url="https://www.jav321.com/images/348ntr/117/ps_e_348ntr-117.jpg",
+            plot="简介内容" * 5,
+            source="jav321",
+            sources_used=["jav321"],
+        )
+        meta_av = JavMetadata(
+            number="348NTR-117",
+            title="t",
+            original_title="タイトル",
+            cover_url="https://image.mgstage.com/images/sp/348ntr/117/pake-03_sp-348ntr-117.jpg",
+            source="avbase",
+            sources_used=["avbase"],
+        )
+        parsed = ParsedFile(raw_name="348NTR-117.mp4", number="348NTR-117", category="amateur")
+        with patch("javorganizer.scrapers.engine.jav321.scrape", return_value=meta_321), \
+             patch("javorganizer.scrapers.engine.avbase.scrape", return_value=meta_av):
+            merged = eng.scrape(parsed, force_refresh=True)
+        self.assertIsNotNone(merged)
+        self.assertEqual(merged.cover_url, "https://image.mgstage.com/images/sp/348ntr/117/pake-03_sp-348ntr-117.jpg")
+        self.assertEqual(merged.poster_url, "")
+
 
 if __name__ == "__main__":
     unittest.main()

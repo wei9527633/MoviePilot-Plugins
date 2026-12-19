@@ -23,9 +23,21 @@ def _is_low_res_thumb(url: str) -> bool:
     return bool(url and _LOW_RES_COVER_RE.search(url))
 
 
+def _is_blocked_image_host(url: str) -> bool:
+    """Hosts whose direct image URLs consistently return HTTP 403."""
+    low = (url or "").lower()
+    return "://www.jav321.com/" in low or "://jav321.com/" in low
+
+
 def _is_preferred_hd_cover(url: str) -> bool:
     low = (url or "").lower()
-    return bool(url and not _is_low_res_thumb(url) and "jdbstatic.com" not in low and "javdb" not in low)
+    return bool(
+        url
+        and not _is_low_res_thumb(url)
+        and not _is_blocked_image_host(url)
+        and "jdbstatic.com" not in low
+        and "javdb" not in low
+    )
 
 DEFAULT_SOURCES = [
     "r18dev",
@@ -254,8 +266,8 @@ class ScraperEngine:
         merged.series = pick_first(["r18dev", "dmm", "mgstage", "jav321", "avbase", "javbus", "javmenu", "javdb"], "series") or ""
         merged.cover_url = ""
         rejected_covers = set()
-        # Strictly prefer unwatermarked HD sources first (avoid ps.jpg low-res, DMM now_printing, & javdb watermarked covers)
-        for s in ["r18dev", "dmm", "mgstage", "jav321", "avbase", "javbus", "madou", "fc2"]:
+        # Strictly prefer unwatermarked HD sources first (avoid ps.jpg low-res, DMM now_printing, blocked jav321 host, & javdb watermarked covers)
+        for s in ["r18dev", "dmm", "mgstage", "avbase", "javbus", "jav321", "madou", "fc2"]:
             if s in results:
                 cu = results[s].cover_url
                 if _is_preferred_hd_cover(cu):
@@ -265,22 +277,34 @@ class ScraperEngine:
                     merged.cover_url = cu
                     break
         if not merged.cover_url and category in ("censored", "amateur"):
-            merged.cover_url = (
+            cand_fallback = (
                 dmm.probe_dmm_cover(self.client, number)
                 or dmm.search_amazon_jp_cover(self.client, number)
                 or dmm.fetch_jav321_cover(self.client, number)
             )
+            if cand_fallback and not _is_blocked_image_host(cand_fallback):
+                merged.cover_url = cand_fallback
         if not merged.cover_url:
-            for s in ["r18dev", "dmm", "mgstage", "jav321", "javbus", "avbase", "javmenu", "javgg", "madou", "fc2", "javdb"]:
+            for s in ["r18dev", "dmm", "mgstage", "avbase", "javbus", "jav321", "javmenu", "javgg", "madou", "fc2", "javdb"]:
+                if (
+                    s in results
+                    and results[s].cover_url
+                    and results[s].cover_url not in rejected_covers
+                    and not _is_blocked_image_host(results[s].cover_url)
+                ):
+                    merged.cover_url = results[s].cover_url
+                    break
+        if not merged.cover_url:
+            for s in ["r18dev", "dmm", "mgstage", "avbase", "javbus", "jav321", "javmenu", "javgg", "madou", "fc2", "javdb"]:
                 if s in results and results[s].cover_url and results[s].cover_url not in rejected_covers:
                     merged.cover_url = results[s].cover_url
                     break
 
         merged.poster_url = ""
-        for s in ["r18dev", "dmm", "mgstage", "jav321"]:
+        for s in ["r18dev", "dmm", "mgstage", "avbase", "jav321"]:
             if s in results:
                 pu = results[s].poster_url
-                if pu and not _is_low_res_thumb(pu):
+                if pu and not _is_low_res_thumb(pu) and not _is_blocked_image_host(pu):
                     merged.poster_url = pu
                     break
         merged.source_url = pick_first(merged.sources_used, "source_url") or ""

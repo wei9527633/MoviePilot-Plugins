@@ -7266,8 +7266,13 @@ class JavOrganizer(_PluginBase):
                         use_stem = dest_p.stem or u_num
                         parsed = parse_file(dest_p.name) or ParsedFile(raw_name=u_num, number=u_num, category="censored")
                         meta = self._scraper.get_cached(u_num)
-                        if not meta or not meta.cover_url:
+                        cov_low = str(getattr(meta, "cover_url", "") or "").lower()
+                        pos_low = str(getattr(meta, "poster_url", "") or "").lower()
+                        has_blocked_jav321 = "://www.jav321.com/" in cov_low or "://www.jav321.com/" in pos_low
+                        did_force_rescrape = False
+                        if (not meta or not meta.cover_url or has_blocked_jav321) and "FC2" not in u_num:
                             fresh = self._scraper.scrape(parsed, force_refresh=True)
+                            did_force_rescrape = True
                             if fresh:
                                 meta = fresh
                         if not meta or (not meta.cover_url and not meta.poster_url):
@@ -7278,23 +7283,33 @@ class JavOrganizer(_PluginBase):
                         with tempfile.TemporaryDirectory(prefix="javorg_cov_") as td:
                             use_crack_model = bool(self._config.get("watermark_crack_model", True))
                             badges = self._filter_enabled_badges(parsed.get_watermark_badges(use_crack_model_badge=use_crack_model))
-                            art_files = generate_artwork_files(
-                                out_dir=Path(td),
-                                stem=use_stem,
-                                cover_url=meta.cover_url,
-                                poster_url=meta.poster_url,
-                                badges=badges,
-                                watermark_enabled=bool(self._config.get("watermark_enabled", True)),
-                                watermark_style=str(self._config.get("watermark_style", "pill_row") or "pill_row"),
-                                watermark_position=str(self._config.get("watermark_position", "top_left") or "top_left"),
-                                watermark_thumb=bool(self._config.get("watermark_thumb", True)),
-                                watermark_font=str(self._config.get("watermark_font", "pmzd") or "pmzd"),
-                                watermark_custom_font=str(self._config.get("watermark_custom_font", "") or "").strip(),
-                                proxy=ef_proxy,
-                                use_mp_proxy=ef_use_mp_proxy,
-                                download_extrafanart=False,
-                            )
+
+                            def _gen_cov(m):
+                                return generate_artwork_files(
+                                    out_dir=Path(td),
+                                    stem=use_stem,
+                                    cover_url=m.cover_url,
+                                    poster_url=m.poster_url,
+                                    badges=badges,
+                                    watermark_enabled=bool(self._config.get("watermark_enabled", True)),
+                                    watermark_style=str(self._config.get("watermark_style", "pill_row") or "pill_row"),
+                                    watermark_position=str(self._config.get("watermark_position", "top_left") or "top_left"),
+                                    watermark_thumb=bool(self._config.get("watermark_thumb", True)),
+                                    watermark_font=str(self._config.get("watermark_font", "pmzd") or "pmzd"),
+                                    watermark_custom_font=str(self._config.get("watermark_custom_font", "") or "").strip(),
+                                    proxy=ef_proxy,
+                                    use_mp_proxy=ef_use_mp_proxy,
+                                    download_extrafanart=False,
+                                )
+
+                            art_files = _gen_cov(meta)
                             jpg_paths = [p for k, p in art_files.items() if k in ("poster", "fanart", "thumb") and p and p.is_file()]
+                            if not jpg_paths and not did_force_rescrape and "FC2" not in u_num:
+                                fresh = self._scraper.scrape(parsed, force_refresh=True)
+                                if fresh and (fresh.cover_url or fresh.poster_url):
+                                    meta = fresh
+                                    art_files = _gen_cov(meta)
+                                    jpg_paths = [p for k, p in art_files.items() if k in ("poster", "fanart", "thumb") and p and p.is_file()]
                             if not jpg_paths:
                                 status["covers_failed"] += 1
                                 continue
