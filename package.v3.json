@@ -70,5 +70,20 @@
       "v1.7.5": "支持渠道类型与名称选择，Chiphell、颠影自动识别并绑定 UID。",
       "v1.7.0": "支持 CookieCloud 与手动账号 Cookie，保存凭据后自动执行一次。"
     }
+  },
+  "MetaRefresh": {
+    "name": "媒体库元数据刷新",
+    "description": "定时或按需刷新 Emby / Jellyfin / Plex 媒体库元数据，支持自动分页、父子级去重、智能缺失预检、请求节流与可视化运行看板。",
+    "labels": "媒体库,元数据,Emby,Jellyfin,Plex",
+    "version": "1.0.0",
+    "icon": "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/metarefresh.png",
+    "author": "wei9527633",
+    "level": 1,
+    "release": true,
+    "v3": true,
+    "system_version": ">=3.2.6,<4",
+    "history": {
+      "v1.0.0": "1) 自动分页拉取最近 N 天入库条目（突破单页 200 条限制，支持可配置查询上限与条目类型过滤）；2) 父子级去重：同一剧集存在 Series 刷新时自动合并旗下 Episode，避免重复刷新风暴；3) 智能缺失预检：仅补全模式下自动跳过已具备封面图、简介和外部 ID 的完整条目；4) 支持媒体库白名单与黑名单过滤、请求毫秒级节流、进程级防重入锁及历史运行看板与一键立即刷新。"
+    }
   }
 }

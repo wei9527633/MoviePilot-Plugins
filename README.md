@@ -1,6 +1,6 @@
 # MoviePilot-Plugins
 
-个人维护的 **MoviePilot v3** 第三方插件仓库，当前收录两款插件：影片刮削整理插件 **JavOrganizer** 与站点自动签到插件 **CustomSiteLogin（自定义网站自动登录）**。
+个人维护的 **MoviePilot v3** 第三方插件仓库，当前收录三款插件：影片刮削整理插件 **JavOrganizer**、站点自动签到插件 **CustomSiteLogin（自定义网站自动登录）** 与媒体库元数据智能刷新插件 **MetaRefresh（媒体库元数据刷新）**。
 
 > 本仓库已完成隐私与环境信息脱敏，不包含任何 Cookie、密码、API Key、内网地址或个人账号信息；所有个人配置均保存在本地 MoviePilot 数据库与私密目录中。
 
@@ -26,6 +26,7 @@ https://github.com/wei9527633/MoviePilot-Plugins/
 | :--- | :--- | :--- | :--- | :--- |
 | **JavOrganizer** | `JavOrganizer` | `V1.4.10` | 成人影片自动识别、多源聚合刮削、AI 翻译、封面角标、字幕同步、本地 / 115 双存储分流与 Emby 联动 | [`安装与配置说明.md`](./安装与配置说明.md) |
 | **自定义网站自动登录** | `CustomSiteLogin` | `V1.9.0` | 色花堂 & 颠影 MADREEL 多账号管理、Chiphell 奖励核验、手动一键补跑、远程 CookieCloud 与卡片式汇总通知 | 见下方简介 |
+| **媒体库元数据刷新** | `MetaRefresh` | `V1.0.0` | Emby / Jellyfin / Plex 元数据智能定时刷新、自动分页、父子级去重、缺失预检、节流与运行看板 | 见下方简介 |
 
 ---
 
@@ -46,6 +47,12 @@ https://github.com/wei9527633/MoviePilot-Plugins/
 - **极简卡片式汇总通知**：支持按渠道选择推送目标；色花堂多账号、颠影主副账号及全站汇总均整合为单条卡片消息，清晰展示每日登录到账时间、今日收益增量、累计天数与余额变化。
 - **可视化分站点看板**：详情页提供按站点、按账号的每日统计与运行日志筛选，敏感 Cookie/凭据严格不回显。
 
+### 3. 媒体库元数据刷新（`V1.0.0`）
+
+- **自动分页与精准筛选**：按最近入库天数自动分页拉取，突破单页 200 条限制；支持指定 `Movie` / `Series` / `Episode` 类型与媒体库白名单、黑名单组合过滤。
+- **父子级去重与智能缺失预检**：同剧集存在 `Series` 刷新时自动合并旗下 `Episode` 请求，避免重复刷爆媒体服务器；「仅补全缺失」模式下自动预检封面图、简介与外部 ID，完整作品直接跳过。
+- **并发防重入与原生运行看板**：内置进程级防重入锁、请求节流间隔、状态校验与 TG/MP 通知自动回退；详情页提供统计概览、最近 20 次运行记录与「立即执行一次」按钮。
+
 ---
 
 ## 四、目录结构
@@ -57,11 +64,14 @@ MoviePilot-Plugins/
 ├── 安装与配置说明.md                 # JavOrganizer 安装、配置与排错指南
 ├── icons/
 │   ├── javorganizer.png             # JavOrganizer 专属图标（512×512 PNG）
-│   └── customsitelogin.png          # CustomSiteLogin 专属图标（512×512 PNG）
+│   ├── customsitelogin.png          # CustomSiteLogin 专属图标（512×512 PNG）
+│   └── metarefresh.png              # MetaRefresh 专属图标（512×512 PNG）
 ├── plugins.v3/
 │   ├── javorganizer/                # JavOrganizer 插件源码
-│   └── customsitelogin/             # CustomSiteLogin 插件源码
+│   ├── customsitelogin/             # CustomSiteLogin 插件源码
+│   └── metarefresh/                 # MetaRefresh 插件源码
 └── tests/
     ├── test_core.py                 # JavOrganizer 核心单元测试
+    ├── test_metarefresh.py          # MetaRefresh 单元测试
     └── customsitelogin/             # CustomSiteLogin 单元测试
 ```
