@@ -1,6 +1,6 @@
 {
   "JavOrganizer": {
-    "name": "JavOrganizer",
+    "name": "番号刮削助手",
     "description": "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。",
     "labels": "媒体库,刮削,整理,115,Emby",
     "version": "1.5.0",
