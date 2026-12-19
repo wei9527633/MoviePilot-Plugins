@@ -33,7 +33,8 @@ def write_checkpoint(value):
 
 def execute(payload):
     from cloakbrowser import launch
-    from dian115 import ORIGIN, DOMAINS, wheel_plan, reconcile_rate_limit
+    from dian115 import (ORIGIN, DOMAINS, wheel_plan, reconcile_rate_limit,
+                         compute_visit_backoff, compute_wheel_429_backoff)
     uid = str(payload.get('uid') or '')
     read_only = bool(payload.get('read_only'))
     wheel = bool(payload.get('wheel'))
@@ -113,17 +114,13 @@ def execute(payload):
 
         def visit(path, required):
             nonlocal uid
-            for attempt in range(3):
+            for attempt in range(4):
                 guard()
                 if attempt:
                     statuses = [result.get('api_observed', {}).get(k, {}) for k in required]
                     if any(s.get('http') in (401, 403) for s in statuses):
                         raise RuntimeError('LoginOrBrowserChallenge')
-                    delay = 15 if attempt == 1 else 30
-                    for status in statuses:
-                        value = status.get('retry_after', '')
-                        if value.isdigit():
-                            delay = max(delay, min(60, int(value)))
+                    delay = compute_visit_backoff(attempt, statuses)
                     result['status_refresh_retries'] = result.get('status_refresh_retries', 0) + 1
                     page.wait_for_timeout(delay * 1000)
                     guard()
@@ -214,10 +211,14 @@ def execute(payload):
                     state['last_rejection']['retry_after_at'] = time.time() + 86400
                     write_checkpoint(state)
                     raise RuntimeError('WheelRateLimited')
-                delay = max(60, int(reply.get('retry_after') or pending.value.headers.get('retry-after') or 60))
+                delay = compute_wheel_429_backoff(
+                    result['rate_limit_retries'],
+                    reply.get('retry_after'),
+                    pending.value.headers.get('retry-after'),
+                )
                 state['last_rejection']['retry_after_at'] = time.time() + delay
                 write_checkpoint(state)
-                if delay > 120:
+                if delay > 180:
                     state['last_rejection']['retry_after_at'] = time.time() + delay
                     write_checkpoint(state)
                     raise RuntimeError('WheelRateLimited')
@@ -235,7 +236,8 @@ def execute(payload):
             result['wheel_reply_fields'] = {
                 str(key): list(value.keys()) if isinstance(value, dict) else type(value).__name__
                 for key, value in reply.items()}
-            page.wait_for_timeout(1200)
+            wheel_gap_ms = 3500 if (result.get('rate_limit_retries', 0) > 0 or result.get('status_refresh_retries', 0) > 0) else 2500
+            page.wait_for_timeout(wheel_gap_ms)
             user = visit('/me/lottery', ['/api/portal/me', '/api/portal/games/status'])
             current = cache['/api/portal/games/status']['items']['daily_wheel']['used_today']
             if current != state['pending_before'] + 1:

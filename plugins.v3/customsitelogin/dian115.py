@@ -66,6 +66,39 @@ def reconcile_rate_limit(checkpoint, used, now):
     return state, True
 
 
+def compute_visit_backoff(attempt: int, statuses: list) -> int:
+    """Compute backoff seconds before retrying a /me or /games/status visit."""
+    rows = [s for s in (statuses or []) if isinstance(s, dict)]
+    has_429 = any(s.get('http') == 429 or s.get('code') == 'rate_limited' for s in rows)
+    if has_429:
+        steps = (35, 65, 90)
+        idx = max(0, min(len(steps) - 1, int(attempt) - 1))
+        delay = steps[idx]
+        cap = 120
+    else:
+        delay = 15 if int(attempt) <= 1 else 30
+        cap = 60
+    for status in rows:
+        value = str(status.get('retry_after', '') or '').strip()
+        if value.isdigit():
+            delay = max(delay, min(cap, int(value)))
+    return min(cap, delay)
+
+
+def compute_wheel_429_backoff(retry_count: int, reply_retry_after=None, header_retry_after=None) -> int:
+    """Compute stepped backoff seconds when /api/portal/lottery/wheel returns 429."""
+    steps = (65, 90, 120)
+    idx = max(0, min(len(steps) - 1, int(retry_count) - 1))
+    delay = steps[idx]
+    for raw in (reply_retry_after, header_retry_after):
+        if raw is None:
+            continue
+        s = str(raw).strip()
+        if s.isdigit() and int(s) > 0:
+            delay = max(delay, int(s))
+    return delay
+
+
 def should_retry(result):
     """Whether a non-read-only run may safely be checked again later."""
     if not isinstance(result, dict) or result.get('read_only'):

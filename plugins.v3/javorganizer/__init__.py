@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import queue as _queue_mod
 import re
 import shutil
 import sqlite3
@@ -40,6 +41,7 @@ from .artwork import (
     WATERMARK_FONTS,
     WATERMARK_STYLES,
     _resolve_proxy,
+    download_extrafanart_files,
     download_image,
     generate_artwork_files,
     list_custom_font_files,
@@ -101,7 +103,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "JavOrganizer"
     plugin_desc = "qB / 本地目录 / 115 转存全入口自动化（支持本地存储与 115 网盘双目标）：番号识别、多源刮削、Gemini 中文翻译、离线 SQLite 词典包、封面角标与剧照、4级字幕同步、Emby 多版本与去重清理、TG 机器人及 OneSTRM / Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.4.13"
+    plugin_version = "1.4.14"
     plugin_author = "town"
     author_url = "https://github.com/town"
     plugin_config_prefix = "javorganizer_"
@@ -135,6 +137,8 @@ class JavOrganizer(_PluginBase):
         self._dict_pack_lock = threading.Lock()
         self._batch_retranslate_lock = threading.Lock()
         self._batch_retranslate_status: Dict[str, Any] = {"running": False}
+        self._backfill_artwork_lock = threading.Lock()
+        self._backfill_artwork_status: Dict[str, Any] = {"running": False}
         self._manual_rescrape_status: Dict[str, Any] = {"running": False}
         self._rescue_inflight: set[str] = set()
         self._rescue_fail_ts: Dict[str, float] = {}
@@ -619,6 +623,14 @@ class JavOrganizer(_PluginBase):
                 "auth": "bear",
                 "summary": "批量用当前 AI 重译历史入库影片并同步 NFO 与 Emby",
                 "description": "使用当前配置的 AI（如 Gemini）批量重译指定时间后的入库影片（带 115 锁、断点续跑，并可选重刮缺失简介），更新 NFO 与 Emby",
+            },
+            {
+                "path": "/backfill_artwork",
+                "endpoint": self.api_backfill_artwork,
+                "methods": ["GET", "POST"],
+                "auth": "bear",
+                "summary": "批量补齐缺失封面、多版本 STRM 配套文件与 DMM 缩略图剧照",
+                "description": "扫描本地镜像与缓存数据库，修复同目录多版本 STRM 缺失的 NFO/封面、补齐缺封面条目并升级下载 DMM 缩略图高清剧照（不重复翻译）",
             },
             {
                 "path": "/clean_junk",
@@ -6729,8 +6741,10 @@ class JavOrganizer(_PluginBase):
         upload_115: bool = True,
         sync_emby: bool = True,
         reset_checkpoint: bool = False,
+        fill_missing_extrafanart: bool = False,
+        extrafanart_max: int = 6,
     ) -> Dict[str, Any]:
-        """Batch re-translate organized movies using the current AI provider/key with checkpointing and 115 lock."""
+        """Batch re-translate organized movies using the current AI provider/key with pipelined 115 upload and optional extrafanart backfill."""
         if not self._scraper or not self._translator:
             self.init_plugin(self._config)
         if not self._translator.is_ai_ready():
@@ -6740,6 +6754,11 @@ class JavOrganizer(_PluginBase):
             return {"success": False, "message": "已有批量重译任务正在运行中", "status": dict(self._batch_retranslate_status)}
 
         ckpt_file = self._data_dir / "retranslate_done.json"
+        ef_max = max(1, min(12, int(extrafanart_max or 6)))
+        upload_q: _queue_mod.Queue = _queue_mod.Queue(maxsize=2)
+        emby_pool: Optional[ThreadPoolExecutor] = None
+        uploader: Optional[threading.Thread] = None
+        sentinel_sent = False
         try:
             done_set: set[str] = set()
             if not reset_checkpoint and ckpt_file.exists():
@@ -6773,15 +6792,206 @@ class JavOrganizer(_PluginBase):
                 "skipped": 0,
                 "failed": 0,
                 "plots_recovered": 0,
+                "extrafanart_filled": 0,
+                "extrafanart_images": 0,
+                "extrafanart_skipped": 0,
+                "extrafanart_unavailable": 0,
                 "already_checkpointed": len(done_set),
                 "current": "",
                 "recent_samples": [],
                 "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             }
             self._batch_retranslate_status = status
-            logger.info(f"[JavOrganizer] 启动批量 AI 重译任务: 待处理={len(queue)} 部 (已完成断点={len(done_set)}, since={since})")
+            logger.info(
+                f"[JavOrganizer] 启动批量 AI 重译任务: 待处理={len(queue)} 部 "
+                f"(已完成断点={len(done_set)}, since={since}, 补剧照={bool(fill_missing_extrafanart)}/{ef_max}张)"
+            )
 
-            sc: Optional[StorageChain] = None
+            _ckpt_lock = threading.Lock()
+            emby_pool = ThreadPoolExecutor(max_workers=2)
+            ef_proxy = str(self._config.get("proxy", "") or "").strip() or None
+            ef_use_mp_proxy = bool(self._config.get("use_mp_proxy", True))
+
+            def _upload_worker() -> None:
+                sc: Optional[StorageChain] = None
+                while True:
+                    item = upload_q.get()
+                    if item is None:
+                        upload_q.task_done()
+                        break
+                    u_num, dest_path, old_title, folder_clean, use_stem, is_local_item, parsed, meta = item
+                    try:
+                        dest_p = PurePosixPath(dest_path)
+                        need_ef = False
+                        ef_paths: List[Path] = []
+                        with tempfile.TemporaryDirectory(prefix="javorg_bt_") as td:
+                            tmp_dir = Path(td)
+                            nfo_path = write_nfo(tmp_dir, stem=use_stem, meta=meta, parsed=parsed)
+                            if is_local_item or (bool(self._config.get("mirror_local_media", True)) and folder_clean.startswith("/媒体库")):
+                                local_dir = Path(folder_clean)
+                                local_dir.mkdir(parents=True, exist_ok=True)
+                                shutil.copy2(nfo_path, local_dir / nfo_path.name)
+
+                            if is_local_item:
+                                if fill_missing_extrafanart:
+                                    if (Path(folder_clean) / "extrafanart").is_dir():
+                                        with _ckpt_lock:
+                                            status["extrafanart_skipped"] += 1
+                                    elif meta.sample_images:
+                                        ef_paths = download_extrafanart_files(
+                                            out_dir=tmp_dir,
+                                            sample_urls=list(meta.sample_images or []),
+                                            max_count=ef_max,
+                                            cover_url=meta.cover_url,
+                                            proxy=ef_proxy,
+                                            use_mp_proxy=ef_use_mp_proxy,
+                                            max_workers=6,
+                                        )
+                                        if ef_paths:
+                                            ef_local = Path(folder_clean) / "extrafanart"
+                                            ef_local.mkdir(parents=True, exist_ok=True)
+                                            for ep in ef_paths:
+                                                shutil.copy2(ep, ef_local / ep.name)
+                                            with _ckpt_lock:
+                                                status["extrafanart_filled"] += 1
+                                                status["extrafanart_images"] += len(ef_paths)
+                                        else:
+                                            with _ckpt_lock:
+                                                status["extrafanart_unavailable"] += 1
+                                    else:
+                                        with _ckpt_lock:
+                                            status["extrafanart_unavailable"] += 1
+                            elif upload_115:
+                                if sc is None:
+                                    sc = StorageChain()
+                                dir_item = None
+                                with _U115_LOCK:
+                                    u115_oper = self._get_cloud_oper(sc)
+                                    dir_item = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=folder_clean + "/")) or sc.get_item(
+                                        FileItem(storage=self._cloud_storage_name(), path=folder_clean)
+                                    )
+                                    if dir_item:
+                                        existing = {it.name: it for it in (sc.list_files(dir_item, recursion=False) or [])}
+                                        if nfo_path.name in existing and u115_oper:
+                                            try:
+                                                u115_oper.delete(existing[nfo_path.name])
+                                            except Exception:
+                                                pass
+                                        sc.upload_file(dir_item, nfo_path, nfo_path.name)
+                                        if fill_missing_extrafanart:
+                                            if "extrafanart" in existing:
+                                                with _ckpt_lock:
+                                                    status["extrafanart_skipped"] += 1
+                                            elif meta.sample_images:
+                                                need_ef = True
+                                            else:
+                                                with _ckpt_lock:
+                                                    status["extrafanart_unavailable"] += 1
+                                    elif fill_missing_extrafanart:
+                                        with _ckpt_lock:
+                                            status["extrafanart_unavailable"] += 1
+
+                                # Download extrafanart concurrently after releasing _U115_LOCK
+                                if need_ef and dir_item:
+                                    ef_paths = download_extrafanart_files(
+                                        out_dir=tmp_dir,
+                                        sample_urls=list(meta.sample_images or []),
+                                        max_count=ef_max,
+                                        cover_url=meta.cover_url,
+                                        proxy=ef_proxy,
+                                        use_mp_proxy=ef_use_mp_proxy,
+                                        max_workers=6,
+                                    )
+                                    if ef_paths:
+                                        if bool(self._config.get("mirror_local_media", True)) and folder_clean.startswith("/媒体库"):
+                                            ef_mirror = Path(folder_clean) / "extrafanart"
+                                            ef_mirror.mkdir(parents=True, exist_ok=True)
+                                            for ep in ef_paths:
+                                                shutil.copy2(ep, ef_mirror / ep.name)
+                                        uploaded_cnt = 0
+                                        with _U115_LOCK:
+                                            ef_dir_item = self._ensure_cloud_folder(sc, f"{folder_clean}/extrafanart")
+                                            if ef_dir_item:
+                                                for ep in ef_paths:
+                                                    if not self._enabled:
+                                                        break
+                                                    ok_up = False
+                                                    for attempt in range(2):
+                                                        try:
+                                                            sc.upload_file(ef_dir_item, ep, ep.name)
+                                                            ok_up = True
+                                                            break
+                                                        except Exception as ue:
+                                                            if attempt == 0:
+                                                                logger.warning(f"[JavOrganizer] 115 剧照上传重试 ({u_num}/{ep.name}): {ue}")
+                                                                time.sleep(5.0)
+                                                            else:
+                                                                logger.warning(f"[JavOrganizer] 115 剧照上传失败 ({u_num}/{ep.name}): {ue}")
+                                                    if ok_up:
+                                                        uploaded_cnt += 1
+                                                    time.sleep(0.3)
+                                        if uploaded_cnt > 0:
+                                            with _ckpt_lock:
+                                                status["extrafanart_filled"] += 1
+                                                status["extrafanart_images"] += uploaded_cnt
+                                        else:
+                                            with _ckpt_lock:
+                                                status["extrafanart_unavailable"] += 1
+                                    else:
+                                        with _ckpt_lock:
+                                            status["extrafanart_unavailable"] += 1
+
+                        try:
+                            with sqlite3.connect(self._history_db) as conn:
+                                conn.execute(
+                                    "UPDATE organize_history SET title = ? WHERE number = ? AND status = '成功'",
+                                    (meta.display_title, u_num),
+                                )
+                                conn.commit()
+                        except Exception:
+                            pass
+
+                        if sync_emby and bool(self._config.get("emby_refresh_enabled", False)):
+                            try:
+                                emby_pool.submit(
+                                    self._sync_emby_item_metadata,
+                                    FileItem(storage="local" if is_local_item else "u115", path=dest_path, name=dest_p.name, type="file"),
+                                    meta,
+                                )
+                            except Exception:
+                                pass
+
+                        with _ckpt_lock:
+                            done_set.add(u_num)
+                            status["done"] += 1
+                            samples = status["recent_samples"]
+                            samples.append({"number": u_num, "old": old_title[:40], "new": meta.display_title[:45], "has_plot": bool(meta.display_plot)})
+                            if len(samples) > 10:
+                                del samples[:-10]
+                            try:
+                                ckpt_file.write_text(json.dumps({"done": sorted(done_set)}, ensure_ascii=False), encoding="utf-8")
+                            except Exception:
+                                pass
+                            cur_done = status["done"]
+                            if cur_done % 10 == 0 or cur_done <= 3:
+                                logger.info(
+                                    f"[JavOrganizer] 批量重译进度: {cur_done}/{status['total']} "
+                                    f"(失败={status['failed']}, 补全简介={status['plots_recovered']}, "
+                                    f"补剧照={status['extrafanart_filled']}部/{status['extrafanart_images']}张, "
+                                    f"无剧照={status['extrafanart_unavailable']}) "
+                                    f"| 最新: {u_num} -> {meta.display_title[:36]}"
+                                )
+                        time.sleep(0.15)
+                    except Exception as we:
+                        with _ckpt_lock:
+                            status["failed"] += 1
+                        logger.warning(f"[JavOrganizer] 批量重译上传/写入失败 ({u_num}): {we}")
+                    finally:
+                        upload_q.task_done()
+
+            uploader = threading.Thread(target=_upload_worker, daemon=True)
+            uploader.start()
+
             for idx, (u_num, dest_path, old_title, _) in enumerate(queue, 1):
                 if not self._enabled:
                     break
@@ -6801,14 +7011,17 @@ class JavOrganizer(_PluginBase):
                     if fresh:
                         meta = fresh
                         if not had_plot and meta.plot:
-                            status["plots_recovered"] += 1
+                            with _ckpt_lock:
+                                status["plots_recovered"] += 1
 
                 if not meta or meta.source == "local":
-                    status["skipped"] += 1
+                    with _ckpt_lock:
+                        status["skipped"] += 1
                     continue
                 if (meta.category or parsed.category) == "domestic":
-                    done_set.add(u_num)
-                    status["skipped"] += 1
+                    with _ckpt_lock:
+                        done_set.add(u_num)
+                        status["skipped"] += 1
                     continue
 
                 src_title = meta.original_title or meta.title or u_num
@@ -6822,7 +7035,8 @@ class JavOrganizer(_PluginBase):
                         src_title, meta.plot, fallback_google_on_block=True, extra_glossary=actress_glossary
                     )
                 if not title_zh:
-                    status["failed"] += 1
+                    with _ckpt_lock:
+                        status["failed"] += 1
                     err_reason = getattr(self._translator, "last_ai_error", "") or "未知原因"
                     logger.warning(f"[JavOrganizer] 批量重译跳过 ({u_num}): AI 与兜底翻译均失败 ({err_reason})")
                     continue
@@ -6842,71 +7056,21 @@ class JavOrganizer(_PluginBase):
                     meta.plot_zh = plot_zh
                 self._scraper.save_cache(meta)
 
-                with tempfile.TemporaryDirectory(prefix="javorg_bt_") as td:
-                    nfo_path = write_nfo(Path(td), stem=use_stem, meta=meta, parsed=parsed)
-                    if is_local_item or (bool(self._config.get("mirror_local_media", True)) and folder_clean.startswith("/媒体库")):
-                        local_dir = Path(folder_clean)
-                        local_dir.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(nfo_path, local_dir / nfo_path.name)
+                upload_q.put((u_num, dest_path, old_title, folder_clean, use_stem, is_local_item, parsed, meta))
 
-                    if upload_115 and not is_local_item:
-                        if sc is None:
-                            sc = StorageChain()
-                        with _U115_LOCK:
-                            u115_oper = self._get_cloud_oper(sc)
-                            dir_item = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=folder_clean + "/")) or sc.get_item(
-                                FileItem(storage=self._cloud_storage_name(), path=folder_clean)
-                            )
-                            if dir_item:
-                                existing = {it.name: it for it in (sc.list_files(dir_item, recursion=False) or [])}
-                                if nfo_path.name in existing and u115_oper:
-                                    try:
-                                        u115_oper.delete(existing[nfo_path.name])
-                                    except Exception:
-                                        pass
-                                sc.upload_file(dir_item, nfo_path, nfo_path.name)
-
-                try:
-                    with sqlite3.connect(self._history_db) as conn:
-                        conn.execute(
-                            "UPDATE organize_history SET title = ? WHERE number = ? AND status = '成功'",
-                            (meta.display_title, u_num),
-                        )
-                        conn.commit()
-                except Exception:
-                    pass
-
-                if sync_emby and bool(self._config.get("emby_refresh_enabled", False)):
-                    self._sync_emby_item_metadata(
-                        FileItem(storage="local" if is_local_item else "u115", path=dest_path, name=dest_p.name, type="file"),
-                        meta,
-                    )
-
-                done_set.add(u_num)
-                status["done"] += 1
-                samples = status["recent_samples"]
-                samples.append({"number": u_num, "old": old_title[:40], "new": meta.display_title[:45], "has_plot": bool(meta.display_plot)})
-                if len(samples) > 10:
-                    del samples[:-10]
-
-                try:
-                    ckpt_file.write_text(json.dumps({"done": sorted(done_set)}, ensure_ascii=False), encoding="utf-8")
-                except Exception:
-                    pass
-
-                if status["done"] % 10 == 0 or status["done"] <= 3:
-                    logger.info(
-                        f"[JavOrganizer] 批量重译进度: {status['done']}/{status['total']} "
-                        f"(失败={status['failed']}, 补全简介={status['plots_recovered']}) | 最新: {u_num} -> {meta.display_title[:36]}"
-                    )
-                time.sleep(1.2)
+            upload_q.put(None)
+            sentinel_sent = True
+            uploader.join()
+            emby_pool.shutdown(wait=True)
 
             status["running"] = False
             status["current"] = ""
             status["finished_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             logger.info(
                 f"[JavOrganizer] 批量 AI 重译完成: 成功={status['done']}, 跳过={status['skipped']}, "
-                f"失败={status['failed']}, 补全简介={status['plots_recovered']}"
+                f"失败={status['failed']}, 补全简介={status['plots_recovered']}, "
+                f"补剧照={status['extrafanart_filled']}部/{status['extrafanart_images']}张, "
+                f"无剧照={status['extrafanart_unavailable']}"
             )
             return {"success": True, **status}
         except Exception as e:
@@ -6915,6 +7079,17 @@ class JavOrganizer(_PluginBase):
             self._batch_retranslate_status["error"] = str(e)
             return {"success": False, "message": str(e)}
         finally:
+            if uploader is not None and not sentinel_sent:
+                try:
+                    upload_q.put(None)
+                    uploader.join(timeout=30)
+                except Exception:
+                    pass
+            if emby_pool is not None:
+                try:
+                    emby_pool.shutdown(wait=False)
+                except Exception:
+                    pass
             self._batch_retranslate_status["running"] = False
             self._batch_retranslate_lock.release()
 
@@ -6926,6 +7101,8 @@ class JavOrganizer(_PluginBase):
         sync_emby: bool = True,
         status_only: bool = False,
         reset_checkpoint: bool = False,
+        fill_missing_extrafanart: bool = False,
+        extrafanart_max: int = 6,
     ):
         if status_only or self._batch_retranslate_status.get("running"):
             return {"success": True, "status": dict(self._batch_retranslate_status)}
@@ -6937,10 +7114,391 @@ class JavOrganizer(_PluginBase):
                 "upload_115": upload_115,
                 "sync_emby": sync_emby,
                 "reset_checkpoint": reset_checkpoint,
+                "fill_missing_extrafanart": fill_missing_extrafanart,
+                "extrafanart_max": extrafanart_max,
             },
             daemon=True,
         ).start()
-        return {"success": True, "started": True, "message": f"已启动后台批量 AI 重译任务 (since={since})"}
+        return {
+            "success": True,
+            "started": True,
+            "message": f"已启动后台批量 AI 重译任务 (since={since}, 补剧照={bool(fill_missing_extrafanart)}/{int(extrafanart_max or 6)}张)",
+        }
+
+    def run_backfill_artwork(
+        self,
+        fill_covers: bool = True,
+        fill_dmm_extrafanart: bool = True,
+        extrafanart_max: int = 6,
+        upload_115: bool = True,
+        sync_emby: bool = True,
+        fix_multi_strm: bool = True,
+    ) -> Dict[str, Any]:
+        """Backfill missing covers, multi-version STRM companion files, and DMM thumbnail extrafanart without retranslating."""
+        if not self._scraper:
+            self.init_plugin(self._config)
+        if not self._backfill_artwork_lock.acquire(blocking=False):
+            return {"success": False, "message": "已有补封面/剧照任务正在运行中", "status": dict(self._backfill_artwork_status)}
+
+        ef_max = max(1, min(12, int(extrafanart_max or 6)))
+        ef_proxy = str(self._config.get("proxy", "") or "").strip() or None
+        ef_use_mp_proxy = bool(self._config.get("use_mp_proxy", True))
+        mirror_local = bool(self._config.get("mirror_local_media", True))
+        status: Dict[str, Any] = {
+            "running": True,
+            "multi_strm_fixed": 0,
+            "covers_total": 0,
+            "covers_filled": 0,
+            "covers_failed": 0,
+            "ef_total": 0,
+            "ef_filled": 0,
+            "ef_images": 0,
+            "ef_skipped": 0,
+            "ef_unavailable": 0,
+            "ef_failed": 0,
+            "current_phase": "init",
+            "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        self._backfill_artwork_status = status
+
+        try:
+            with sqlite3.connect(self._history_db) as conn:
+                rows = conn.execute(
+                    "SELECT number, dest_path FROM organize_history WHERE status='成功' ORDER BY id DESC"
+                ).fetchall()
+
+            seen_nums: set[str] = set()
+            entries: List[Tuple[str, str, str]] = []
+            for num, dest in rows:
+                u_num = str(num or "").upper().strip()
+                dest_s = str(dest or "").strip()
+                if not u_num or not dest_s or u_num in seen_nums:
+                    continue
+                seen_nums.add(u_num)
+                folder_clean = "/" + str(PurePosixPath(dest_s).parent).strip("/")
+                entries.append((u_num, dest_s, folder_clean))
+
+            sc: Optional[StorageChain] = StorageChain() if upload_115 else None
+            emby_pool = ThreadPoolExecutor(max_workers=2)
+
+            # A. Fix multi-version STRM folders missing companion .nfo / .jpg
+            if fix_multi_strm:
+                status["current_phase"] = "multi_strm"
+                cd_re = re.compile(r"-CD\d+$", re.IGNORECASE)
+                for u_num, dest_s, folder_clean in entries:
+                    if not self._enabled:
+                        break
+                    local_dir = Path(folder_clean)
+                    if not local_dir.is_dir():
+                        continue
+                    try:
+                        names = os.listdir(local_dir)
+                    except OSError:
+                        continue
+                    strms = [n for n in names if n.lower().endswith(".strm")]
+                    if len(strms) < 2:
+                        continue
+                    # Find a template stem that already has .nfo and at least one .jpg
+                    tpl_stem = ""
+                    for sn in sorted(strms):
+                        st = sn[:-5]
+                        if (local_dir / f"{st}.nfo").is_file() and (local_dir / f"{st}-poster.jpg").is_file():
+                            tpl_stem = st
+                            break
+                    if not tpl_stem:
+                        continue
+                    # Skip pure multi-disc (-CD1/-CD2) sets where companion files belong to the same release
+                    non_cd_strms = [s for s in strms if not cd_re.search(s[:-5])]
+                    if len(non_cd_strms) < 2:
+                        continue
+                    copied_files: List[Path] = []
+                    for sn in strms:
+                        st = sn[:-5]
+                        if st == tpl_stem or cd_re.search(st):
+                            continue
+                        for suffix in (".nfo", "-poster.jpg", "-fanart.jpg", "-thumb.jpg"):
+                            src_f = local_dir / f"{tpl_stem}{suffix}"
+                            dst_f = local_dir / f"{st}{suffix}"
+                            if src_f.is_file() and not dst_f.exists():
+                                try:
+                                    shutil.copy2(src_f, dst_f)
+                                    copied_files.append(dst_f)
+                                except Exception:
+                                    pass
+                    if copied_files:
+                        if upload_115 and sc is not None:
+                            with _U115_LOCK:
+                                dir_item = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=folder_clean + "/")) or sc.get_item(
+                                    FileItem(storage=self._cloud_storage_name(), path=folder_clean)
+                                )
+                                if dir_item:
+                                    for cf in copied_files:
+                                        try:
+                                            sc.upload_file(dir_item, cf, cf.name)
+                                        except Exception as ue:
+                                            logger.warning(f"[JavOrganizer] 多版本配套上传失败 ({u_num}/{cf.name}): {ue}")
+                                        time.sleep(0.3)
+                        status["multi_strm_fixed"] += 1
+                        logger.info(f"[JavOrganizer] 修复多版本 STRM 配套文件: {u_num} (+{len(copied_files)} 个)")
+
+            # B. Backfill missing covers (dirs with no .jpg locally)
+            if fill_covers:
+                status["current_phase"] = "covers"
+                cover_targets: List[Tuple[str, str, str]] = []
+                for u_num, dest_s, folder_clean in entries:
+                    local_dir = Path(folder_clean)
+                    if not local_dir.is_dir():
+                        continue
+                    try:
+                        if any(n.lower().endswith(".jpg") for n in os.listdir(local_dir)):
+                            continue
+                    except OSError:
+                        continue
+                    cover_targets.append((u_num, dest_s, folder_clean))
+                status["covers_total"] = len(cover_targets)
+                logger.info(f"[JavOrganizer] 开始补齐缺封面条目: {len(cover_targets)} 部")
+
+                for idx, (u_num, dest_s, folder_clean) in enumerate(cover_targets, 1):
+                    if not self._enabled:
+                        break
+                    try:
+                        dest_p = PurePosixPath(dest_s)
+                        use_stem = dest_p.stem or u_num
+                        parsed = parse_file(dest_p.name) or ParsedFile(raw_name=u_num, number=u_num, category="censored")
+                        meta = self._scraper.get_cached(u_num)
+                        if not meta or not meta.cover_url:
+                            fresh = self._scraper.scrape(parsed, force_refresh=True)
+                            if fresh:
+                                meta = fresh
+                        if not meta or (not meta.cover_url and not meta.poster_url):
+                            status["covers_failed"] += 1
+                            continue
+
+                        local_dir = Path(folder_clean)
+                        with tempfile.TemporaryDirectory(prefix="javorg_cov_") as td:
+                            use_crack_model = bool(self._config.get("watermark_crack_model", True))
+                            badges = self._filter_enabled_badges(parsed.get_watermark_badges(use_crack_model_badge=use_crack_model))
+                            art_files = generate_artwork_files(
+                                out_dir=Path(td),
+                                stem=use_stem,
+                                cover_url=meta.cover_url,
+                                poster_url=meta.poster_url,
+                                badges=badges,
+                                watermark_enabled=bool(self._config.get("watermark_enabled", True)),
+                                watermark_style=str(self._config.get("watermark_style", "pill_row") or "pill_row"),
+                                watermark_position=str(self._config.get("watermark_position", "top_left") or "top_left"),
+                                watermark_thumb=bool(self._config.get("watermark_thumb", True)),
+                                watermark_font=str(self._config.get("watermark_font", "pmzd") or "pmzd"),
+                                watermark_custom_font=str(self._config.get("watermark_custom_font", "") or "").strip(),
+                                proxy=ef_proxy,
+                                use_mp_proxy=ef_use_mp_proxy,
+                                download_extrafanart=False,
+                            )
+                            jpg_paths = [p for k, p in art_files.items() if k in ("poster", "fanart", "thumb") and p and p.is_file()]
+                            if not jpg_paths:
+                                status["covers_failed"] += 1
+                                continue
+                            if mirror_local and local_dir.is_dir():
+                                for jp in jpg_paths:
+                                    shutil.copy2(jp, local_dir / jp.name)
+                            if upload_115 and sc is not None:
+                                with _U115_LOCK:
+                                    dir_item = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=folder_clean + "/")) or sc.get_item(
+                                        FileItem(storage=self._cloud_storage_name(), path=folder_clean)
+                                    )
+                                    if dir_item:
+                                        for jp in jpg_paths:
+                                            for attempt in range(2):
+                                                try:
+                                                    sc.upload_file(dir_item, jp, jp.name)
+                                                    break
+                                                except Exception as ue:
+                                                    if attempt == 0:
+                                                        time.sleep(5.0)
+                                                    else:
+                                                        logger.warning(f"[JavOrganizer] 补封面上传失败 ({u_num}/{jp.name}): {ue}")
+                                            time.sleep(0.3)
+                        if sync_emby and bool(self._config.get("emby_refresh_enabled", False)):
+                            try:
+                                emby_pool.submit(
+                                    self._sync_emby_item_metadata,
+                                    FileItem(storage="u115", path=dest_s, name=dest_p.name, type="file"),
+                                    meta,
+                                )
+                            except Exception:
+                                pass
+                        status["covers_filled"] += 1
+                        if idx <= 3 or idx % 15 == 0:
+                            logger.info(f"[JavOrganizer] 补封面进度: {idx}/{status['covers_total']} (成功={status['covers_filled']}, 失败={status['covers_failed']})")
+                    except Exception as ce:
+                        status["covers_failed"] += 1
+                        logger.warning(f"[JavOrganizer] 补封面异常 ({u_num}): {ce}")
+                    time.sleep(0.2)
+
+            # C. Backfill 208 DMM thumbnail extrafanart entries (no retranslation)
+            if fill_dmm_extrafanart:
+                status["current_phase"] = "dmm_extrafanart"
+                ckpt_file = self._data_dir / "retranslate_done.json"
+                done_set: set[str] = set()
+                if ckpt_file.exists():
+                    try:
+                        done_set = {str(x).upper() for x in (json.loads(ckpt_file.read_text(encoding="utf-8")).get("done") or [])}
+                    except Exception:
+                        done_set = set()
+                cache_db = self._data_dir / "cache.db"
+                dmm_small_map: Dict[str, Tuple[List[str], str]] = {}
+                if cache_db.exists():
+                    with sqlite3.connect(cache_db) as cconn:
+                        for num, payload in cconn.execute("SELECT number, payload FROM metadata_cache").fetchall():
+                            u = str(num or "").upper().strip()
+                            if done_set and u not in done_set:
+                                continue
+                            try:
+                                d = json.loads(payload)
+                                urls = d.get("sample_images") or []
+                            except Exception:
+                                continue
+                            if not urls:
+                                continue
+                            u0 = str(urls[0])
+                            if "pics.dmm.co.jp" in u0.lower() and re.search(r"(?<!jp)-\d+\.jpg", u0, re.IGNORECASE):
+                                dmm_small_map[u] = (list(urls), str(d.get("cover_url") or ""))
+
+                entry_map = {u: (ds, fc) for u, ds, fc in entries}
+                ef_targets = [(u, entry_map[u][0], entry_map[u][1], dmm_small_map[u][0], dmm_small_map[u][1]) for u in sorted(dmm_small_map) if u in entry_map]
+                status["ef_total"] = len(ef_targets)
+                logger.info(f"[JavOrganizer] 开始补齐 DMM 缩略图剧照: {len(ef_targets)} 部")
+
+                for idx, (u_num, dest_s, folder_clean, urls, cover) in enumerate(ef_targets, 1):
+                    if not self._enabled:
+                        break
+                    try:
+                        need_ef = False
+                        if upload_115 and sc is not None:
+                            with _U115_LOCK:
+                                dir_item = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=folder_clean + "/")) or sc.get_item(
+                                    FileItem(storage=self._cloud_storage_name(), path=folder_clean)
+                                )
+                                if not dir_item:
+                                    status["ef_unavailable"] += 1
+                                    continue
+                                existing = {it.name for it in (sc.list_files(dir_item, recursion=False) or [])}
+                                if "extrafanart" in existing:
+                                    status["ef_skipped"] += 1
+                                    continue
+                                need_ef = True
+                        else:
+                            if (Path(folder_clean) / "extrafanart").is_dir():
+                                status["ef_skipped"] += 1
+                                continue
+                            need_ef = True
+
+                        if need_ef:
+                            with tempfile.TemporaryDirectory(prefix="javorg_ef208_") as td:
+                                ef_paths = download_extrafanart_files(
+                                    out_dir=Path(td),
+                                    sample_urls=urls,
+                                    max_count=ef_max,
+                                    cover_url=cover,
+                                    proxy=ef_proxy,
+                                    use_mp_proxy=ef_use_mp_proxy,
+                                    max_workers=6,
+                                )
+                                if not ef_paths:
+                                    status["ef_unavailable"] += 1
+                                    continue
+                                if mirror_local and folder_clean.startswith("/媒体库") and Path(folder_clean).is_dir():
+                                    ef_mirror = Path(folder_clean) / "extrafanart"
+                                    ef_mirror.mkdir(parents=True, exist_ok=True)
+                                    for ep in ef_paths:
+                                        shutil.copy2(ep, ef_mirror / ep.name)
+                                uploaded_cnt = 0
+                                if upload_115 and sc is not None:
+                                    with _U115_LOCK:
+                                        ef_dir_item = self._ensure_cloud_folder(sc, f"{folder_clean}/extrafanart")
+                                        if ef_dir_item:
+                                            for ep in ef_paths:
+                                                if not self._enabled:
+                                                    break
+                                                ok_up = False
+                                                for attempt in range(2):
+                                                    try:
+                                                        sc.upload_file(ef_dir_item, ep, ep.name)
+                                                        ok_up = True
+                                                        break
+                                                    except Exception as ue:
+                                                        if attempt == 0:
+                                                            time.sleep(5.0)
+                                                        else:
+                                                            logger.warning(f"[JavOrganizer] 补剧照上传失败 ({u_num}/{ep.name}): {ue}")
+                                                if ok_up:
+                                                    uploaded_cnt += 1
+                                                time.sleep(0.3)
+                                else:
+                                    uploaded_cnt = len(ef_paths)
+                                if uploaded_cnt > 0:
+                                    status["ef_filled"] += 1
+                                    status["ef_images"] += uploaded_cnt
+                                else:
+                                    status["ef_unavailable"] += 1
+                        if idx <= 3 or idx % 20 == 0:
+                            logger.info(
+                                f"[JavOrganizer] 补剧照进度: {idx}/{status['ef_total']} "
+                                f"(新补={status['ef_filled']}部/{status['ef_images']}张, 跳过={status['ef_skipped']}, 无剧照={status['ef_unavailable']})"
+                            )
+                    except Exception as ee:
+                        status["ef_failed"] += 1
+                        logger.warning(f"[JavOrganizer] 补剧照异常 ({u_num}): {ee}")
+                    time.sleep(0.2)
+
+            emby_pool.shutdown(wait=True)
+            status["current_phase"] = "done"
+            status["running"] = False
+            status["finished_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            logger.info(
+                f"[JavOrganizer] 补齐任务完成: 多版本修复={status['multi_strm_fixed']}, "
+                f"补封面={status['covers_filled']}/{status['covers_total']}(失败={status['covers_failed']}), "
+                f"补剧照={status['ef_filled']}部/{status['ef_images']}张(跳过={status['ef_skipped']}, 无剧照={status['ef_unavailable']}, 失败={status['ef_failed']})"
+            )
+            return {"success": True, **status}
+        except Exception as e:
+            logger.error(f"[JavOrganizer] 补齐任务异常: {e}", exc_info=True)
+            status["running"] = False
+            status["error"] = str(e)
+            return {"success": False, "message": str(e)}
+        finally:
+            self._backfill_artwork_status["running"] = False
+            self._backfill_artwork_lock.release()
+
+    def api_backfill_artwork(
+        self,
+        fill_covers: bool = True,
+        fill_dmm_extrafanart: bool = True,
+        extrafanart_max: int = 6,
+        upload_115: bool = True,
+        sync_emby: bool = True,
+        fix_multi_strm: bool = True,
+        status_only: bool = False,
+    ):
+        if status_only or self._backfill_artwork_status.get("running"):
+            return {"success": True, "status": dict(self._backfill_artwork_status)}
+        threading.Thread(
+            target=self.run_backfill_artwork,
+            kwargs={
+                "fill_covers": fill_covers,
+                "fill_dmm_extrafanart": fill_dmm_extrafanart,
+                "extrafanart_max": extrafanart_max,
+                "upload_115": upload_115,
+                "sync_emby": sync_emby,
+                "fix_multi_strm": fix_multi_strm,
+            },
+            daemon=True,
+        ).start()
+        return {
+            "success": True,
+            "started": True,
+            "message": "已启动后台补封面/剧照/多版本 STRM 修复任务",
+        }
 
     # ------------------------------------------------------------------
     # 115 Cookie Alert & Batch Offline Engine Helpers

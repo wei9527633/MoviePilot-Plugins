@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import base64
 import os
+import re
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -459,6 +461,68 @@ def render_style_preview_b64(
     return _PREVIEW_CACHE[key]
 
 
+def _upgrade_dmm_sample_url(url: str) -> str:
+    """Upgrade pics.dmm.co.jp sample thumbnail URL (-N.jpg) to full-size URL (jp-N.jpg)."""
+    u = str(url or "").strip()
+    if "pics.dmm.co.jp" not in u.lower():
+        return u
+    return re.sub(r"(?<!jp)-(\d+)\.jpg(\?.*)?$", lambda m: f"jp-{m.group(1)}.jpg{m.group(2) or ''}", u, flags=re.IGNORECASE)
+
+
+def download_extrafanart_files(
+    out_dir: Path,
+    sample_urls: Optional[List[str]],
+    max_count: int = 6,
+    cover_url: str = "",
+    proxy: Optional[str] = None,
+    use_mp_proxy: bool = True,
+    max_workers: int = 6,
+) -> List[Path]:
+    """Download up to max_count sample extrafanart images concurrently and save as fanart1..N.jpg."""
+    if not sample_urls:
+        return []
+    max_cnt = max(1, min(12, int(max_count or 6)))
+    seen_urls = {str(cover_url or "").strip()}
+    candidates: List[str] = []
+    for s_url in sample_urls:
+        u = str(s_url or "").strip()
+        if not u or u in seen_urls:
+            continue
+        seen_urls.add(u)
+        candidates.append(u)
+        if len(candidates) >= max_cnt + 4:
+            break
+    if not candidates:
+        return []
+
+    def _fetch(u: str):
+        upgraded = _upgrade_dmm_sample_url(u)
+        if upgraded != u:
+            img = download_image(upgraded, proxy=proxy, use_mp_proxy=use_mp_proxy)
+            if img is not None and img.width >= 200 and img.height >= 120:
+                return img
+        return download_image(u, proxy=proxy, use_mp_proxy=use_mp_proxy)
+
+    workers = max(1, min(int(max_workers or 6), len(candidates)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        imgs = list(pool.map(_fetch, candidates))
+
+    ef_dir = out_dir / "extrafanart"
+    saved_paths: List[Path] = []
+    ef_idx = 0
+    for ef_img in imgs:
+        if ef_idx >= max_cnt:
+            break
+        if ef_img is None or ef_img.width < 200 or ef_img.height < 120:
+            continue
+        ef_idx += 1
+        ef_dir.mkdir(parents=True, exist_ok=True)
+        ef_path = ef_dir / f"fanart{ef_idx}.jpg"
+        ef_img.save(ef_path, format="JPEG", quality=92)
+        saved_paths.append(ef_path)
+    return saved_paths
+
+
 def generate_artwork_files(
     out_dir: Path,
     stem: str,
@@ -537,24 +601,17 @@ def generate_artwork_files(
         saved["poster"] = poster_path
 
     if download_extrafanart and sample_urls:
-        max_cnt = max(1, min(12, int(extrafanart_max or 6)))
-        ef_dir = out_dir / "extrafanart"
-        seen_urls = {str(cover_url or "").strip()}
-        ef_idx = 0
-        for s_url in sample_urls:
-            if ef_idx >= max_cnt:
-                break
-            u = str(s_url or "").strip()
-            if not u or u in seen_urls:
-                continue
-            seen_urls.add(u)
-            ef_img = download_image(u, proxy=proxy, use_mp_proxy=use_mp_proxy)
-            if ef_img is None or ef_img.width < 200 or ef_img.height < 120:
-                continue
-            ef_idx += 1
-            ef_dir.mkdir(parents=True, exist_ok=True)
-            ef_path = ef_dir / f"fanart{ef_idx}.jpg"
-            ef_img.save(ef_path, format="JPEG", quality=92)
+        for ef_idx, ef_path in enumerate(
+            download_extrafanart_files(
+                out_dir=out_dir,
+                sample_urls=sample_urls,
+                max_count=extrafanart_max,
+                cover_url=cover_url,
+                proxy=proxy,
+                use_mp_proxy=use_mp_proxy,
+            ),
+            1,
+        ):
             saved[f"extrafanart_{ef_idx}"] = ef_path
 
     return saved

@@ -25,7 +25,7 @@ _STATE_LOCK = threading.RLock()
 class CustomSiteLogin(_PluginBase):
     plugin_name = '自定义网站自动登录'
     plugin_desc = '集中管理自定义网站登录、每日奖励与分站点日志，支持 CookieCloud 和手动账号 Cookie。'
-    plugin_version = '1.9.0'
+    plugin_version = '1.9.1'
     plugin_author = 'wei9527633'
     author_url = 'https://github.com/wei9527633/MoviePilot-Plugins'
     plugin_icon = 'https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/customsitelogin.png'
@@ -169,8 +169,9 @@ class CustomSiteLogin(_PluginBase):
             self._checkin_enabled = bool(config.get('sehuatang_checkin', False))
             self._dian_wheel = bool(config.get('dian115_wheel', False))
             self._dian_signin_mode = config.get('dian115_signin_mode', 'normal')
+            self._dian_extra_accounts_raw = str(config.get('dian115_extra_accounts', '') or '')
             self._dian_extra_accounts = self._load_dian_extra_accounts(
-                config.get('dian115_extra_accounts', ''))
+                self._dian_extra_accounts_raw)
             if self._dian_signin_mode not in ('normal', 'lucky'):
                 raise ValueError('颠影签到模式必须为普通或幸运')
             self._source_modes = {
@@ -962,6 +963,8 @@ class CustomSiteLogin(_PluginBase):
             return {'success': False, 'message': '未知站点'}
         if site_id == 'dian115':
             return self._run_dian115(verify_only=verify_only, notify=notify)
+        if site_id == 'sehuatang' and not verify_only:
+            return self.run_sehuatang_accounts(notify_batch=notify)
         with _STATE_LOCK:
             if not self._enabled or site_id not in self._sites:
                 return {'success': False, 'message': '插件或站点未启用'}
@@ -1388,7 +1391,7 @@ class CustomSiteLogin(_PluginBase):
 
     def _run_dian115_extra_accounts(self, cancelled, verify_only=False):
         """Run optional extra 颠影 accounts and return records for consolidated card reporting."""
-        accounts_list = self._load_dian_extra_accounts(self._dian_extra_accounts_raw)
+        accounts_list = self._load_dian_extra_accounts(getattr(self, '_dian_extra_accounts_raw', ''))
         if not accounts_list:
             return []
         proxy = get_runtime_setting('PROXY_HOST') if self._proxies.get('dian115', True) else None

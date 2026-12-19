@@ -3227,7 +3227,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.4.12")
+        self.assertEqual(JavOrganizer.plugin_version, "1.4.14")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -4586,6 +4586,191 @@ class TestV140Enhancements(unittest.TestCase):
             )
             tr_no_dp.apply_builtin_actress_names(meta_actors)
             self.assertEqual([a.name for a in meta_actors.actors], ["凉森玲梦", "爱田由"])
+
+    def test_v1413_extrafanart_concurrent_download_and_batch_retranslate_pipeline(self):
+        import json
+        import sqlite3
+        import tempfile
+        import threading
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+        from PIL import Image
+        from app.schemas import FileItem
+        from javorganizer import JavOrganizer
+        from javorganizer.artwork import download_extrafanart_files
+        from javorganizer.models import JavMetadata
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1) download_extrafanart_files preserves order, excludes cover_url, filters tiny images
+            def fake_dl(url, proxy=None, use_mp_proxy=True):
+                if "tiny" in url:
+                    return Image.new("RGB", (100, 100), color="red")
+                return Image.new("RGB", (800, 450), color="blue")
+
+            urls = [
+                "https://img.example/cover.jpg",
+                "https://img.example/tiny.jpg",
+                "https://img.example/s1.jpg",
+                "https://img.example/s2.jpg",
+                "https://img.example/s3.jpg",
+                "https://img.example/s4.jpg",
+                "https://img.example/s5.jpg",
+                "https://img.example/s6.jpg",
+                "https://img.example/s7.jpg",
+            ]
+            with patch("javorganizer.artwork.download_image", side_effect=fake_dl):
+                paths = download_extrafanart_files(
+                    out_dir=root / "dl_test",
+                    sample_urls=urls,
+                    max_count=6,
+                    cover_url="https://img.example/cover.jpg",
+                    max_workers=6,
+                )
+            self.assertEqual([p.name for p in paths], [f"fanart{i}.jpg" for i in range(1, 7)])
+
+            # 2) run_batch_retranslate pipeline: fills missing extrafanart and skips existing extrafanart
+            data_dir = root / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            hist_db = data_dir / "history.db"
+            with sqlite3.connect(hist_db) as conn:
+                conn.execute(
+                    "CREATE TABLE organize_history (id INTEGER PRIMARY KEY, number TEXT, dest_path TEXT, title TEXT, status TEXT, created_at TEXT)"
+                )
+                conn.execute(
+                    "INSERT INTO organize_history VALUES (1, 'TEST-001', '/媒体库/TEST-001/TEST-001.mp4', '旧标题1', '成功', '2026-12-01 20:00:00')"
+                )
+                conn.execute(
+                    "INSERT INTO organize_history VALUES (2, 'TEST-002', '/媒体库/TEST-002/TEST-002.mp4', '旧标题2', '成功', '2026-12-01 20:01:00')"
+                )
+                conn.execute(
+                    "INSERT INTO organize_history VALUES (3, 'TEST-003', '/媒体库/TEST-003/TEST-003.mp4', '旧标题3', '成功', '2026-12-01 20:02:00')"
+                )
+                conn.commit()
+
+            plugin = JavOrganizer.__new__(JavOrganizer)
+            plugin._enabled = True
+            plugin._data_dir = data_dir
+            plugin._history_db = hist_db
+            plugin._config = {"target_storage": "115", "mirror_local_media": False, "emby_refresh_enabled": False}
+            plugin._batch_retranslate_lock = threading.Lock()
+            plugin._batch_retranslate_status = {"running": False}
+            plugin._dict_pack = None
+            plugin._scraper = MagicMock()
+            plugin._scraper.get_cached.side_effect = lambda num: JavMetadata(
+                number=num,
+                title=f"日文原题 {num}",
+                original_title=f"日文原题 {num}",
+                plot="日文剧情",
+                sample_images=[] if num == "TEST-003" else ["https://img.example/s1.jpg", "https://img.example/s2.jpg"],
+                source="dmm",
+            )
+            plugin._translator = MagicMock()
+            plugin._translator.is_ai_ready.return_value = True
+            plugin._translator.plot_translate_mode = "follow_ai"
+            plugin._translator.translate_title_and_plot.side_effect = lambda t, p, **kw: (f"中文_{t}", f"中文_{p}", True)
+            plugin._prepare_retranslate_context = lambda parsed, meta, src_title: (src_title, [])
+
+            fake_sc = MagicMock()
+            dir1 = FileItem(storage="u115", type="dir", path="/媒体库/TEST-001/", name="TEST-001", fileid="d1")
+            dir2 = FileItem(storage="u115", type="dir", path="/媒体库/TEST-002/", name="TEST-002", fileid="d2")
+            dir3 = FileItem(storage="u115", type="dir", path="/媒体库/TEST-003/", name="TEST-003", fileid="d3")
+            ef1 = FileItem(storage="u115", type="dir", path="/媒体库/TEST-001/extrafanart/", name="extrafanart", fileid="ef1")
+            fake_sc.get_item.side_effect = lambda fi: (
+                dir1 if "TEST-001" in fi.path else (dir2 if "TEST-002" in fi.path else (dir3 if "TEST-003" in fi.path else None))
+            )
+            fake_sc.list_files.side_effect = lambda di, recursion=False: (
+                [FileItem(storage="u115", type="dir", path="/媒体库/TEST-002/extrafanart/", name="extrafanart")]
+                if "TEST-002" in di.path
+                else []
+            )
+            plugin._ensure_cloud_folder = MagicMock(return_value=ef1)
+            plugin._get_cloud_oper = MagicMock(return_value=MagicMock())
+
+            with patch("javorganizer.StorageChain", return_value=fake_sc), patch(
+                "javorganizer.artwork.download_image", side_effect=fake_dl
+            ):
+                res = plugin.run_batch_retranslate(
+                    since="2026-12-01 00:00:00",
+                    fill_missing_extrafanart=True,
+                    extrafanart_max=6,
+                    sync_emby=False,
+                )
+
+            self.assertTrue(res["success"])
+            self.assertEqual(res["done"], 3)
+            self.assertEqual(res["extrafanart_filled"], 1)
+            self.assertEqual(res["extrafanart_images"], 2)
+            self.assertEqual(res["extrafanart_skipped"], 1)
+            self.assertEqual(res["extrafanart_unavailable"], 1)
+            self.assertEqual(
+                res["extrafanart_filled"] + res["extrafanart_skipped"] + res["extrafanart_unavailable"],
+                res["done"],
+            )
+            ckpt = json.loads((data_dir / "retranslate_done.json").read_text(encoding="utf-8"))
+            self.assertEqual(set(ckpt["done"]), {"TEST-001", "TEST-002", "TEST-003"})
+
+    def test_dmm_sample_url_upgrade_in_download_extrafanart(self):
+        from unittest.mock import patch
+        from PIL import Image
+        from javorganizer.artwork import _upgrade_dmm_sample_url, download_extrafanart_files
+
+        self.assertEqual(
+            _upgrade_dmm_sample_url("https://pics.dmm.co.jp/digital/video/mimk00074/mimk00074-1.jpg"),
+            "https://pics.dmm.co.jp/digital/video/mimk00074/mimk00074jp-1.jpg",
+        )
+        self.assertEqual(
+            _upgrade_dmm_sample_url("https://pics.dmm.co.jp/digital/video/mimk00074/mimk00074jp-1.jpg"),
+            "https://pics.dmm.co.jp/digital/video/mimk00074/mimk00074jp-1.jpg",
+        )
+        self.assertEqual(
+            _upgrade_dmm_sample_url("https://img.example.com/path/abc-1.jpg"),
+            "https://img.example.com/path/abc-1.jpg",
+        )
+
+        # Case 1: upgraded jp-N.jpg succeeds -> saves fanart1.jpg
+        calls = []
+
+        def fake_dl_ok(url, proxy=None, use_mp_proxy=True):
+            calls.append(url)
+            if "jp-1.jpg" in url:
+                return Image.new("RGB", (800, 532), color="red")
+            return Image.new("RGB", (120, 90), color="gray")
+
+        with tempfile.TemporaryDirectory() as td:
+            with patch("javorganizer.artwork.download_image", side_effect=fake_dl_ok):
+                saved = download_extrafanart_files(
+                    Path(td),
+                    ["https://pics.dmm.co.jp/digital/video/mimk00074/mimk00074-1.jpg"],
+                    max_count=6,
+                )
+            self.assertEqual(len(saved), 1)
+            self.assertEqual(saved[0].name, "fanart1.jpg")
+            self.assertTrue(saved[0].is_file())
+        self.assertEqual(calls, ["https://pics.dmm.co.jp/digital/video/mimk00074/mimk00074jp-1.jpg"])
+
+        # Case 2: upgraded jp-N.jpg returns None -> falls back to original URL
+        fallback_calls = []
+
+        def fake_dl_fallback(url, proxy=None, use_mp_proxy=True):
+            fallback_calls.append(url)
+            return None
+
+        with tempfile.TemporaryDirectory() as td:
+            with patch("javorganizer.artwork.download_image", side_effect=fake_dl_fallback):
+                saved2 = download_extrafanart_files(
+                    Path(td),
+                    ["https://pics.dmm.co.jp/digital/video/mimk00074/mimk00074-2.jpg"],
+                    max_count=6,
+                )
+            self.assertEqual(saved2, [])
+        self.assertEqual(
+            fallback_calls,
+            [
+                "https://pics.dmm.co.jp/digital/video/mimk00074/mimk00074jp-2.jpg",
+                "https://pics.dmm.co.jp/digital/video/mimk00074/mimk00074-2.jpg",
+            ],
+        )
 
 
 if __name__ == "__main__":
