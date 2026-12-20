@@ -103,7 +103,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "番号刮削助手"
     plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.5.1"
+    plugin_version = "1.5.2"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -5636,7 +5636,7 @@ class JavOrganizer(_PluginBase):
                         f"本地与 115 均未找到路径: {clean_path}",
                     )
 
-            use_pipeline = (not sub_only) and (not apply_override) and (not fill_missing) and len(targets) > 1
+            use_pipeline = (not sub_only) and not (override_number.strip() and len(targets) == 1) and (not fill_missing) and len(targets) > 1
             logger.info(
                 f"[JavOrganizer] 启动手动整理入库: 共 {len(targets)} 个待处理视频 (forced_tag={forced_tag or 'auto'}, on_exists={on_exists_mode}, pipeline={'on' if use_pipeline else 'off'})"
             )
