@@ -862,6 +862,34 @@ class Translator:
                 return ""
         return ""
 
+    def _translate_sakura_pair(
+        self,
+        title: str,
+        plot: str,
+        extra_glossary: Optional[List[Tuple[str, str, str]]] = None,
+    ) -> Tuple[str, str]:
+        """Translate title and plot in a single native Sakura-v3 two-line request; returns ('', '') to fall back."""
+        t_line = re.sub(r"\s*\r?\n+\s*", " ", (title or "")).strip()
+        p_line = re.sub(r"\s*\r?\n+\s*", " ", (plot or "")).strip()
+        if not t_line or not p_line:
+            return "", ""
+        if _is_pure_english_text(t_line) or _is_pure_english_text(p_line):
+            return "", ""
+        combined = f"{t_line}\n{p_line}"
+        raw = self._translate_sakura(combined, extra_glossary=extra_glossary)
+        if not raw:
+            return "", ""
+        out_lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+        if len(out_lines) < 2:
+            return "", ""
+        t_zh = to_simplified(out_lines[0])
+        p_zh = to_simplified(" ".join(out_lines[1:]))
+        if not t_zh or not p_zh:
+            return "", ""
+        if _is_pure_english_text(t_zh) or _is_pure_english_text(p_zh):
+            return "", ""
+        return t_zh, p_zh
+
     def _translate_sakura_with_en_fallback(
         self,
         text: str,
@@ -989,13 +1017,32 @@ class Translator:
                     if override_javdb
                     else (meta.title_zh or meta.title or meta.original_title)
                 )
-                meta.title_zh = self.translate_text(
-                    src_for_ai,
-                    kind="title",
-                    extra_glossary=actress_glossary,
-                )
-                if self.is_ai_ready() and not self.last_ai_error and meta.title_zh:
-                    meta.title_zh_by_ai = True
+                paired_done = False
+                if (
+                    self.provider == "sakura"
+                    and self.is_ai_ready()
+                    and self.plot_translate_mode == "follow_ai"
+                    and meta.plot
+                    and not meta.plot_zh
+                ):
+                    t_pair, p_pair = self._translate_sakura_pair(
+                        src_for_ai,
+                        meta.plot,
+                        extra_glossary=actress_glossary,
+                    )
+                    if t_pair and p_pair:
+                        meta.title_zh = t_pair
+                        meta.title_zh_by_ai = True
+                        meta.plot_zh = p_pair
+                        paired_done = True
+                if not paired_done:
+                    meta.title_zh = self.translate_text(
+                        src_for_ai,
+                        kind="title",
+                        extra_glossary=actress_glossary,
+                    )
+                    if self.is_ai_ready() and not self.last_ai_error and meta.title_zh:
+                        meta.title_zh_by_ai = True
 
         if self.plot_translate_mode == "off":
             meta.plot_zh = ""
@@ -1055,6 +1102,10 @@ class Translator:
 
         if self.provider == "sakura":
             # Sakura v3 works best with native plain-text prompt instead of JSON wrapper
+            if want_plot:
+                t_pair, p_pair = self._translate_sakura_pair(src_title, src_plot, extra_glossary=extra_glossary)
+                if t_pair and p_pair:
+                    return t_pair, p_pair, True
             out_title = self._translate_sakura_with_en_fallback(src_title, extra_glossary=extra_glossary)
             if not out_title:
                 if fallback_google_on_block:
