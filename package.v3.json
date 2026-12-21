@@ -3,7 +3,7 @@
     "name": "番号刮削助手",
     "description": "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。",
     "labels": "媒体库,刮削,整理,115,Emby",
-    "version": "1.5.2",
+    "version": "1.5.3",
     "icon": "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png",
     "author": "wei9527633",
     "level": 1,
@@ -11,6 +11,7 @@
     "v3": true,
     "system_version": ">=3.0.0,<4",
     "history": {
+      "v1.5.3": "增强脏文件名番号解析能力（parser.py）：1) 修复 wnz-237.www.98t.la@ 类域名正则误吞前缀番号问题并剥离 www998Tla@ 错别字广告前缀；2) 支持 h_067natr00368（归一化 NATR-368）、8位紧凑前导日期（20120405NFDM-242）、双连字符（1FSTU--036）、hhb/hmb 黏连（mida-439hhb_60fps）、3段版本号与中文标题数字黏连（DVAJ-7590.11.2 / SSIS-47210种变化 / RBD-6819中字）；3) STANDARD_RE 扩展至 2-8 位字母前缀（支持 MURIKURI-015 等），并增强 DMM_CID_RE / SHORT_CID_RE（支持 29axaw00004re01 / 13scd13 / 13skd01）。",
       "v1.5.2": "修复 v1.5.1 中 use_pipeline 初始化顺序导致的 UnboundLocalError，确保双线程 1-item 预取流水线正常启动。",
       "v1.5.1": "手动整理与 Sakura 翻译双项提速优化：1) 新增手动整理双线程 1-item 预取流水线（主线程执行 115 移动/上传时，后台线程并发刮削与 Sakura 翻译下一部影片，不增加 115 并发风控）；2) 新增 Sakura 标题+简介合并单次两行纯文本请求（共享上下文、减少重复 prefill 开销，偶发合行自动无感回退双次请求）。",
       "v1.5.0": "全面优化设置界面排版、通用化目录配置与明文凭据核对：1) 移除 5 处写死个人路径的目录下拉并改用纯文本输入框（打开设置页不再触发 115 目录扫描），去个人化占位示例与文案；2) 「特征自动分流规则」移入「基础设置」，「JavDB Cookie」移入「刮削数据源与凭据（11 个数据源）」面板；3) 修复「AI 翻译引擎」3 列下拉截断与「馒头/TG」窄列挤压，精简 11 个刮削源标签；4) 将全页拥挤的 3/4 列开关统一改为 2 列宽排布（`md=6`），消除折行错位；5) 7 处 API Key / Cookie / Token / 解压密码输入框改为明文显示（`autocomplete=\"off\"`）方便核对。",

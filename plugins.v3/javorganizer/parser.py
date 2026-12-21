@@ -23,8 +23,9 @@ BLURAY_RE = re.compile(r"(?:^|[.\s_\-\[])(BluRay|BDRip|REMUX)(?:[.\s_\-\]]|$)", 
 
 # Common noise words & domain prefixes to strip before parsing
 NOISE_RE = re.compile(
-    r"(?:[a-z0-9.-]+\.(?:com|net|org|la|me|tv|cc|io|xyz|club|info)[@\-_\s]*|"
-    r"hhd800\.com@|javdb\.com@|www\.98t\.la@|98t\.la@|sis001@|18p2p@|\[Thz\.la\]|\[98t\.la\]|\[44x\.me\]|"
+    r"(?:(?:www\.)?98t\.la[@\-_\s]*|www\d*98t[a-z0-9.]*[@\-_\s]*|hhd800\.com[@\-_\s]*|javdb\.com[@\-_\s]*|"
+    r"(?<![a-z0-9-])(?:www\.)?[a-z0-9-]+\.(?:com|net|org|la|me|tv|cc|io|xyz|club|info)[@\-_\s]*|"
+    r"sis001@|18p2p@|\[Thz\.la\]|\[98t\.la\]|\[44x\.me\]|"
     r"zigou(?=[a-z]{2,6}-\d{2,5})|(?<![A-Z0-9])REMUX(?![A-Z0-9])|"
     r"1080p|2160p|720p|480p|x264|x265|h\.?264|h\.?265|hevc|aac|flac|BluRay|BDRip|restored_wm|restored|(?<![A-Z0-9])wm(?![A-Z0-9])|uncensored_leaked)",
     re.IGNORECASE,
@@ -39,14 +40,15 @@ AMATEUR_NUM_RE = re.compile(
     r"(?:^|[^A-Z0-9])(\d{3,4}[A-Z]{2,6})[-_\s]?(\d{2,5})(?:[^0-9]|$)",
     re.IGNORECASE,
 )
-# Standard JAV: 2-6 letters + optional hyphen/space + 2-5 digits (+ optional trailing letter like A/B)
+# Standard JAV: 2-8 letters + optional hyphen/space + 2-5 digits (+ optional trailing letter like A/B)
 # Exclude common false positives like H264, H265, MP4, MKV, X264, X265, AV1, AAC, DTS, ISO, AC3
 STANDARD_RE = re.compile(
-    r"(?:^|[^A-Z0-9])([A-Z]{2,6})[-_\s]?(\d{2,5})(?=[^0-9]|$)",
+    r"(?:^|[^A-Z0-9])([A-Z]{2,8})[-_\s]?(\d{2,5})(?=[^0-9]|$)",
     re.IGNORECASE,
 )
 T28_RE = re.compile(r"(?:^|[^A-Z0-9])(T28|S2M|T38|3DSVR)[-_]?(\d{3,4})(?:[^0-9]|$)", re.IGNORECASE)
-DMM_CID_RE = re.compile(r"(?:^|[^A-Z0-9])(?:\d{1,2})?([a-z]{2,6})00(\d{3,4})(?:hhb|hmb|e)?(?=$|[^A-Z0-9])", re.IGNORECASE)
+DMM_CID_RE = re.compile(r"(?:^|[^A-Z0-9])(?:\d{1,2})?([a-z]{2,6})0{2,3}(\d{2,4})(?:hhb|hmb|re\d{2}|e)?(?=$|[^A-Z0-9])", re.IGNORECASE)
+SHORT_CID_RE = re.compile(r"(?:^|[^A-Z0-9])13(scd|skd)(\d{2})(?=$|[^A-Z0-9])", re.IGNORECASE)
 
 FALSE_PREFIXES = {
     "H264", "H265", "X264", "X265", "MPEG", "HEVC", "XVID", "DIVX", "FLAC", "AC3",
@@ -54,6 +56,7 @@ FALSE_PREFIXES = {
     "WEB", "UHD", "HDR", "SDR", "FPS", "BIT", "CH", "EP", "SP", "CD", "DISC",
     "PART", "VER", "WIN", "MAC", "IOS", "RGB", "YUV", "AVC", "AV", "HD", "SD", "FHD",
     "CCTV", "HDTV", "UHDTV", "FIFA", "UEFA", "NBA", "NFL", "BTV",
+    "RESTORED", "UNCENSORED", "BIGTITS", "DOWNLOAD", "TORRENT",
 }
 
 UNCENSORED_BRANDS = ("1PONDO", "CARIB", "HEYZO", "10MUSUME", "PACO", "TOKYOHOT", "TOKYO-HOT", "KIN8", "MESUBUTA")
@@ -235,14 +238,28 @@ def extract_number(text: str) -> Optional[Tuple[str, str]]:
         return None
 
     cleaned = NOISE_RE.sub(" ", text)
+    # Strip typoed ad domain prefixes like www998Tla@
+    cleaned = re.sub(r"(?:^|[^A-Z0-9])www\d*98t[a-z0-9.]*@", " ", cleaned, flags=re.IGNORECASE)
+    # Strip DMM h_067 prefixes before AMATEUR_NUM_RE can misread them as 067NATR-00368
+    cleaned = re.sub(r"(?<![A-Z0-9])h_\d{3,4}(?=[a-z]{2,6}0{1,3}\d{2,4})", " ", cleaned, flags=re.IGNORECASE)
+    # Strip compact 8-digit release dates glued directly before a code (e.g. 20120405NFDM-242)
+    cleaned = re.sub(r"(?:^|[^0-9])(?:19|20)\d{6}(?=[A-Z]{2,8}-\d{2,5})", " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(
-        r"(?:^|[^0-9])(?:19|20)\d{2}[-./]\d{2}[-./]\d{2}(?=[A-Z]{2,6}-\d{2,5})",
+        r"(?:^|[^0-9])(?:19|20)\d{2}[-./]\d{2}[-./]\d{2}(?=[A-Z]{2,8}-\d{2,5})",
         " ",
         cleaned,
         flags=re.IGNORECASE,
     )
+    # Collapse repeated hyphens inside codes (e.g. 1FSTU--036 -> 1FSTU-036)
+    cleaned = re.sub(r"([A-Z]{2,8})--+(\d{2,5})", r"\1-\2", cleaned, flags=re.IGNORECASE)
+    # Detach hhb/hmb glued to codes (e.g. mida-439hhb_60fps -> mida-439 _60fps)
+    cleaned = re.sub(r"([A-Z]{2,8}-\d{2,5})(?:hhb|hmb)(?=[_\-\s.]|$)", r"\1 ", cleaned, flags=re.IGNORECASE)
+    # Detach 3-part model version glued to 3-digit code (e.g. DVAJ-7590.11.2LtX -> DVAJ-759 )
+    cleaned = re.sub(r"(?<![A-Z0-9])([A-Z]{2,6}-\d{3})\d\.\d+\.\d+", r"\1 ", cleaned, flags=re.IGNORECASE)
+    # Detach extra digits glued before Chinese title text (e.g. SSIS-47210种变化 -> SSIS-472 )
+    cleaned = re.sub(r"(?<![A-Z0-9])([A-Z]{2,6})-(\d{3})\d{1,2}(?=[\u4e00-\u9fff])", r"\1-\2 ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(
-        r"(?<![A-Z0-9])\d(?!DSVR[-_\s])(?=[A-Z]{2,6}-\d{2,5}(?:[^0-9]|$))",
+        r"(?<![A-Z0-9])\d(?!DSVR[-_\s])(?=[A-Z]{2,8}-\d{2,5}(?:[^0-9]|$))",
         " ",
         cleaned,
         flags=re.IGNORECASE,
@@ -308,18 +325,25 @@ def extract_number(text: str) -> Optional[Tuple[str, str]]:
             continue
         if len(digits) == 4 and digits.startswith(("19", "20")) and prefix in {"IN", "ON", "AT", "OF", "TO", "BY"}:
             continue
+        if len(digits) == 5 and digits.startswith("00"):
+            digits = digits[2:]
         cat = "uncensored" if any(b in text.upper() for b in UNCENSORED_BRANDS) else "censored"
         if prefix in {"SIRO", "LUXU", "MIUM", "MAAN", "NTK", "GANA", "ARA", "ORE", "JAC", "SHN"}:
             cat = "amateur"
         return f"{prefix}-{digits}", cat
 
-    # 7. DMM CID format (e.g. 1start00477hhb -> START-477, 41bndv00388 -> BNDV-388)
+    # 7. DMM CID format (e.g. 1start00477hhb -> START-477, 41bndv00388 -> BNDV-388, 29axaw00004re01 -> AXAW-004)
     for m in DMM_CID_RE.finditer(cleaned):
         prefix = m.group(1).upper()
-        digits = m.group(2)
+        digits = m.group(2).lstrip("0") or "0"
         if prefix in FALSE_PREFIXES:
             continue
-        return f"{prefix}-{digits}", "censored"
+        return f"{prefix}-{digits.zfill(3)}", "censored"
+
+    # 7.5 Short DMM CID like 13scd13 -> SCD-013, 13skd01 -> SKD-001
+    m_sc = SHORT_CID_RE.search(cleaned)
+    if m_sc:
+        return f"{m_sc.group(1).upper()}-0{m_sc.group(2)}", "censored"
 
     # 8. Tokyo-Hot
     if "TOKYO" in text.upper() or "TOKYOHOT" in text.upper():
