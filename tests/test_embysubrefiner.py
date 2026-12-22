@@ -896,6 +896,10 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         self.assertEqual(ws.sanitize_zh_line("Prestige的"), "Prestige的")
         self.assertEqual(ws.sanitize_zh_line("跳蚤市场的APP，这个"), "跳蚤市场的APP，这个")
         self.assertEqual(ws.sanitize_zh_line("是Youtuber对吧。"), "是Youtuber对吧。")
+        self.assertEqual(ws.sanitize_zh_line("G罩杯的65吧？"), "G罩杯的65吧？")
+        self.assertEqual(ws.sanitize_zh_line("那个V里好像有手交的场景"), "那个V里好像有手交的场景")
+        self.assertEqual(ws.sanitize_zh_line("比起在sex里不得不射出来"), "比起在做爱里不得不射出来")
+        self.assertEqual(ws.sanitize_zh_line("啊啊哈 a"), "啊啊哈")
 
         # 3) Unpunctuated 3-4x short phrase repeat collapse
         self.assertEqual(ws.collapse_repeats("好热好热好热好热"), "好热好热")

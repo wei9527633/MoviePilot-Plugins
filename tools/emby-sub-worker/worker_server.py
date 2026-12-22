@@ -1457,6 +1457,9 @@ def sanitize_zh_line(text: str) -> str:
         s = re.sub(r"([，,、])\s*([。.！!？?])", r"\2", s)
         s = re.sub(r"^[，,、\s]+", "", s)
 
+    # Normalize common English spoken word before foreign-noise stripping
+    s = re.sub(r"(?<![A-Za-z])sex(?![A-Za-z])", "做爱", s, flags=re.IGNORECASE)
+
     # Filter or strip stray Latin/accented foreign noise fragments from panting/hallucinated segments
     has_cjk = bool(re.search(r"[\u4e00-\u9fff]", s))
     if not has_cjk:
@@ -1469,6 +1472,8 @@ def sanitize_zh_line(text: str) -> str:
         def _keep_latin(m: re.Match[str]) -> str:
             w = m.group(0)
             wl = w.lower()
+            if len(w) == 1 and "A" <= w <= "Z":
+                return w
             if _ACCENTED_LATIN_RE.search(w) or wl not in _ALLOWED_LATIN_WORDS:
                 return ""
             return w
