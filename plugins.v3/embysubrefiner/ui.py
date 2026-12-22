@@ -70,8 +70,8 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
     pending_115_cnt = int(summary.get("pending_115_count", 0) or 0)
 
     whisper_items = [
-        {"title": "small（速度快 · 默认推荐，约 25 分钟/部）", "value": "small"},
-        {"title": "large-v3-turbo（日语精度与速度最均衡，约 35–45 分钟/部）", "value": "large-v3-turbo"},
+        {"title": "small（速度快 · 约 25 分钟/部）", "value": "small"},
+        {"title": "large-v3-turbo（推荐 · 日语精度与速度最均衡）", "value": "large-v3-turbo"},
         {"title": "medium（传统高精度档位，约 45–50 分钟/部）", "value": "medium"},
         {"title": "large-v3（最高精度，适合 GPU 算力机）", "value": "large-v3"},
     ]
@@ -209,9 +209,9 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
                 _switch(
                     "prefetch_audio",
                     "预抽音轨流水线（推荐）",
-                    "队列 ≥2 部时在 Mac 算力机处理当前部期间提前抽取下一部 WAV，不增加 115 并发压力",
+                    "队列 ≥2 部时提前抽取下一部 WAV，不增加 115 并发压力",
                 ),
-                md=12,
+                md=6,
             ),
         ],
     )
@@ -354,7 +354,7 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
                     hint="默认 18，显存小或易串行可调至 8–12",
                     persistentHint=True,
                 ),
-                md=4,
+                md=6,
             ),
             _col(
                 _node(
@@ -365,7 +365,7 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
                     hint="同时参考前 N 句与后 N 句，默认 3（0 为关闭）",
                     persistentHint=True,
                 ),
-                md=4,
+                md=6,
             ),
             _col(
                 _node(
@@ -376,9 +376,9 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
                     hint="指数退避重试，默认 3 次",
                     persistentHint=True,
                 ),
-                md=4,
+                md=6,
             ),
-            _col(_switch("use_glossary", "启用术语表与词典（推荐）", "自动复用 JavOrganizer 内置词典与离线女优库，按台词动态注入"), md=12),
+            _col(_switch("use_glossary", "启用术语表与词典（推荐）", "自动复用 JavOrganizer 内置词典与离线女优库，按台词动态注入"), md=6),
             _col(
                 _node(
                     "VTextarea",
@@ -395,8 +395,8 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
     )
 
     storage_section = _section(
-        "115 回传与整目录迁移",
-        "精翻完成后将 .chs.srt 回传至 115 与本地目录；配置迁移目录后同步整目录搬迁 NFO/封面/剧照并刷新 Emby。",
+        "115 回传与风控",
+        "精翻完成后将 .chs.srt 回传至 115 与本地目录，内置上传间隔与 403 自动熔断保护。",
         [
             _col(
                 _node(
@@ -409,7 +409,6 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
                 ),
                 md=6,
             ),
-            _col(_switch("backup_old_sub", "覆盖前备份旧字幕", "原目录已有同名 .chs.srt 时先备份为 .bak 再写入新字幕"), md=6),
             _col(
                 _node(
                     "VTextField",
@@ -417,7 +416,7 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
                     label="115 文件上传间隔（秒）",
                     type="number",
                     step="0.5",
-                    hint="参考 JavOrganizer 防风控策略，同部影片多文件上传间隔（默认 1.0 秒，删旧后自动冷却 1.5 秒）",
+                    hint="参考 JavOrganizer 防风控策略，默认 1.0 秒（删旧后冷却 1.5 秒）",
                     persistentHint=True,
                 ),
                 md=6,
@@ -433,14 +432,24 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
                 ),
                 md=6,
             ),
+            _col(_switch("backup_old_sub", "覆盖前备份旧字幕", "原目录已有同名 .chs.srt 时先备份为 .bak 再写入新字幕"), md=6),
+        ],
+    )
+
+    path_move_section = _section(
+        "路径映射与整目录迁移",
+        "保持 Emby / MP 容器 / 115 网盘路径前缀一致；配置迁移目标目录后同步整目录搬迁 NFO/封面/剧照并刷新 Emby。",
+        [
             _col(
                 _node(
                     "VTextField",
                     model="emby_path_prefix",
                     label="Emby 路径前缀",
                     placeholder="/media",
+                    hint="Emby 媒体库内看到的根目录前缀",
+                    persistentHint=True,
                 ),
-                md=4,
+                md=6,
             ),
             _col(
                 _node(
@@ -448,8 +457,10 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
                     model="local_path_prefix",
                     label="MP 容器本地路径前缀",
                     placeholder="/media",
+                    hint="MoviePilot 容器内挂载的本地根目录前缀",
+                    persistentHint=True,
                 ),
-                md=4,
+                md=6,
             ),
             _col(
                 _node(
@@ -457,8 +468,10 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
                     model="cloud115_path_prefix",
                     label="115 网盘路径前缀",
                     placeholder="/media",
+                    hint="115 网盘内对应的根目录前缀",
+                    persistentHint=True,
                 ),
-                md=4,
+                md=6,
             ),
             _col(
                 _node(
@@ -466,11 +479,11 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
                     model="move_target_dir",
                     label="精翻后迁移目标目录（留空则原地入库不移动）",
                     placeholder="例如：/media/refined_subs",
-                    hint="整目录迁移（视频 + .chs.srt + NFO + 封面 + extrafanart），115 与本地同步移动不改变 pickcode",
+                    hint="整目录迁移（视频 + .chs.srt + NFO + 封面 + extrafanart），不改变 pickcode",
                     persistentHint=True,
                     clearable=True,
                 ),
-                md=12,
+                md=6,
             ),
         ],
     )
@@ -502,7 +515,7 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
         "basic_tab": [basic_section],
         "worker_tab": [worker_section, custom_llm_section],
         "translate_tab": [translate_section],
-        "storage_tab": [storage_section],
+        "storage_tab": [storage_section, path_move_section],
         "manual_tab": [manual_section],
     }
 
@@ -556,19 +569,11 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
                 md=9,
                 content=[
                     _node(
-                        "VCard",
-                        variant="outlined",
-                        rounded="lg",
-                        **{"class": "pa-4"},
+                        "VWindow",
+                        model="_tabs",
                         content=[
-                            _node(
-                                "VWindow",
-                                model="_tabs",
-                                content=[
-                                    _node("VWindowItem", value=val, content=tab_contents[val])
-                                    for val, _, _ in nav_tabs
-                                ],
-                            )
+                            _node("VWindowItem", value=val, content=tab_contents[val])
+                            for val, _, _ in nav_tabs
                         ],
                     )
                 ],

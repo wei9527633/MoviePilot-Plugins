@@ -62,6 +62,10 @@ WHISPER_BACKEND = os.environ.get("WHISPER_BACKEND", "auto").strip().lower() or "
 WHISPER_CPP_MODELS_DIR = os.environ.get("WHISPER_CPP_MODELS_DIR", "").strip() or str(
     Path.home() / ".cache" / "whisper.cpp"
 )
+DEFAULT_JA_INITIAL_PROMPT = os.environ.get(
+    "WHISPER_JA_INITIAL_PROMPT",
+    "自然な日本語の日常会話の字幕です。句読点を適切につけて文字起こししてください。",
+).strip()
 PRESET_WHISPER_MODELS = ["small", "large-v3-turbo", "medium", "large-v3"]
 _WHISPERCPP_PRESET_MODELS = {
     "tiny",
@@ -400,7 +404,7 @@ def compute_audio_fingerprint(
     size = st.st_size
     h = hashlib.sha256()
     h.update(
-        f"v1|{size}|{whisper_model}|{source_language}|{vad_threshold:.3f}|{translate_model}".encode("utf-8")
+        f"v2|{size}|{whisper_model}|{source_language}|{vad_threshold:.3f}|{translate_model}".encode("utf-8")
     )
     sample_len = 64 * 1024
     with open(p, "rb") as f:
@@ -527,6 +531,8 @@ def run_whispercpp_worker(
     }
     if lang:
         base_params["language"] = lang
+        if str(lang).strip().lower() == "ja" and DEFAULT_JA_INITIAL_PROMPT:
+            base_params["initial_prompt"] = DEFAULT_JA_INITIAL_PROMPT
 
     def _run_once(chunk_audio: Any, params: Dict[str, Any]) -> List[Dict[str, Any]]:
         collected: List[Dict[str, Any]] = []
@@ -714,6 +720,45 @@ _PERIODIC_SILENCE_HALLUCINATION_RE = re.compile(
 )
 _STRIP_PUNCT_RE = re.compile(r"[\s。、，,!！?？…・\-―—~〜\"'「」『』（）()]+")
 _LINE_PREFIX_RE = re.compile(r"^\s*(?:\[\d+\]|\d+[.)、])\s*")
+_PROMPT_LEAK_RE = re.compile(
+    r"(?:将下面的日文文本翻译成中文|将下面的字幕文本翻译成简体中文|根据以下术语表|"
+    r"前文参考（不要输出前文）|后文参考（不要输出后文）|请严格保持输出行数)"
+)
+_PROMPT_PREFIX_STRIP_RE = re.compile(
+    r"^\s*(?:将下面的日文文本翻译成中文|将下面的字幕文本翻译成简体中文)[：:\s]*"
+)
+_JP_SENT_END_RE = re.compile(r"[。！!？?…]$")
+_JP_COMMA_END_RE = re.compile(r"[、，,]$")
+_PROLONG_BAR_RE = re.compile(r"\u30fc+")
+_FALLBACK_INTERJECTION_MAP = (
+    ("うーん", "嗯…"),
+    ("うん", "嗯"),
+    ("あー", "啊…"),
+    ("えー", "诶…"),
+    ("おー", "哦…"),
+    ("あ", "啊"),
+    ("え", "诶"),
+    ("お", "哦"),
+    ("ん", "嗯"),
+)
+BUILTIN_SPOKEN_GLOSSARY: List[Tuple[str, str, str]] = [
+    ("防護性電気", "静电", "Whisper常见同音听写误差"),
+    ("初代研", "初体验", "Whisper常将初体験听写为此同音词"),
+    ("招待券", "初体验", "成人对话语境下常为初体験同音误听"),
+    ("やりちん", "炮王", "花心/海王，切勿译为处男"),
+    ("ヤリチン", "炮王", "花心/海王，切勿译为处男"),
+    ("フェラモード", "口交类", "成人片类型"),
+    ("フェラモド", "口交类", "成人片类型"),
+    ("フェラモノ", "口交类", "成人片类型"),
+    ("手こけ", "手交", "Whisper常将手こき听写为手こけ"),
+    ("手こき", "手交", ""),
+    ("ドライブ", "兜风", "开车兜风"),
+    ("チェックイン", "办入住", ""),
+    ("レッツゴー", "走起", ""),
+    ("響いてる", "有回音", "房间声音回响"),
+    ("響く", "有回音", "房间声音回响"),
+    ("スピード強", "飙车党", "开车极快"),
+]
 
 
 def normalize_chat_completions_url(api_url: str) -> str:
@@ -950,7 +995,7 @@ def postprocess_zh_segments(
     prev_norm = ""
     repeat_cnt = 0
     for seg in segments:
-        zh = str(seg.get("zh") or "").strip()
+        zh = sanitize_zh_line(str(seg.get("zh") or "").strip())
         if not zh:
             continue
         if _ZH_MOAN_RE.match(zh):
@@ -966,7 +1011,9 @@ def postprocess_zh_segments(
         else:
             prev_norm = norm
             repeat_cnt = 0
-        cleaned.append(dict(seg))
+        item = dict(seg)
+        item["zh"] = zh
+        cleaned.append(item)
 
     # Remove ~30s periodic ending hallucinations on Chinese side as well
     if len(cleaned) >= 2:
@@ -1089,6 +1136,48 @@ def filter_segments(raw_segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return cap_segment_durations(cleaned)
 
 
+def merge_fragmented_jp_segments(
+    segments: List[Dict[str, Any]],
+    max_gap_sec: float = 0.55,
+    max_chars: int = 26,
+    max_dur_sec: float = 5.5,
+) -> List[Dict[str, Any]]:
+    """Merge short fragmented adjacent Japanese segments before translation."""
+    if len(segments) < 2:
+        return list(segments)
+    merged: List[Dict[str, Any]] = []
+    for seg in segments:
+        cur = dict(seg)
+        cur_jp = str(cur.get("jp") or "").strip()
+        if not cur_jp:
+            continue
+        if not merged:
+            merged.append(cur)
+            continue
+        prev = merged[-1]
+        prev_jp = str(prev.get("jp") or "").strip()
+        gap = float(cur.get("start", 0.0)) - float(prev.get("end", 0.0))
+        total_dur = float(cur.get("end", 0.0)) - float(prev.get("start", 0.0))
+        compact_len = len(re.sub(r"\s+", "", prev_jp)) + len(re.sub(r"\s+", "", cur_jp))
+        can_merge = (
+            gap <= max_gap_sec
+            and not _JP_SENT_END_RE.search(prev_jp)
+            and total_dur <= max_dur_sec
+            and compact_len <= max_chars
+        )
+        if can_merge:
+            if _JP_COMMA_END_RE.search(prev_jp):
+                prev["jp"] = f"{prev_jp}{cur_jp}"
+            elif prev_jp[-1] in ("の", "が", "を", "に", "で", "と", "は", "も", "て", "ば", "し"):
+                prev["jp"] = f"{prev_jp}{cur_jp}"
+            else:
+                prev["jp"] = f"{prev_jp}、{cur_jp}"
+            prev["end"] = max(float(prev.get("end", 0.0)), float(cur.get("end", 0.0)))
+        else:
+            merged.append(cur)
+    return merged
+
+
 def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
     try:
         n = int(val)
@@ -1160,22 +1249,26 @@ def is_default_llm_healthy(timeout: float = 2.0) -> bool:
 def normalize_glossary(raw_glossary: Any) -> List[Tuple[str, str, str]]:
     out: List[Tuple[str, str, str]] = []
     seen = set()
-    if not isinstance(raw_glossary, list):
-        return out
-    for item in raw_glossary:
-        jp = zh = note = ""
-        if isinstance(item, (list, tuple)) and len(item) >= 2:
-            jp = str(item[0] or "").strip()
-            zh = str(item[1] or "").strip()
-            note = str(item[2] or "").strip() if len(item) >= 3 else ""
-        elif isinstance(item, dict):
-            jp = str(item.get("src") or item.get("jp") or "").strip()
-            zh = str(item.get("dst") or item.get("zh") or "").strip()
-            note = str(item.get("note") or item.get("info") or "").strip()
-        if not jp or not zh or jp in seen:
-            continue
-        seen.add(jp)
-        out.append((jp, zh, note))
+    if isinstance(raw_glossary, list):
+        for item in raw_glossary:
+            jp = zh = note = ""
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                jp = str(item[0] or "").strip()
+                zh = str(item[1] or "").strip()
+                note = str(item[2] or "").strip() if len(item) >= 3 else ""
+            elif isinstance(item, dict):
+                jp = str(item.get("src") or item.get("jp") or "").strip()
+                zh = str(item.get("dst") or item.get("zh") or "").strip()
+                note = str(item.get("note") or item.get("info") or "").strip()
+            if not jp or not zh or jp in seen:
+                continue
+            seen.add(jp)
+            out.append((jp, zh, note))
+    # Append low-priority built-in spoken & Whisper homophone glossary without overriding user entries
+    for jp, zh, note in BUILTIN_SPOKEN_GLOSSARY:
+        if jp not in seen:
+            seen.add(jp)
+            out.append((jp, zh, note))
     out.sort(key=lambda x: len(x[0]), reverse=True)
     return out
 
@@ -1207,14 +1300,42 @@ def needs_retry_translation(jp: str, zh: str) -> bool:
     z = (zh or "").strip()
     if not z:
         return True
+    if _PROMPT_LEAK_RE.search(z):
+        return True
     if _REPEAT_CHUNK_RE.search(z):
         return True
     if _KANA_RE.search(jp):
-        kana_cnt = len(_KANA_RE.findall(z))
-        zh_cnt = len(_CHINESE_RE.findall(z))
-        if kana_cnt >= 3 and kana_cnt > zh_cnt:
+        if len(_KANA_RE.findall(z)) >= 1:
             return True
     return False
+
+
+def sanitize_zh_line(text: str) -> str:
+    """Clean prompt leaks, Japanese prolongation marks (ー), and stray residual kana."""
+    if not text:
+        return ""
+    s = str(text).replace("\ufffd", "").strip()
+    if not s:
+        return ""
+    s = _PROMPT_PREFIX_STRIP_RE.sub("", s).strip()
+    if _PROMPT_LEAK_RE.search(s):
+        return ""
+    # Replace Japanese katakana prolongation mark (U+30FC) with Chinese em-dash
+    s = _PROLONG_BAR_RE.sub("——", s)
+    # Convert or strip any leftover Japanese kana after retry
+    if _KANA_RE.search(s):
+        for k, v in _FALLBACK_INTERJECTION_MAP:
+            if s.startswith(k) and (len(s) == len(k) or s[len(k)] in "，,。.！!？?、 "):
+                s = v + s[len(k):]
+            s = re.sub(rf"(^|[\s，,。.！!？?、]){re.escape(k)}(?=$|[\s，,。.！!？?、])", rf"\1{v}", s)
+        s = _KANA_RE.sub("", s)
+        s = re.sub(r"\s{2,}", " ", s)
+        s = re.sub(r"([，,、])\s*([。.！!？?])", r"\2", s)
+        s = re.sub(r"^[，,、\s]+", "", s)
+    stripped = s.strip()
+    if stripped and not re.search(r"[\u4e00-\u9fffA-Za-z0-9]", stripped):
+        return ""
+    return stripped
 
 
 def collapse_repeats(text: str) -> str:
@@ -1233,9 +1354,17 @@ def collapse_repeats(text: str) -> str:
 
 
 def clean_model_lines(raw_text: str) -> List[str]:
-    lines = [ln.strip() for ln in (raw_text or "").splitlines() if ln.strip()]
-    cleaned = [_LINE_PREFIX_RE.sub("", ln).strip() for ln in lines]
-    return [ln for ln in cleaned if ln]
+    out: List[str] = []
+    for raw_ln in (raw_text or "").splitlines():
+        ln = raw_ln.strip()
+        if not ln:
+            continue
+        ln = _LINE_PREFIX_RE.sub("", ln).strip()
+        ln = _PROMPT_PREFIX_STRIP_RE.sub("", ln).strip()
+        if not ln or _PROMPT_LEAK_RE.search(ln):
+            continue
+        out.append(ln)
+    return out
 
 
 class ManagedLLMManager:
@@ -1328,9 +1457,10 @@ def build_translation_prompts(
     lang = (source_lang or "ja").strip().lower()
     if lang == "ja":
         sys_prompt = (
-            "你是一个专业的日译中字幕翻译模型，能够结合上下文将日文口语流畅自然地翻译成简体中文，"
-            "正确使用人称代词，不擅自添加原文中没有的内容。"
-            "请严格保持输出行数与输入行数一致，每行对应翻译，不要添加序号或多余解释。"
+            "你是一个专业的日译中字幕翻译模型，能够结合上下文将日文口语流畅自然地翻译成地道简体中文对话字幕，"
+            "正确使用人称代词，避免直接照搬英文单词（如 check in / let's go），"
+            "可结合前后文修正明显的语音同音听写误差，但不可违背原意反转词义。"
+            "严格保持输出行数与输入行数一致，每行对应翻译，不要输出序号、提示语或多余解释。"
         )
         task_label = "将下面的日文文本翻译成中文："
     else:
@@ -1456,7 +1586,8 @@ def translate_batch_aligned(
 
     if len(out) != len(lines):
         if len(lines) == 1:
-            out = [out[0] if out else lines[0]]
+            # Take the last non-leaked line instead of blindly picking out[0] (which may be a leaked header)
+            out = [out[-1] if out else lines[0]]
         else:
             mid = len(lines) // 2
             left = translate_batch_aligned(
@@ -1513,11 +1644,11 @@ def translate_batch_aligned(
                 retry_lines = clean_model_lines(retry_raw)
                 if retry_lines:
                     cand = collapse_repeats(retry_lines[0])
-                    if cand and not _REPEAT_CHUNK_RE.search(cand):
+                    if cand and not _REPEAT_CHUNK_RE.search(cand) and not _PROMPT_LEAK_RE.search(cand):
                         zh_clean = cand
             except Exception as exc:
                 log.warning("Single-line retry failed: %s", exc)
-        final.append(zh_clean)
+        final.append(sanitize_zh_line(zh_clean))
     return final
 
 
@@ -1847,6 +1978,8 @@ class WorkerState:
                 "log_prob_threshold": -1.0,
                 "temperature": [0.0, 0.2, 0.4, 0.6, 0.8, 1.0],
             }
+            if str(whisper_lang_arg or "").strip().lower() == "ja" and DEFAULT_JA_INITIAL_PROMPT:
+                tx_kwargs["initial_prompt"] = DEFAULT_JA_INITIAL_PROMPT
             if vad_threshold <= 0.0:
                 tx_kwargs["vad_filter"] = False
             else:
@@ -1966,12 +2099,16 @@ class WorkerState:
 
                 whisper_sec = time.time() - t0
                 segments = filter_segments(raw_segments)
+                before_merge = len(segments)
+                if str(detected_lang or source_language).strip().lower() == "ja":
+                    segments = merge_fragmented_jp_segments(segments)
                 log.info(
-                    "[%s] Whisper (%s) finished in %.1fs: raw=%d -> clean=%d",
+                    "[%s] Whisper (%s) finished in %.1fs: raw=%d -> clean=%d -> merged=%d",
                     job_id,
                     backend_used,
                     whisper_sec,
                     len(raw_segments),
+                    before_merge,
                     len(segments),
                 )
                 self.update(job_id, whisper_sec=whisper_sec, segments=len(segments), progress=49)

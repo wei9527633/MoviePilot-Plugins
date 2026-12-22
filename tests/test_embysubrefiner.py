@@ -663,6 +663,80 @@ class TestEmbySubRefinerCore(unittest.TestCase):
             self.assertEqual(hits2, 1)
             self.assertEqual([s["zh"] for s in out2], ["好舒服", "第一句台词中文", "第二句台词中文", "好舒服"])
 
+    def test_v150_merge_fragmented_jp_segments(self):
+        import importlib.util
+
+        ws_path = REPO_ROOT / "tools" / "emby-sub-worker" / "worker_server.py"
+        ws_spec = importlib.util.spec_from_file_location("worker_server_v150_a", ws_path)
+        ws = importlib.util.module_from_spec(ws_spec)
+        ws_spec.loader.exec_module(ws)
+        segs = [
+            {"start": 1.0, "end": 2.0, "jp": "なんか", "zh": ""},
+            {"start": 2.1, "end": 3.2, "jp": "めっちゃスピード強なんです", "zh": ""},
+            {"start": 3.3, "end": 4.0, "jp": "実は。", "zh": ""},
+            {"start": 4.2, "end": 5.0, "jp": "次の文です。", "zh": ""},
+            {"start": 6.5, "end": 7.5, "jp": "離れた文", "zh": ""},
+        ]
+        merged = ws.merge_fragmented_jp_segments(segs)
+        self.assertEqual(len(merged), 3)
+        self.assertIn("なんか", merged[0]["jp"])
+        self.assertIn("実は。", merged[0]["jp"])
+        self.assertAlmostEqual(merged[0]["start"], 1.0)
+        self.assertAlmostEqual(merged[0]["end"], 4.0)
+        self.assertEqual(merged[1]["jp"], "次の文です。")
+        self.assertEqual(merged[2]["jp"], "離れた文")
+
+    def test_v150_clean_model_lines_and_prompt_leak_retry(self):
+        import importlib.util
+
+        ws_path = REPO_ROOT / "tools" / "emby-sub-worker" / "worker_server.py"
+        ws_spec = importlib.util.spec_from_file_location("worker_server_v150_b", ws_path)
+        ws = importlib.util.module_from_spec(ws_spec)
+        ws_spec.loader.exec_module(ws)
+        raw = "将下面的日文文本翻译成中文：\n1. 你好\n2. 走起\n"
+        self.assertEqual(ws.clean_model_lines(raw), ["你好", "走起"])
+        self.assertTrue(ws.needs_retry_translation("あ、本当ですね", "啊，本当ですね"))
+        self.assertTrue(ws.needs_retry_translation("こんにちは", "将下面的日文文本翻译成中文"))
+        self.assertFalse(ws.needs_retry_translation("こんにちは", "你好"))
+
+    def test_v150_sanitize_zh_line(self):
+        import importlib.util
+
+        ws_path = REPO_ROOT / "tools" / "emby-sub-worker" / "worker_server.py"
+        ws_spec = importlib.util.spec_from_file_location("worker_server_v150_c", ws_path)
+        ws = importlib.util.module_from_spec(ws_spec)
+        ws_spec.loader.exec_module(ws)
+        self.assertEqual(ws.sanitize_zh_line("那个ー。"), "那个——。")
+        self.assertEqual(ws.sanitize_zh_line("将下面的日文文本翻译成中文：走起"), "走起")
+        self.assertEqual(ws.sanitize_zh_line("将下面的日文文本翻译成中文"), "")
+        self.assertEqual(ws.sanitize_zh_line("吊带袜。 あ，真的呢。"), "吊带袜。 啊，真的呢。")
+        self.assertEqual(ws.sanitize_zh_line("うん。"), "嗯。")
+
+    def test_v150_ui_uniform_two_column_grid(self):
+        import importlib.util
+
+        ui_path = REPO_ROOT / "plugins.v3" / "embysubrefiner" / "ui.py"
+        ui_spec = importlib.util.spec_from_file_location("embysub_ui_v150", ui_path)
+        ui_mod = importlib.util.module_from_spec(ui_spec)
+        ui_spec.loader.exec_module(ui_mod)
+        form = ui_mod.build_form([{"title": "Emby", "value": "Emby"}], status_summary={"enabled": True, "worker_ok": True})
+        md_vals = []
+
+        def _walk(node):
+            if isinstance(node, dict):
+                if node.get("component") == "VCol":
+                    props = node.get("props") or {}
+                    if "md" in props:
+                        md_vals.append(props["md"])
+                for child in node.get("content") or []:
+                    _walk(child)
+            elif isinstance(node, list):
+                for item in node:
+                    _walk(item)
+
+        _walk(form)
+        self.assertNotIn(4, md_vals, f"Found non-uniform md=4 column in form: {md_vals}")
+
 
 if __name__ == "__main__":
     unittest.main()
