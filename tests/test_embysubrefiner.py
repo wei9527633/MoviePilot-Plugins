@@ -421,6 +421,21 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         self.assertFalse(ok_rep)
         self.assertTrue(reason_rep.startswith("high_repeat"))
 
+        # Normal conversation mixed with 7 short moans or moderate short-phrase burst must stay healthy
+        with_moans = (
+            [{"start": i * 5.0, "end": i * 5.0 + 2.0, "text": f"普通の会話です{i}"} for i in range(20)]
+            + [{"start": 100.0 + i * 3.0, "end": 101.0 + i * 3.0, "text": "あー"} for i in range(7)]
+        )
+        ok_moan, reason_moan, _ = ws.evaluate_chunk_health(with_moans, 300.0, 0.40)
+        self.assertTrue(ok_moan, reason_moan)
+
+        short_burst = (
+            [{"start": i * 5.0, "end": i * 5.0 + 2.0, "text": f"違う台詞です{i}"} for i in range(20)]
+            + [{"start": 110.0 + i * 3.0, "end": 112.0 + i * 3.0, "text": "気持ちいい"} for i in range(7)]
+        )
+        ok_burst, reason_burst, _ = ws.evaluate_chunk_health(short_burst, 300.0, 0.40)
+        self.assertTrue(ok_burst, reason_burst)
+
         # Overlong segment (>35s)
         overlong = [
             {"start": 0.0, "end": 42.0, "text": "とても長い一つのセグメントです"},

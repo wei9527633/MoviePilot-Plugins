@@ -333,21 +333,35 @@ def evaluate_chunk_health(
     raw_count = len(raw_segs)
     clean_count, dropped_ratio = _chunk_dropped_ratio(raw_segs)
 
-    # Measure consecutive repetition runs instead of global chunk-wide uniqueness
-    norm_texts = [_norm_seg_text(str(s.get("text") or "")) for s in raw_segs if _norm_seg_text(str(s.get("text") or ""))]
+    # Measure consecutive repetition runs instead of global chunk-wide uniqueness.
+    # Ignore short pure-moan tokens (<=4 chars filtered out in milliseconds) when measuring max_substantive_run
+    # so normal AV gasps/interjections do not trigger costly redundant Whisper retries.
+    norm_texts: List[str] = []
+    substantive_texts: List[str] = []
+    for s in raw_segs:
+        raw_t = str(s.get("text") or "").strip()
+        nt = _norm_seg_text(raw_t)
+        if not nt:
+            continue
+        norm_texts.append(nt)
+        if not (len(nt) <= 4 and is_hallucination(raw_t)):
+            substantive_texts.append(nt)
     unique_count = len(set(norm_texts))
     consec_dups = 0
-    max_consec_run = 1 if norm_texts else 0
-    cur_run = 1 if norm_texts else 0
     for i in range(1, len(norm_texts)):
         if norm_texts[i] == norm_texts[i - 1]:
             consec_dups += 1
+    consecutive_dup_ratio = consec_dups / len(norm_texts) if norm_texts else 0.0
+
+    max_substantive_run = 1 if substantive_texts else 0
+    cur_run = 1 if substantive_texts else 0
+    for i in range(1, len(substantive_texts)):
+        if substantive_texts[i] == substantive_texts[i - 1]:
             cur_run += 1
-            if cur_run > max_consec_run:
-                max_consec_run = cur_run
+            if cur_run > max_substantive_run:
+                max_substantive_run = cur_run
         else:
             cur_run = 1
-    consecutive_dup_ratio = consec_dups / len(norm_texts) if norm_texts else 0.0
 
     over_25_cnt = sum(1 for s in raw_segs if (float(s.get("end", 0.0)) - float(s.get("start", 0.0))) > 25.0)
     over_35_cnt = sum(1 for s in raw_segs if (float(s.get("end", 0.0)) - float(s.get("start", 0.0))) > 35.0)
@@ -365,10 +379,10 @@ def evaluate_chunk_health(
     min_expected = max(2, int(chunk_duration / 180.0))
     if chunk_duration >= 120.0 and active_energy_ratio >= 0.15 and clean_count < min_expected:
         return False, f"low_yield({clean_count}<{min_expected},energy={active_energy_ratio:.2f})", score
-    if raw_count >= 10 and (dropped_ratio >= 0.55 or consecutive_dup_ratio >= 0.35 or max_consec_run >= 5):
+    if raw_count >= 10 and (dropped_ratio >= 0.72 or consecutive_dup_ratio >= 0.55 or max_substantive_run >= 15):
         return (
             False,
-            f"high_repeat(drop={dropped_ratio:.2f},cdup={consecutive_dup_ratio:.2f},run={max_consec_run})",
+            f"high_repeat(drop={dropped_ratio:.2f},cdup={consecutive_dup_ratio:.2f},run={max_substantive_run})",
             score,
         )
     if over_25_cnt >= 2 or over_35_cnt >= 1:
