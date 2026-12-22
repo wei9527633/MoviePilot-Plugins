@@ -98,7 +98,7 @@ class EmbySubRefiner(_PluginBase):
     plugin_name = "精翻字幕助手"
     plugin_desc = "监听 Emby 收藏影片，自动 AI 听写精翻中字、补打角标、迁移目录并刷新 Emby。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png"
-    plugin_version = "1.3.1"
+    plugin_version = "1.3.2"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "embysubrefiner_"
@@ -122,7 +122,7 @@ class EmbySubRefiner(_PluginBase):
         self._translate_api_key = ""
         self._translate_model = ""
         self._translate_proxy = ""
-        self._batch_size = 12
+        self._batch_size = 18
         self._context_window = 3
         self._max_retries = 3
         self._audio_normalize = True
@@ -160,7 +160,7 @@ class EmbySubRefiner(_PluginBase):
             self._translate_api_key = str(config.get("translate_api_key") or "").strip()
             self._translate_model = str(config.get("translate_model") or "").strip()
             self._translate_proxy = str(config.get("translate_proxy") or "").strip()
-            self._batch_size = core.clamp_int(config.get("batch_size"), 12, 1, 50)
+            self._batch_size = core.clamp_int(config.get("batch_size"), 18, 1, 50)
             self._context_window = core.clamp_int(config.get("context_window"), 3, 0, 10)
             self._max_retries = core.clamp_int(config.get("max_retries"), 3, 0, 10)
             self._audio_normalize = bool(config.get("audio_normalize", True))
@@ -331,7 +331,7 @@ class EmbySubRefiner(_PluginBase):
             "translate_api_key": "",
             "translate_model": "",
             "translate_proxy": "",
-            "batch_size": 12,
+            "batch_size": 18,
             "context_window": 3,
             "max_retries": 3,
             "audio_normalize": True,

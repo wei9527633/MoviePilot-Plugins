@@ -228,7 +228,7 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
                     model="batch_size",
                     label="每批翻译行数",
                     type="number",
-                    hint="默认 12，显存小或易串行可调至 6–8",
+                    hint="默认 18，显存小或易串行可调至 8–12",
                     persistentHint=True,
                 ),
                 md=4,

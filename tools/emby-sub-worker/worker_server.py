@@ -568,7 +568,7 @@ def run_whispercpp_worker(
     for sg in merged_all:
         _whispercpp_chunk_emit({"type": "seg", **sg})
     return 0
-BATCH_SIZE = 12
+BATCH_SIZE = 18
 CONTEXT_LINES = 3
 MAX_GLOSSARY_PER_BATCH = 20
 
@@ -674,6 +674,199 @@ def cap_segment_durations(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]
                 end = max(start + 0.3, next_start)
         seg["end"] = end
     return segments
+
+
+_ZH_MOAN_RE = re.compile(
+    r"^[啊嗯唔哈呼呜哦呃唉噢呀哇呵嘿哼嘶]+[——\-―ー〜～…!！?？。、，\s]*$"
+)
+_ZH_PERIODIC_ENDING_RE = re.compile(
+    r"^(?:晚安|再见|拜拜|谢谢观看|感谢观看|辛苦了)$"
+)
+_AMBIGUOUS_PRONOUNS_RE = re.compile(
+    r"(?:これ|それ|あれ|どれ|ここ|そこ|あそこ|私|俺|僕|君|あなた|彼|彼女|何|なに|どう|なぜ)"
+)
+
+
+def is_cacheable_short_phrase(jp_text: str) -> bool:
+    """Return True if a short Japanese phrase is safe for intra-movie translation reuse."""
+    core_txt = _STRIP_PUNCT_RE.sub("", str(jp_text or ""))
+    if not (2 <= len(core_txt) <= 6):
+        return False
+    if not (_KANA_RE.search(core_txt) or _CHINESE_RE.search(core_txt)):
+        return False
+    if _AMBIGUOUS_PRONOUNS_RE.search(core_txt):
+        return False
+    return True
+
+
+def _is_clean_cache_translation(zh_text: str) -> bool:
+    z = str(zh_text or "").strip()
+    if not z or "\ufffd" in z:
+        return False
+    if len(_STRIP_PUNCT_RE.sub("", z)) == 0 or len(z) > 12:
+        return False
+    if _KANA_RE.search(z):
+        return False
+    if _ZH_MOAN_RE.match(z):
+        return False
+    return True
+
+
+def translate_segments_with_cache(
+    segments: List[Dict[str, Any]],
+    batch_size: int,
+    context_window: int,
+    translate_fn: Any,
+    progress_cb: Any = None,
+    cancel_ev: Optional[threading.Event] = None,
+    source_lang: str = "ja",
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Translate segments in batches while reusing clean intra-movie short-phrase translations."""
+    total = len(segments)
+    if total == 0:
+        return segments, 0
+    bs = max(1, int(batch_size))
+    ctx_w = max(0, int(context_window))
+    use_cache = (source_lang or "ja").strip().lower() == "ja"
+    phrase_cache: Dict[str, str] = {}
+    cache_hits = 0
+
+    pending_indices: List[int] = []
+    pending_srcs: List[str] = []
+    pending_key_to_indices: Dict[str, List[int]] = {}
+
+    def _flush_pending() -> None:
+        if not pending_indices:
+            return
+        if cancel_ev and cancel_ev.is_set():
+            raise RuntimeError("cancelled")
+        first_idx = pending_indices[0]
+        last_idx = pending_indices[-1]
+        if ctx_w > 0:
+            prev_zh = [
+                str(segments[k].get("zh") or "").strip()
+                for k in range(max(0, first_idx - ctx_w * 2), first_idx)
+                if str(segments[k].get("zh") or "").strip()
+            ][-ctx_w:]
+            next_src = [
+                str(segments[k].get("jp") or "").strip()
+                for k in range(last_idx + 1, min(total, last_idx + 1 + ctx_w))
+            ]
+        else:
+            prev_zh = []
+            next_src = []
+        if progress_cb:
+            progress_cb(first_idx + 1, last_idx + 1, total)
+        batch_zh = translate_fn(pending_srcs, prev_zh, next_src)
+        for seg_idx, src_txt, zh_txt in zip(pending_indices, pending_srcs, batch_zh):
+            zh_clean = str(zh_txt or "").strip()
+            segments[seg_idx]["zh"] = zh_clean
+            key = _STRIP_PUNCT_RE.sub("", src_txt) if use_cache and is_cacheable_short_phrase(src_txt) else ""
+            if key and key in pending_key_to_indices:
+                for dup_idx in pending_key_to_indices[key]:
+                    segments[dup_idx]["zh"] = zh_clean
+            if key and _is_clean_cache_translation(zh_clean) and key not in phrase_cache:
+                phrase_cache[key] = zh_clean
+        pending_indices.clear()
+        pending_srcs.clear()
+        pending_key_to_indices.clear()
+
+    for idx in range(total):
+        if cancel_ev and cancel_ev.is_set():
+            raise RuntimeError("cancelled")
+        src_txt = str(segments[idx].get("jp") or "").strip()
+        if use_cache and is_cacheable_short_phrase(src_txt):
+            key = _STRIP_PUNCT_RE.sub("", src_txt)
+            if key in phrase_cache:
+                segments[idx]["zh"] = phrase_cache[key]
+                cache_hits += 1
+                continue
+            if key in pending_key_to_indices:
+                pending_key_to_indices[key].append(idx)
+                cache_hits += 1
+                continue
+            pending_key_to_indices[key] = []
+        pending_indices.append(idx)
+        pending_srcs.append(src_txt)
+        if len(pending_indices) >= bs:
+            _flush_pending()
+    _flush_pending()
+    return segments, cache_hits
+
+
+def postprocess_zh_segments(
+    segments: List[Dict[str, Any]],
+    min_display_sec: float = 0.85,
+) -> List[Dict[str, Any]]:
+    """Secondary Chinese-side safety filter and minimum display-duration smoothing."""
+    cleaned: List[Dict[str, Any]] = []
+    prev_norm = ""
+    repeat_cnt = 0
+    for seg in segments:
+        zh = str(seg.get("zh") or "").strip()
+        if not zh:
+            continue
+        if _ZH_MOAN_RE.match(zh):
+            continue
+        norm = _STRIP_PUNCT_RE.sub("", zh)
+        if not norm:
+            continue
+        max_extra = 1 if len(norm) <= 3 else 2
+        if norm == prev_norm:
+            repeat_cnt += 1
+            if repeat_cnt > max_extra:
+                continue
+        else:
+            prev_norm = norm
+            repeat_cnt = 0
+        cleaned.append(dict(seg))
+
+    # Remove ~30s periodic ending hallucinations on Chinese side as well
+    if len(cleaned) >= 2:
+        drop_idx = set()
+        n = len(cleaned)
+        for i in range(n - 1):
+            if i in drop_idx:
+                continue
+            ni = _STRIP_PUNCT_RE.sub("", str(cleaned[i].get("zh") or ""))
+            if not ni or len(ni) > 8:
+                continue
+            gap = float(cleaned[i + 1].get("start", 0.0)) - float(cleaned[i].get("start", 0.0))
+            if 25.0 <= gap <= 35.0:
+                n_next = _STRIP_PUNCT_RE.sub("", str(cleaned[i + 1].get("zh") or ""))
+                if n_next == ni:
+                    chain = [i, i + 1]
+                    j = i + 2
+                    while j < n:
+                        g2 = float(cleaned[j].get("start", 0.0)) - float(cleaned[chain[-1]].get("start", 0.0))
+                        nj = _STRIP_PUNCT_RE.sub("", str(cleaned[j].get("zh") or ""))
+                        if 25.0 <= g2 <= 35.0 and nj == ni:
+                            chain.append(j)
+                            j += 1
+                        else:
+                            break
+                    if _ZH_PERIODIC_ENDING_RE.match(ni):
+                        drop_idx.update(chain)
+                    else:
+                        drop_idx.update(chain[1:])
+        if drop_idx:
+            cleaned = [s for idx, s in enumerate(cleaned) if idx not in drop_idx]
+
+    # Smooth ultra-short flashes without colliding with the following subtitle
+    min_dur = max(0.3, float(min_display_sec))
+    for i, seg in enumerate(cleaned):
+        start = float(seg.get("start", 0.0))
+        end = float(seg.get("end", start))
+        if (end - start) < min_dur:
+            target_end = start + min_dur
+            if i + 1 < len(cleaned):
+                next_start = float(cleaned[i + 1].get("start", target_end + 0.05))
+                if next_start > start + 0.2:
+                    target_end = min(target_end, max(end, next_start - 0.05))
+                else:
+                    target_end = max(end, start + 0.3)
+            seg["end"] = target_end
+    return cleaned
 
 
 def _remove_periodic_30s_hallucinations(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -1607,48 +1800,58 @@ class WorkerState:
                 self.update(job_id, status="translating", stage=f"正在按需准备 {model_name}...", progress=50)
                 self.llm.ensure_running(timeout_sec=120, cancel_event=cancel_ev)
 
-            total = len(segments)
-            prev_zh: List[str] = []
-            for start_idx in range(0, total, batch_size):
-                if cancel_ev and cancel_ev.is_set():
-                    raise RuntimeError("cancelled")
-                end_idx = min(total, start_idx + batch_size)
-                batch_src = [segments[i]["jp"] for i in range(start_idx, end_idx)]
-                next_src = (
-                    [segments[i]["jp"] for i in range(end_idx, min(total, end_idx + context_window))]
-                    if context_window > 0
-                    else []
-                )
-                self.update(
-                    job_id,
-                    stage=f"{model_name} 精翻中 ({start_idx + 1}-{end_idx}/{total}, 语言={detected_lang})",
-                    progress=50 + int((start_idx / total) * 47),
-                )
-                batch_zh = translate_batch_aligned(
+            def _translate_chunk(batch_src: List[str], prev_ctx: List[str], next_ctx: List[str]) -> List[str]:
+                return translate_batch_aligned(
                     endpoint_url,
                     model_name,
                     api_key,
                     batch_src,
-                    prev_zh,
+                    prev_ctx,
                     glossary,
-                    next_src=next_src,
+                    next_src=next_ctx,
                     source_lang=detected_lang,
                     context_window=context_window,
                     max_retries=max_retries,
                     proxy_url=translate_proxy,
                 )
-                for offset, zh_txt in enumerate(batch_zh):
-                    segments[start_idx + offset]["zh"] = zh_txt
-                prev_zh = (prev_zh + batch_zh)[-context_window:] if context_window > 0 else []
+
+            def _on_tx_progress(first_num: int, last_num: int, total_num: int) -> None:
+                self.update(
+                    job_id,
+                    stage=f"{model_name} 精翻中 ({first_num}-{last_num}/{total_num}, 语言={detected_lang})",
+                    progress=50 + int(((first_num - 1) / max(1, total_num)) * 47),
+                )
+
+            raw_tx_count = len(segments)
+            segments, cache_hits = translate_segments_with_cache(
+                segments=segments,
+                batch_size=batch_size,
+                context_window=context_window,
+                translate_fn=_translate_chunk,
+                progress_cb=_on_tx_progress,
+                cancel_ev=cancel_ev,
+                source_lang=detected_lang,
+            )
+            segments = postprocess_zh_segments(segments, min_display_sec=0.85)
 
             translate_sec = time.time() - t1
             zh_srt = build_srt(segments, text_key="zh")
-            log.info("[%s] Translation finished in %.1fs (%d segments, model=%s)", job_id, translate_sec, len(segments), model_name)
+            log.info(
+                "[%s] Translation finished in %.1fs (%d -> %d segments, cache_hits=%d, batch=%d, model=%s)",
+                job_id,
+                translate_sec,
+                raw_tx_count,
+                len(segments),
+                cache_hits,
+                batch_size,
+                model_name,
+            )
             self.update(
                 job_id,
                 status="done",
                 stage="精翻完成",
                 progress=100,
+                segments=len(segments),
                 translate_sec=translate_sec,
                 srt_text=zh_srt,
                 jp_srt_text=jp_srt,

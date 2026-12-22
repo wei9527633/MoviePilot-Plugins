@@ -477,6 +477,68 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         _, _, score_bad = ws.evaluate_chunk_health(bad_retry, 420.0, 0.35)
         self.assertGreater(score_clean, score_bad, f"clean={score_clean:.2f} should beat bad={score_bad:.2f}")
 
+    def test_worker_v132_phrase_cache_and_zh_postprocess(self) -> None:
+        ws_path = REPO_ROOT / "tools" / "emby-sub-worker" / "worker_server.py"
+        ws_spec = importlib.util.spec_from_file_location("sub_worker_v132_mod", str(ws_path))
+        ws = importlib.util.module_from_spec(ws_spec)
+        ws_spec.loader.exec_module(ws)
+
+        # Cache eligibility
+        for ok_p in ("気持ちいい", "大丈夫", "恥ずかしい", "すごい"):
+            self.assertTrue(ws.is_cacheable_short_phrase(ok_p), f"expected cacheable: {ok_p}")
+        for no_p in ("それ", "あなた", "これはテスト", "a", "今日もとてもいい天気ですね"):
+            self.assertFalse(ws.is_cacheable_short_phrase(no_p), f"expected non-cacheable: {no_p}")
+
+        # Batch translate with cache skips repeated safe phrases and preserves ordering
+        segs = [
+            {"start": 0.0, "end": 1.0, "jp": "気持ちいい", "zh": ""},
+            {"start": 2.0, "end": 3.0, "jp": "今日もいい天気だね", "zh": ""},
+            {"start": 4.0, "end": 5.0, "jp": "気持ちいい！", "zh": ""},
+            {"start": 6.0, "end": 7.0, "jp": "大丈夫？", "zh": ""},
+            {"start": 8.0, "end": 9.0, "jp": "大丈夫", "zh": ""},
+            {"start": 10.0, "end": 11.0, "jp": "気持ちいい", "zh": ""},
+        ]
+        sent_counts = []
+        mapping = {
+            "気持ちいい": "好舒服",
+            "今日もいい天気だね": "今天天气真好",
+            "大丈夫？": "没事吧？",
+        }
+
+        def fake_tx(batch_src, prev_zh, next_src):
+            sent_counts.append(len(batch_src))
+            return [mapping.get(s, s) for s in batch_src]
+
+        out_segs, hits = ws.translate_segments_with_cache(
+            segs, batch_size=2, context_window=2, translate_fn=fake_tx, source_lang="ja"
+        )
+        self.assertEqual(hits, 3)
+        self.assertEqual(sum(sent_counts), 3)
+        self.assertEqual([s["zh"] for s in out_segs], ["好舒服", "今天天气真好", "好舒服", "没事吧？", "没事吧？", "好舒服"])
+
+        # Chinese-side secondary filter + periodic ending removal + min display duration smoothing
+        zh_in = [
+            {"start": 1.0, "end": 1.3, "jp": "x", "zh": "好快"},
+            {"start": 2.0, "end": 2.3, "jp": "x", "zh": "啊——"},
+            {"start": 2.5, "end": 2.8, "jp": "x", "zh": "嗯"},
+            {"start": 3.0, "end": 3.3, "jp": "x", "zh": "很棒"},
+            {"start": 3.6, "end": 3.9, "jp": "x", "zh": "下一句"},
+            {"start": 10.0, "end": 11.0, "jp": "x", "zh": "对不起"},
+            {"start": 12.0, "end": 13.0, "jp": "x", "zh": "对不起"},
+            {"start": 14.0, "end": 15.0, "jp": "x", "zh": "对不起"},
+            {"start": 100.0, "end": 105.0, "jp": "x", "zh": "晚安。"},
+            {"start": 130.0, "end": 135.0, "jp": "x", "zh": "晚安。"},
+            {"start": 160.0, "end": 165.0, "jp": "x", "zh": "晚安。"},
+        ]
+        zh_out = ws.postprocess_zh_segments(zh_in, min_display_sec=0.85)
+        self.assertEqual([s["zh"] for s in zh_out], ["好快", "很棒", "下一句", "对不起", "对不起"])
+        # 1.0->1.3 smoothed to >=0.85s (no collision with 3.0)
+        self.assertAlmostEqual(zh_out[0]["end"], 1.85, places=2)
+        # 3.0->3.3 capped to 3.55 so it does not collide with next_start=3.6
+        self.assertAlmostEqual(zh_out[1]["end"], 3.55, places=2)
+        # 3.6->3.9 smoothed to 4.45
+        self.assertAlmostEqual(zh_out[2]["end"], 4.45, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()
