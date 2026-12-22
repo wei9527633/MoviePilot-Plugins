@@ -10,6 +10,16 @@ source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
+**Apple Silicon（M1/M2/M3/M4）可选 Metal GPU 加速**：
+
+安装 `pywhispercpp` 后，`WHISPER_BACKEND=auto` 会自动启用原生 Metal GPU 听写（独立子进程运行，结束后立即释放全部统一内存；`vad_threshold > 0` 或自定义 HuggingFace 模型时自动回退至 `faster-whisper`）：
+
+```bash
+pip install pywhispercpp
+```
+
+> 若使用 Python 3.9 且 `pywhispercpp` 导入时提示 `utils.py` 联合类型语法错误，在其文件首行补上 `from __future__ import annotations` 即可。
+
 ## 2. 启动 Worker
 
 默认监听 `0.0.0.0:8081`，并默认连接本机 `http://127.0.0.1:8080` 的 OpenAI 兼容模型（如 Sakura / llama-server）：
@@ -23,9 +33,11 @@ python3 worker_server.py
 | 变量名 | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `SUB_WORKER_PORT` | `8081` | Worker HTTP 端口 |
-| `WHISPER_DEVICE` | `cpu` | 推理设备，NVIDIA 显卡可设为 `cuda` |
-| `WHISPER_COMPUTE_TYPE` | `int8` | 精度，CUDA 推荐 `float16` |
-| `WHISPER_CPU_THREADS` | `6` | CPU 模式下 faster-whisper 线程数 |
+| `WHISPER_BACKEND` | `auto` | 推理后端：`auto`（Apple Silicon 装了 `pywhispercpp` 时优先 Metal GPU）/ `whispercpp` / `faster-whisper` |
+| `WHISPER_CPP_MODELS_DIR` | `~/.cache/whisper.cpp` | `whisper.cpp` GGML 模型缓存目录 |
+| `WHISPER_DEVICE` | `cpu` | `faster-whisper` 推理设备，NVIDIA 显卡可设为 `cuda` |
+| `WHISPER_COMPUTE_TYPE` | `int8` | `faster-whisper` 精度，CUDA 推荐 `float16` |
+| `WHISPER_CPU_THREADS` | `6` | CPU 模式下 `faster-whisper` 线程数 |
 | `SAKURA_URL` | `http://127.0.0.1:8080` | 默认本地 OpenAI 兼容翻译端点 |
 | `SAKURA_MODEL` | `Sakura-GalTransl-14B-v3.8` | 默认翻译模型名 |
 | `SAKURA_API_KEY` | 空 | 默认翻译 API Key（可选） |

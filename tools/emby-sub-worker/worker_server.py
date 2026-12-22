@@ -18,11 +18,13 @@ import ipaddress
 import json
 import logging
 import os
+import platform
 import random
 import re
 import signal
 import socketserver
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -50,7 +52,129 @@ SAKURA_STOP_GRACE_SEC = int(os.environ.get("SAKURA_STOP_GRACE_SEC", "15"))
 WHISPER_DEVICE = os.environ.get("WHISPER_DEVICE", "cpu").strip() or "cpu"
 WHISPER_COMPUTE_TYPE = os.environ.get("WHISPER_COMPUTE_TYPE", "int8").strip() or "int8"
 CPU_THREADS = max(2, int(os.environ.get("WHISPER_CPU_THREADS", "6")))
+WHISPER_BACKEND = os.environ.get("WHISPER_BACKEND", "auto").strip().lower() or "auto"
+WHISPER_CPP_MODELS_DIR = os.environ.get("WHISPER_CPP_MODELS_DIR", "").strip() or str(
+    Path.home() / ".cache" / "whisper.cpp"
+)
 PRESET_WHISPER_MODELS = ["small", "large-v3-turbo", "medium", "large-v3"]
+_WHISPERCPP_PRESET_MODELS = {
+    "tiny",
+    "tiny.en",
+    "tiny-q5_1",
+    "tiny-q8_0",
+    "base",
+    "base.en",
+    "base-q5_1",
+    "base-q8_0",
+    "small",
+    "small.en",
+    "small-q5_1",
+    "small-q8_0",
+    "medium",
+    "medium.en",
+    "medium-q5_0",
+    "medium-q8_0",
+    "large-v1",
+    "large-v2",
+    "large-v2-q5_0",
+    "large-v2-q8_0",
+    "large-v3",
+    "large-v3-q5_0",
+    "large-v3-turbo",
+    "large-v3-turbo-q5_0",
+    "large-v3-turbo-q8_0",
+}
+
+
+def _pywhispercpp_available() -> bool:
+    try:
+        import importlib.util
+
+        return importlib.util.find_spec("pywhispercpp") is not None
+    except Exception:
+        return False
+
+
+def resolve_whisper_backend() -> str:
+    """Resolve effective default Whisper backend: 'whispercpp' or 'faster-whisper'."""
+    if WHISPER_BACKEND in ("whispercpp", "whisper.cpp", "metal"):
+        return "whispercpp" if _pywhispercpp_available() else "faster-whisper"
+    if WHISPER_BACKEND in ("faster-whisper", "faster_whisper", "ct2"):
+        return "faster-whisper"
+    # auto: prefer pywhispercpp (Metal GPU) on Apple Silicon macOS when installed
+    if sys.platform == "darwin" and platform.machine().lower() == "arm64" and _pywhispercpp_available():
+        return "whispercpp"
+    return "faster-whisper"
+
+
+def _can_use_whispercpp(model_name: str, vad_threshold: float) -> bool:
+    if vad_threshold > 0.0:
+        return False
+    m = str(model_name or "").strip()
+    if not m:
+        return False
+    if m in _WHISPERCPP_PRESET_MODELS:
+        return True
+    p = Path(m)
+    if p.suffix == ".bin" and p.exists():
+        return True
+    return False
+
+
+_WHISPERCPP_SUBPROCESS_SCRIPT = r"""
+import json, os, sys
+import av, numpy as np
+from pywhispercpp.model import Model
+
+audio_path = sys.argv[1]
+model_name = sys.argv[2]
+models_dir = sys.argv[3]
+lang = sys.argv[4] or None
+
+container = av.open(audio_path)
+resampler = av.audio.resampler.AudioResampler(format="fltp", layout="mono", rate=16000)
+chunks = []
+for frame in container.decode(audio=0):
+    for r in resampler.resample(frame):
+        chunks.append(r.to_ndarray()[0])
+container.close()
+if not chunks:
+    print(json.dumps({"type": "meta", "duration": 0.0, "language": lang or "auto"}), flush=True)
+    sys.exit(0)
+audio = np.concatenate(chunks).astype(np.float32)
+duration = len(audio) / 16000.0
+print(json.dumps({"type": "meta", "duration": round(duration, 3), "language": lang or "auto"}), flush=True)
+
+os.makedirs(models_dir, exist_ok=True)
+model = Model(
+    model_name,
+    models_dir=models_dir,
+    redirect_whispercpp_logs_to=os.devnull,
+    no_context=True,
+    no_speech_thold=0.65,
+    print_progress=False,
+    print_realtime=False,
+)
+
+def _on_seg(seg):
+    msg = {
+        "type": "seg",
+        "start": float(seg.t0) / 100.0,
+        "end": float(seg.t1) / 100.0,
+        "text": str(seg.text or "").strip(),
+    }
+    print(json.dumps(msg, ensure_ascii=False), flush=True)
+
+tx_kwargs = {
+    "no_context": True,
+    "no_speech_thold": 0.65,
+    "beam_search": {"beam_size": 5, "patience": -1.0},
+    "new_segment_callback": _on_seg,
+}
+if lang:
+    tx_kwargs["language"] = lang
+model.transcribe(audio, **tx_kwargs)
+"""
 BATCH_SIZE = 12
 CONTEXT_LINES = 3
 MAX_GLOSSARY_PER_BATCH = 20
@@ -750,6 +874,7 @@ class WorkerState:
             "current_job": cur,
             "sakura_running": is_default_llm_healthy(timeout=1.5),
             "whisper_models": PRESET_WHISPER_MODELS,
+            "whisper_backend": resolve_whisper_backend(),
             "custom_models_supported": True,
             "default_translate_model": DEFAULT_TRANSLATE_MODEL,
             "uptime_sec": int(time.time() - self.start_time),
@@ -765,6 +890,148 @@ class WorkerState:
                 p.unlink()
         except Exception:
             pass
+
+    def _transcribe_with_whispercpp(
+        self,
+        job_id: str,
+        audio_path: str,
+        whisper_model: str,
+        whisper_lang_arg: Optional[str],
+        cancel_ev: Optional[threading.Event],
+    ) -> Tuple[List[Dict[str, Any]], str]:
+        lang_label = "自动检测" if whisper_lang_arg is None else whisper_lang_arg
+        self.update(job_id, stage=f"Whisper ({whisper_model}/{lang_label}, Metal GPU) 听写字幕中...", progress=5)
+        cmd = [
+            sys.executable,
+            "-c",
+            _WHISPERCPP_SUBPROCESS_SCRIPT,
+            str(audio_path),
+            str(whisper_model),
+            str(WHISPER_CPP_MODELS_DIR),
+            str(whisper_lang_arg or ""),
+        ]
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+        )
+        raw_segments: List[Dict[str, Any]] = []
+        duration = 1.0
+        detected_lang = str(whisper_lang_arg or "ja").lower()
+        stderr_lines: List[str] = []
+
+        def _drain_stderr() -> None:
+            if not proc.stderr:
+                return
+            for line in proc.stderr:
+                if len(stderr_lines) < 40:
+                    stderr_lines.append(line.rstrip())
+
+        err_thread = threading.Thread(target=_drain_stderr, daemon=True)
+        err_thread.start()
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                if cancel_ev and cancel_ev.is_set():
+                    proc.terminate()
+                    raise RuntimeError("cancelled")
+                line = line.strip()
+                if not line.startswith("{"):
+                    continue
+                try:
+                    ev = json.loads(line)
+                except Exception:
+                    continue
+                etype = ev.get("type")
+                if etype == "meta":
+                    duration = max(1.0, float(ev.get("duration") or 1.0))
+                    detected_lang = str(ev.get("language") or detected_lang).lower()
+                    self.update(job_id, detected_language=detected_lang)
+                elif etype == "seg":
+                    raw_segments.append(
+                        {
+                            "start": float(ev.get("start", 0.0)),
+                            "end": float(ev.get("end", 0.0)),
+                            "text": str(ev.get("text") or "").strip(),
+                        }
+                    )
+                    pct = 5 + int(min(1.0, float(ev.get("end", 0.0)) / duration) * 43)
+                    self.update(job_id, progress=pct, segments=len(raw_segments))
+            rc = proc.wait()
+            err_thread.join(timeout=2.0)
+            if rc != 0:
+                tail = " | ".join(stderr_lines[-5:])
+                raise RuntimeError(f"whispercpp exited with code {rc}: {tail}")
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5.0)
+                except Exception:
+                    proc.kill()
+            self._cleanup_audio(audio_path)
+        return raw_segments, detected_lang
+
+    def _transcribe_with_faster_whisper(
+        self,
+        job_id: str,
+        audio_path: str,
+        whisper_model: str,
+        whisper_lang_arg: Optional[str],
+        vad_threshold: float,
+        cancel_ev: Optional[threading.Event],
+    ) -> Tuple[List[Dict[str, Any]], str]:
+        from faster_whisper import WhisperModel
+
+        kwargs: Dict[str, Any] = {
+            "device": WHISPER_DEVICE,
+            "compute_type": WHISPER_COMPUTE_TYPE,
+        }
+        if WHISPER_DEVICE == "cpu":
+            kwargs["cpu_threads"] = CPU_THREADS
+        model = WhisperModel(whisper_model, **kwargs)
+        lang_label = "自动检测" if whisper_lang_arg is None else whisper_lang_arg
+        try:
+            self.update(job_id, stage=f"Whisper ({whisper_model}/{lang_label}) 听写字幕中...", progress=5)
+            tx_kwargs: Dict[str, Any] = {
+                "language": whisper_lang_arg,
+                "beam_size": 5,
+                "condition_on_previous_text": False,
+                "no_speech_threshold": 0.65,
+            }
+            if vad_threshold <= 0.0:
+                tx_kwargs["vad_filter"] = False
+            else:
+                tx_kwargs["vad_filter"] = True
+                tx_kwargs["vad_parameters"] = {
+                    "threshold": vad_threshold,
+                    "min_silence_duration_ms": 700,
+                    "speech_pad_ms": 300,
+                }
+            seg_iter, info = model.transcribe(audio_path, **tx_kwargs)
+            detected_lang = str(getattr(info, "language", "") or whisper_lang_arg or "ja").lower()
+            self.update(job_id, detected_language=detected_lang)
+            duration = max(1.0, float(getattr(info, "duration", 1.0) or 1.0))
+            raw_segments: List[Dict[str, Any]] = []
+            for seg in seg_iter:
+                if cancel_ev and cancel_ev.is_set():
+                    raise RuntimeError("cancelled")
+                raw_segments.append(
+                    {"start": float(seg.start), "end": float(seg.end), "text": str(seg.text or "").strip()}
+                )
+                pct = 5 + int(min(1.0, float(seg.end) / duration) * 43)
+                self.update(job_id, progress=pct, segments=len(raw_segments))
+            return raw_segments, detected_lang
+        finally:
+            del model
+            gc.collect()
+            self._cleanup_audio(audio_path)
 
     def _run_job(self, job_id: str) -> None:
         with self.lock:
@@ -804,55 +1071,32 @@ class WorkerState:
             # --- Stage A: Whisper Transcription ---
             self.update(job_id, status="transcribing", stage=f"Whisper ({whisper_model}) 加载模型中...", progress=3)
             t0 = time.time()
-            from faster_whisper import WhisperModel
-
-            kwargs: Dict[str, Any] = {
-                "device": WHISPER_DEVICE,
-                "compute_type": WHISPER_COMPUTE_TYPE,
-            }
-            if WHISPER_DEVICE == "cpu":
-                kwargs["cpu_threads"] = CPU_THREADS
-            model = WhisperModel(whisper_model, **kwargs)
             whisper_lang_arg: Optional[str] = None if source_language in ("", "auto") else source_language
-            lang_label = "自动检测" if whisper_lang_arg is None else whisper_lang_arg
-            try:
-                self.update(job_id, stage=f"Whisper ({whisper_model}/{lang_label}) 听写字幕中...", progress=5)
-                tx_kwargs: Dict[str, Any] = {
-                    "language": whisper_lang_arg,
-                    "beam_size": 5,
-                    "condition_on_previous_text": False,
-                    "no_speech_threshold": 0.65,
-                }
-                if vad_threshold <= 0.0:
-                    tx_kwargs["vad_filter"] = False
-                else:
-                    tx_kwargs["vad_filter"] = True
-                    tx_kwargs["vad_parameters"] = {
-                        "threshold": vad_threshold,
-                        "min_silence_duration_ms": 700,
-                        "speech_pad_ms": 300,
-                    }
-                seg_iter, info = model.transcribe(audio_path, **tx_kwargs)
-                detected_lang = str(getattr(info, "language", "") or whisper_lang_arg or "ja").lower()
-                self.update(job_id, detected_language=detected_lang)
-                duration = max(1.0, float(getattr(info, "duration", 1.0) or 1.0))
-                raw_segments: List[Dict[str, Any]] = []
-                for seg in seg_iter:
-                    if cancel_ev and cancel_ev.is_set():
-                        raise RuntimeError("cancelled")
-                    raw_segments.append(
-                        {"start": float(seg.start), "end": float(seg.end), "text": str(seg.text or "").strip()}
-                    )
-                    pct = 5 + int(min(1.0, float(seg.end) / duration) * 43)
-                    self.update(job_id, progress=pct, segments=len(raw_segments))
-            finally:
-                del model
-                gc.collect()
-                self._cleanup_audio(audio_path)
+            effective_backend = resolve_whisper_backend()
+            if effective_backend == "whispercpp" and _can_use_whispercpp(whisper_model, vad_threshold):
+                backend_used = "whispercpp"
+                raw_segments, detected_lang = self._transcribe_with_whispercpp(
+                    job_id, audio_path, whisper_model, whisper_lang_arg, cancel_ev
+                )
+            else:
+                if effective_backend == "whispercpp":
+                    reason = "vad>0" if vad_threshold > 0.0 else "custom model"
+                    log.info("[%s] Falling back to faster-whisper (%s)", job_id, reason)
+                backend_used = "faster-whisper"
+                raw_segments, detected_lang = self._transcribe_with_faster_whisper(
+                    job_id, audio_path, whisper_model, whisper_lang_arg, vad_threshold, cancel_ev
+                )
 
             whisper_sec = time.time() - t0
             segments = filter_segments(raw_segments)
-            log.info("[%s] Whisper finished in %.1fs: raw=%d -> clean=%d", job_id, whisper_sec, len(raw_segments), len(segments))
+            log.info(
+                "[%s] Whisper (%s) finished in %.1fs: raw=%d -> clean=%d",
+                job_id,
+                backend_used,
+                whisper_sec,
+                len(raw_segments),
+                len(segments),
+            )
             self.update(job_id, whisper_sec=whisper_sec, segments=len(segments), progress=49)
 
             if not segments:
@@ -938,7 +1182,12 @@ class WorkerState:
                 self.current_job_id = None
 
     def worker_loop(self) -> None:
-        log.info("SubWorker background loop started (device=%s, compute=%s).", WHISPER_DEVICE, WHISPER_COMPUTE_TYPE)
+        log.info(
+            "SubWorker background loop started (backend=%s, device=%s, compute=%s).",
+            resolve_whisper_backend(),
+            WHISPER_DEVICE,
+            WHISPER_COMPUTE_TYPE,
+        )
         while not self.shutdown_event.is_set():
             next_id: Optional[str] = None
             with self.lock:
