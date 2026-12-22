@@ -24,7 +24,7 @@ https://github.com/wei9527633/MoviePilot-Plugins/
 
 | 插件名称 | 插件 ID | 当前版本 | 核心定位 | 详细说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| **番号刮削助手** | `JavOrganizer` | `V1.5.3` | 成人影片自动识别、多源聚合刮削、AI 翻译、封面角标、字幕同步、本地 / 115 双存储分流与 Emby 联动 | [`安装与配置说明.md`](./安装与配置说明.md) |
+| **番号刮削助手** | `JavOrganizer` | `V1.5.4` | 成人影片自动识别、多源聚合刮削、AI 翻译、封面角标、字幕同步、本地 / 115 双存储分流与 Emby 联动 | [`安装与配置说明.md`](./安装与配置说明.md) |
 | **站点自动签到** | `CustomSiteLogin` | `V2.0.0` | 色花堂 & 颠影 MADREEL 多账号管理、Chiphell 奖励核验、站点快速切换看板、一键立即执行与卡片式汇总通知 | 见下方简介 |
 | **媒体库元数据刷新** | `MetaRefresh` | `V1.2.0` | Emby / Jellyfin / Plex 补缺直刷、单集占位标题自动更新、大库游标巡检、入库事件增量与冷却防重 | 见下方简介 |
 
@@ -32,7 +32,7 @@ https://github.com/wei9527633/MoviePilot-Plugins/
 
 ## 三、插件功能简介
 
-### 1. 番号刮削助手（`V1.5.3`）
+### 1. 番号刮削助手（`V1.5.4`）
 
 - **双入口入库**：支持 qBittorrent → MoviePilot 原生整理链路与接管、纯本地存储整理，以及 115 网盘生活事件/增量监控、批量离线入库。
 - **多源聚合刮削与 AI 翻译**：整合 R18.dev、DMM、FANZA GraphQL、JavBus、JavDB、MGStage、AVBase、Jav321、FC2、Madou、Gfriends，支持 Gemini / OpenAI / DeepSeek / 本地 Sakura 日译中引擎及离线 SQLite 词典包。

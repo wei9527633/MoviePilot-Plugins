@@ -92,12 +92,16 @@ def _extract_sub_metrics(text: str, ext: str = ".srt") -> Dict[str, Any]:
     cue_count = len(ends)
     first_sec = min(starts) if starts else 0.0
     last_sec = max(ends) if ends else 0.0
+    bad_chars = text.count("\ufffd")
+    is_garbled = bad_chars >= 10 or (len(text) > 0 and (bad_chars / len(text)) > 0.015)
     return {
         "cue_count": cue_count,
         "first_sec": first_sec,
         "last_sec": last_sec,
+        "bad_chars": bad_chars,
+        "is_garbled": is_garbled,
         "is_chinese": _is_chinese_text(text),
-        "is_valid": cue_count >= 15,
+        "is_valid": cue_count >= 15 and not is_garbled,
     }
 
 
@@ -148,8 +152,10 @@ def _score_candidate(
 
     # Hard-reject severe duration mismatch (e.g., CD1 split-disc or trailer sub on a full movie)
     if expected_duration_sec and expected_duration_sec >= 1800 and last_sec > 0:
+        if last_sec < 600:
+            return None
         ratio = last_sec / expected_duration_sec
-        if ratio < 0.45 or ratio > 1.45:
+        if ratio < 0.65 or ratio > 1.25:
             return None
 
     score = float(source_bonus)
@@ -795,8 +801,9 @@ class SubtitleFinder:
                     continue
                 sname = (it.get("name") or "").strip()
                 is_hex = bool(re.fullmatch(r"[0-9a-f]{24,64}\.[a-z0-9]+", sname.lower()))
-                # Skip explicit human names that do NOT match target JAV number (keep opaque hex CID names if needed)
-                if sname and not is_hex and not _number_matches_text(number, sname):
+                # Strictly require explicit human filename matching target JAV number on fuzzy ?name= search
+                # (opaque hex CID names or empty names frequently return unrelated movies/TV subs).
+                if not sname or is_hex or not _number_matches_text(number, sname):
                     continue
                 seen_urls.add(u)
                 filtered.append(it)
