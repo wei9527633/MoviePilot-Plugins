@@ -60,8 +60,15 @@ def _section(title: str, subtitle: str, cols: List[Dict[str, Any]]) -> Dict[str,
     )
 
 
-def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
-    """Build MoviePilot v3 native configuration form schema."""
+def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, Any] | None = None) -> List[dict]:
+    """Build MoviePilot v3 configuration form styled after JavOrganizer (top bar + vertical VTabs + VWindow)."""
+    summary = dict(status_summary or {})
+    enabled = bool(summary.get("enabled", False))
+    worker_ok = bool(summary.get("worker_ok", False))
+    worker_backend = str(summary.get("whisper_backend") or "").strip()
+    queue_cnt = int(summary.get("queue_count", 0) or 0)
+    pending_115_cnt = int(summary.get("pending_115_count", 0) or 0)
+
     whisper_items = [
         {"title": "small（速度快 · 默认推荐，约 25 分钟/部）", "value": "small"},
         {"title": "large-v3-turbo（日语精度与速度最均衡，约 35–45 分钟/部）", "value": "large-v3-turbo"},
@@ -74,6 +81,72 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
         {"title": "自动检测语言（适合美剧 / 韩剧 / 混合库）", "value": "auto"},
         {"title": "英语（en）", "value": "en"},
         {"title": "韩语（ko）", "value": "ko"},
+    ]
+
+    # Top global status chips bar
+    top_chips: List[Dict[str, Any]] = [
+        _node(
+            "VChip",
+            text="运行中" if enabled else "已停用",
+            color="success" if enabled else "default",
+            size="small",
+            variant="tonal",
+        ),
+        _node(
+            "VChip",
+            text=(
+                f"算力端在线（{'Metal GPU' if worker_backend == 'whispercpp' else (worker_backend or '在线')}）"
+                if worker_ok
+                else "算力端离线（自动排队）"
+            ),
+            color="success" if worker_ok else "warning",
+            size="small",
+            variant="tonal",
+        ),
+    ]
+    if queue_cnt > 0:
+        top_chips.append(
+            _node("VChip", text=f"排队中: {queue_cnt} 部", color="info", size="small", variant="tonal")
+        )
+    if pending_115_cnt > 0:
+        top_chips.append(
+            _node("VChip", text=f"115 待补传: {pending_115_cnt} 个", color="warning", size="small", variant="tonal")
+        )
+
+    top_bar = _node(
+        "VCard",
+        variant="outlined",
+        rounded="lg",
+        **{"class": "pa-3 mb-3"},
+        content=[
+            _node(
+                "div",
+                **{"class": "d-flex align-center justify-space-between flex-wrap ga-2"},
+                content=[
+                    _node(
+                        "div",
+                        **{"class": "d-flex align-center flex-wrap ga-2"},
+                        content=[
+                            _node("VIcon", icon="mdi-subtitles-outline", color="primary", size="small"),
+                            *top_chips,
+                        ],
+                    ),
+                    _node(
+                        "span",
+                        text="修改设置后点击右下角「保存」立即生效",
+                        **{"class": "text-caption text-medium-emphasis"},
+                    ),
+                ],
+            )
+        ],
+    )
+
+    nav_tabs = [
+        ("basic_tab", "基础与收藏", "mdi-heart-cog-outline"),
+        ("worker_tab", "算力与模型", "mdi-chip"),
+        ("translate_tab", "翻译与词典", "mdi-translate-variant"),
+        ("storage_tab", "115 与目录迁移", "mdi-cloud-sync-outline"),
+        ("manual_tab", "手动精翻", "mdi-playlist-play"),
     ]
 
     basic_section = _section(
@@ -132,12 +205,20 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
             ),
             _col(_switch("unfavorite_after_done", "精翻完成后自动取消收藏", "关闭则保留收藏并内部记录已处理，防止重复跑"), md=6),
             _col(_switch("add_sub_badge", "自动补打「中字」角标", "复用 JavOrganizer 样式与字体，优先基于 fanart 重绘无重叠"), md=6),
+            _col(
+                _switch(
+                    "prefetch_audio",
+                    "预抽音轨流水线（推荐）",
+                    "队列 ≥2 部时在 Mac 算力机处理当前部期间提前抽取下一部 WAV，不增加 115 并发压力",
+                ),
+                md=12,
+            ),
         ],
     )
 
     worker_section = _section(
-        "算力 Worker 与模型 / 词典",
-        "将抽取的 16kHz 音频发送至局域网算力机（如 Mac），分时调度 Whisper 听写与 Sakura-14B 精翻。",
+        "算力 Worker 与 Whisper 听写",
+        "将抽取的 16kHz 音频发送至局域网算力机（如 Mac），分时调度 Whisper 听写与 LLM 精翻。",
         [
             _col(
                 _node(
@@ -164,11 +245,57 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
             ),
             _col(
                 _node(
+                    "VSelect",
+                    model="source_language",
+                    label="音轨源语言",
+                    items=lang_items,
+                    hint="日文库推荐固定「日语」最准；混合影视库选「自动检测语言」",
+                    persistentHint=True,
+                ),
+                md=6,
+            ),
+            _col(
+                _node(
+                    "VTextField",
+                    model="vad_threshold",
+                    label="VAD 静音过滤阈值（0.0–0.9）",
+                    type="number",
+                    step="0.05",
+                    hint="默认 0（推荐关闭，防止轻声/耳语台词被误切）；仅普通影视剧建议填 0.15–0.35",
+                    persistentHint=True,
+                ),
+                md=6,
+            ),
+            _col(
+                _switch(
+                    "audio_normalize",
+                    "人声动态增益归一化（推荐）",
+                    "提取音轨时默认执行 aresample 时间轴对齐，开启后叠加 highpass + dynaudnorm 拉平轻声/耳语对白音量",
+                ),
+                md=6,
+            ),
+            _col(
+                _switch(
+                    "enable_checkpoint",
+                    "启用阶段断点缓存（推荐）",
+                    "Worker 按分块与批次落盘，断电/休眠重启后自动续跑，完成后自动清理（保留 72 小时）",
+                ),
+                md=6,
+            ),
+        ],
+    )
+
+    custom_llm_section = _section(
+        "自定义翻译 API（可选）",
+        "留空则使用算力端默认本地模型（如 Sakura-GalTransl-14B-v3.8）；填写后直接调用指定 OpenAI 兼容接口。",
+        [
+            _col(
+                _node(
                     "VTextField",
                     model="translate_api_url",
-                    label="自定义翻译 API 地址（可选，留空用 Worker 默认本地模型）",
+                    label="自定义翻译 API 地址",
                     placeholder="http://192.168.x.x:11434/v1 或 https://api.deepseek.com/v1",
-                    hint="兼容任意 OpenAI Chat Completions 接口（Ollama / vLLM / Sakura / DeepSeek / OpenAI 等）",
+                    hint="兼容 Ollama / vLLM / Sakura / DeepSeek / OpenAI 等接口",
                     persistentHint=True,
                     clearable=True,
                 ),
@@ -178,7 +305,7 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
                 _node(
                     "VTextField",
                     model="translate_model",
-                    label="自定义翻译模型名（可选）",
+                    label="自定义翻译模型名",
                     placeholder="例如：Sakura-GalTransl-14B-v3.8 / deepseek-chat / qwen2.5:14b",
                     hint="留空则使用 Worker 默认模型名",
                     persistentHint=True,
@@ -197,17 +324,6 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
                     autocomplete="off",
                     clearable=True,
                 ),
-                md=12,
-            ),
-            _col(
-                _node(
-                    "VSelect",
-                    model="source_language",
-                    label="音轨源语言",
-                    items=lang_items,
-                    hint="日文库推荐固定「日语」最准；混合影视库选「自动检测语言」",
-                    persistentHint=True,
-                ),
                 md=6,
             ),
             _col(
@@ -222,6 +338,13 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
                 ),
                 md=6,
             ),
+        ],
+    )
+
+    translate_section = _section(
+        "翻译策略与术语词典",
+        "控制批次大小、双向滑动上下文窗口、失败重试及自动复用术语表与女优译名。",
+        [
             _col(
                 _node(
                     "VTextField",
@@ -255,19 +378,6 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
                 ),
                 md=4,
             ),
-            _col(_switch("audio_normalize", "人声动态增益归一化（推荐）", "提取音轨时默认执行 aresample 时间轴对齐，开启后叠加 highpass + dynaudnorm 拉平轻声/耳语对白音量"), md=6),
-            _col(
-                _node(
-                    "VTextField",
-                    model="vad_threshold",
-                    label="VAD 静音过滤阈值（0.0–0.9）",
-                    type="number",
-                    step="0.05",
-                    hint="默认 0（推荐关闭，防止轻声/耳语台词被误切）；仅普通影视剧建议填 0.15–0.35",
-                    persistentHint=True,
-                ),
-                md=6,
-            ),
             _col(_switch("use_glossary", "启用术语表与词典（推荐）", "自动复用 JavOrganizer 内置词典与离线女优库，按台词动态注入"), md=12),
             _col(
                 _node(
@@ -275,7 +385,7 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
                     model="custom_glossary",
                     label="自定义补充术语表（可选）",
                     placeholder="每行一条，支持：\n日文原文=中文译文\n日文原文->中文译文 #备注",
-                    rows=3,
+                    rows=4,
                     hint="优先级高于内置词典；留空则仅使用自动词典",
                     persistentHint=True,
                 ),
@@ -375,7 +485,7 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
                     model="manual_paths",
                     label="媒体文件或目录路径（每行一个）",
                     placeholder="/media/movies/MovieA/MovieA.strm\n/media/movies/FolderB",
-                    rows=3,
+                    rows=4,
                     hint="支持 .strm 或常规视频文件/目录（最多递归 3 层，同目录有 .strm 时优先使用）",
                     persistentHint=True,
                 ),
@@ -388,10 +498,88 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
         ],
     )
 
+    tab_contents: Dict[str, List[Dict[str, Any]]] = {
+        "basic_tab": [basic_section],
+        "worker_tab": [worker_section, custom_llm_section],
+        "translate_tab": [translate_section],
+        "storage_tab": [storage_section],
+        "manual_tab": [manual_section],
+    }
+
+    main_layout = _node(
+        "VRow",
+        align="start",
+        content=[
+            _node(
+                "VCol",
+                cols=12,
+                md=3,
+                content=[
+                    _node(
+                        "VCard",
+                        variant="outlined",
+                        rounded="lg",
+                        **{"class": "pa-3"},
+                        content=[
+                            _node(
+                                "div",
+                                text="设置导航",
+                                **{"class": "text-caption text-medium-emphasis font-weight-medium px-3 pb-2"},
+                            ),
+                            _node(
+                                "VTabs",
+                                model="_tabs",
+                                direction="vertical",
+                                color="primary",
+                                density="comfortable",
+                                hideSlider=True,
+                                content=[
+                                    _node(
+                                        "VTab",
+                                        value=val,
+                                        prependIcon=icon,
+                                        rounded="lg",
+                                        text=title,
+                                        style="letter-spacing: normal;",
+                                        **{"class": "justify-start mb-1 text-none"},
+                                    )
+                                    for val, title, icon in nav_tabs
+                                ],
+                            ),
+                        ],
+                    )
+                ],
+            ),
+            _node(
+                "VCol",
+                cols=12,
+                md=9,
+                content=[
+                    _node(
+                        "VCard",
+                        variant="outlined",
+                        rounded="lg",
+                        **{"class": "pa-4"},
+                        content=[
+                            _node(
+                                "VWindow",
+                                model="_tabs",
+                                content=[
+                                    _node("VWindowItem", value=val, content=tab_contents[val])
+                                    for val, _, _ in nav_tabs
+                                ],
+                            )
+                        ],
+                    )
+                ],
+            ),
+        ],
+    )
+
     return [
         {
             "component": "VForm",
-            "content": [basic_section, worker_section, storage_section, manual_section],
+            "content": [top_bar, main_layout],
         }
     ]
 

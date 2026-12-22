@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import difflib
 import gc
+import hashlib
 import ipaddress
 import json
 import logging
@@ -22,6 +23,7 @@ import os
 import platform
 import random
 import re
+import shutil
 import signal
 import socketserver
 import subprocess
@@ -39,8 +41,11 @@ from urllib.parse import urlparse
 BASE_DIR = Path(__file__).resolve().parent
 TMP_DIR = BASE_DIR / "tmp"
 LOG_DIR = BASE_DIR / "logs"
+CHECKPOINT_DIR = TMP_DIR / "checkpoints"
+CHECKPOINT_TTL_SEC = 72 * 3600
 TMP_DIR.mkdir(parents=True, exist_ok=True)
 LOG_DIR.mkdir(parents=True, exist_ok=True)
+CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
 
 HOST = os.environ.get("SUB_WORKER_HOST", "0.0.0.0")
 PORT = int(os.environ.get("SUB_WORKER_PORT", "8081"))
@@ -374,11 +379,88 @@ def _whispercpp_chunk_emit(obj: Dict[str, Any]) -> None:
     print(json.dumps(obj, ensure_ascii=False), flush=True)
 
 
+def _atomic_write_json(path: Path, data: Any) -> None:
+    """Atomically write JSON to disk so power loss never leaves half-written state."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    tmp_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp_path, path)
+
+
+def compute_audio_fingerprint(
+    audio_path: str,
+    whisper_model: str,
+    source_language: str,
+    vad_threshold: float,
+    translate_model: str,
+) -> str:
+    """Compute a stable SHA-256 prefix from audio size + head/mid/tail samples + model params."""
+    p = Path(audio_path)
+    st = p.stat()
+    size = st.st_size
+    h = hashlib.sha256()
+    h.update(
+        f"v1|{size}|{whisper_model}|{source_language}|{vad_threshold:.3f}|{translate_model}".encode("utf-8")
+    )
+    sample_len = 64 * 1024
+    with open(p, "rb") as f:
+        if size <= sample_len * 3:
+            h.update(f.read())
+        else:
+            h.update(f.read(sample_len))
+            f.seek(max(0, (size // 2) - (sample_len // 2)))
+            h.update(f.read(sample_len))
+            f.seek(max(0, size - sample_len))
+            h.update(f.read(sample_len))
+    return h.hexdigest()[:20]
+
+
+def prune_expired_checkpoints(base_dir: Path, ttl_sec: int = CHECKPOINT_TTL_SEC) -> int:
+    """Delete checkpoint directories older than ttl_sec seconds."""
+    if not base_dir.is_dir():
+        return 0
+    cutoff = time.time() - max(60, int(ttl_sec))
+    removed = 0
+    for child in list(base_dir.iterdir()):
+        if not child.is_dir():
+            continue
+        try:
+            if child.stat().st_mtime < cutoff:
+                shutil.rmtree(child, ignore_errors=True)
+                removed += 1
+        except Exception:
+            pass
+    return removed
+
+
+def load_whisper_chunk_checkpoint(
+    ckpt_path: Path,
+    chunk_ranges: List[Tuple[int, int]],
+) -> Tuple[int, List[Dict[str, Any]]]:
+    """Load saved whisper chunk progress if chunk_ranges match exactly."""
+    if not ckpt_path.is_file():
+        return 0, []
+    try:
+        data = json.loads(ckpt_path.read_text(encoding="utf-8"))
+        saved_ranges = [tuple(x) for x in (data.get("chunk_ranges") or [])]
+        expected_ranges = [(int(s), int(e)) for s, e in chunk_ranges]
+        if saved_ranges != expected_ranges:
+            return 0, []
+        completed = int(data.get("completed_chunks") or 0)
+        merged = list(data.get("merged_segments") or [])
+        if completed <= 0 or completed > len(expected_ranges):
+            return 0, []
+        return completed, merged
+    except Exception:
+        return 0, []
+
+
 def run_whispercpp_worker(
     audio_path: str,
     model_name: str,
     models_dir: str,
     lang: Optional[str] = None,
+    checkpoint_dir: Optional[str] = None,
 ) -> int:
     """Subprocess entry point: single Metal model load + silence-valley chunking + auto-retry."""
     import av
@@ -470,8 +552,27 @@ def run_whispercpp_worker(
                 )
         return collected
 
+    ckpt_file: Optional[Path] = (Path(checkpoint_dir) / "whisper_chunks.json") if checkpoint_dir else None
+    start_chunk_idx = 0
     merged_all: List[Dict[str, Any]] = []
-    for idx, (s_idx, e_idx) in enumerate(chunk_ranges):
+    if ckpt_file is not None:
+        start_chunk_idx, merged_all = load_whisper_chunk_checkpoint(ckpt_file, chunk_ranges)
+        if start_chunk_idx > 0:
+            _whispercpp_chunk_emit(
+                {
+                    "type": "chunk_resumed",
+                    "completed": start_chunk_idx,
+                    "total": len(chunk_ranges),
+                    "merged_segs": len(merged_all),
+                }
+            )
+            if start_chunk_idx >= len(chunk_ranges):
+                for sg in merged_all:
+                    _whispercpp_chunk_emit({"type": "seg", **sg})
+                return 0
+
+    for idx in range(start_chunk_idx, len(chunk_ranges)):
+        s_idx, e_idx = chunk_ranges[idx]
         offset_sec = s_idx / float(sr)
         chunk_audio = audio[s_idx:e_idx]
         chunk_dur = len(chunk_audio) / float(sr)
@@ -552,6 +653,18 @@ def run_whispercpp_worker(
             if str(sg["text"] or "").strip()
         ]
         merged_all = merge_chunk_segments(merged_all, shifted, overlap_sec=max(1.0, overlap_sec + 0.5))
+        if ckpt_file is not None:
+            try:
+                _atomic_write_json(
+                    ckpt_file,
+                    {
+                        "chunk_ranges": [[int(a), int(b)] for a, b in chunk_ranges],
+                        "completed_chunks": idx + 1,
+                        "merged_segments": merged_all,
+                    },
+                )
+            except Exception as exc:
+                _whispercpp_chunk_emit({"type": "warn", "index": idx + 1, "message": f"checkpoint save failed: {exc}"})
         _whispercpp_chunk_emit(
             {
                 "type": "chunk_done",
@@ -720,8 +833,9 @@ def translate_segments_with_cache(
     progress_cb: Any = None,
     cancel_ev: Optional[threading.Event] = None,
     source_lang: str = "ja",
+    checkpoint_path: Optional[Path] = None,
 ) -> Tuple[List[Dict[str, Any]], int]:
-    """Translate segments in batches while reusing clean intra-movie short-phrase translations."""
+    """Translate segments in batches while reusing clean intra-movie short-phrase translations and checkpoints."""
     total = len(segments)
     if total == 0:
         return segments, 0
@@ -731,9 +845,39 @@ def translate_segments_with_cache(
     phrase_cache: Dict[str, str] = {}
     cache_hits = 0
 
+    if checkpoint_path is not None and checkpoint_path.is_file():
+        try:
+            saved = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+            saved_zh = saved.get("zh_list") or []
+            if isinstance(saved_zh, list) and len(saved_zh) == total:
+                for i, z in enumerate(saved_zh):
+                    if isinstance(z, str) and z.strip():
+                        segments[i]["zh"] = z.strip()
+                saved_cache = saved.get("phrase_cache") or {}
+                if isinstance(saved_cache, dict):
+                    phrase_cache = {str(k): str(v) for k, v in saved_cache.items() if k and v}
+                cache_hits = int(saved.get("cache_hits") or 0)
+        except Exception:
+            pass
+
     pending_indices: List[int] = []
     pending_srcs: List[str] = []
     pending_key_to_indices: Dict[str, List[int]] = {}
+
+    def _save_ckpt() -> None:
+        if checkpoint_path is None:
+            return
+        try:
+            _atomic_write_json(
+                checkpoint_path,
+                {
+                    "zh_list": [str(s.get("zh") or "") for s in segments],
+                    "phrase_cache": phrase_cache,
+                    "cache_hits": cache_hits,
+                },
+            )
+        except Exception:
+            pass
 
     def _flush_pending() -> None:
         if not pending_indices:
@@ -770,10 +914,13 @@ def translate_segments_with_cache(
         pending_indices.clear()
         pending_srcs.clear()
         pending_key_to_indices.clear()
+        _save_ckpt()
 
     for idx in range(total):
         if cancel_ev and cancel_ev.is_set():
             raise RuntimeError("cancelled")
+        if str(segments[idx].get("zh") or "").strip():
+            continue
         src_txt = str(segments[idx].get("jp") or "").strip()
         if use_cache and is_cacheable_short_phrase(src_txt):
             key = _STRIP_PUNCT_RE.sub("", src_txt)
@@ -1405,6 +1552,7 @@ class WorkerState:
             "context_window": _clamp_int(meta.get("context_window"), CONTEXT_LINES, 0, 10),
             "max_retries": _clamp_int(meta.get("max_retries"), 3, 0, 10),
             "vad_threshold": _clamp_float(meta.get("vad_threshold"), 0.0, 0.0, 0.9),
+            "enable_checkpoint": bool(meta.get("enable_checkpoint", True)),
             "number": str(meta.get("number") or ""),
             "title_zh": str(meta.get("title_zh") or ""),
             "actors": list(meta.get("actors") or []),
@@ -1537,6 +1685,7 @@ class WorkerState:
         whisper_model: str,
         whisper_lang_arg: Optional[str],
         cancel_ev: Optional[threading.Event],
+        checkpoint_dir: Optional[Path] = None,
     ) -> Tuple[List[Dict[str, Any]], str]:
         lang_label = "自动检测" if whisper_lang_arg is None else whisper_lang_arg
         self.update(job_id, stage=f"Whisper ({whisper_model}/{lang_label}, Metal GPU) 听写字幕中...", progress=5)
@@ -1549,6 +1698,8 @@ class WorkerState:
             str(WHISPER_CPP_MODELS_DIR),
             str(whisper_lang_arg or ""),
         ]
+        if checkpoint_dir is not None:
+            cmd.append(str(checkpoint_dir))
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
         proc = subprocess.Popen(
@@ -1594,6 +1745,15 @@ class WorkerState:
                     total_chunks = int(ev.get("chunks") or 0)
                     log.info("[%s] whispercpp plan: duration=%.1fs, chunks=%d", job_id, duration, total_chunks)
                     self.update(job_id, detected_language=detected_lang)
+                elif etype == "chunk_resumed":
+                    comp = int(ev.get("completed") or 0)
+                    tot = int(ev.get("total") or 1)
+                    log.info("[%s] resumed whispercpp checkpoint: %d/%d chunks", job_id, comp, tot)
+                    self.update(
+                        job_id,
+                        stage=f"命中听写断点，跳过已完成分块 {comp}/{tot}...",
+                        segments=int(ev.get("merged_segs") or 0),
+                    )
                 elif etype == "chunk_start":
                     idx = int(ev.get("index") or 1)
                     tot = int(ev.get("total") or 1)
@@ -1732,17 +1892,31 @@ class WorkerState:
             context_window = int(job.get("context_window", CONTEXT_LINES))
             max_retries = int(job.get("max_retries", 3))
             vad_threshold = float(job.get("vad_threshold", 0.0))
+            enable_checkpoint = bool(job.get("enable_checkpoint", True))
             glossary = list(job["glossary"])
             number = job["number"]
             self.current_job_id = job_id
 
+        ckpt_dir: Optional[Path] = None
+        if enable_checkpoint:
+            try:
+                prune_expired_checkpoints(CHECKPOINT_DIR, CHECKPOINT_TTL_SEC)
+                tx_model_key = custom_model or DEFAULT_TRANSLATE_MODEL
+                fp = compute_audio_fingerprint(audio_path, whisper_model, source_language, vad_threshold, tx_model_key)
+                ckpt_dir = CHECKPOINT_DIR / fp
+                ckpt_dir.mkdir(parents=True, exist_ok=True)
+            except Exception as exc:
+                log.warning("[%s] Checkpoint init skipped: %s", job_id, exc)
+                ckpt_dir = None
+
         log.info(
-            "[%s] Starting job %s (whisper=%s, lang=%s, vad=%.2f, custom_llm=%s, batch=%d, ctx=%d, retries=%d, glossary=%d)",
+            "[%s] Starting job %s (whisper=%s, lang=%s, vad=%.2f, ckpt=%s, custom_llm=%s, batch=%d, ctx=%d, retries=%d, glossary=%d)",
             job_id,
             number,
             whisper_model,
             source_language,
             vad_threshold,
+            ckpt_dir.name if ckpt_dir else "off",
             bool(custom_api_url),
             batch_size,
             context_window,
@@ -1750,41 +1924,70 @@ class WorkerState:
             len(glossary),
         )
         try:
-            # --- Stage A: Whisper Transcription ---
-            self.update(job_id, status="transcribing", stage=f"Whisper ({whisper_model}) 加载模型中...", progress=3)
+            # --- Stage A: Whisper Transcription (with checkpoint resume) ---
+            stage_a_file = (ckpt_dir / "stage_a.json") if ckpt_dir else None
+            segments: List[Dict[str, Any]] = []
+            detected_lang = ""
+            jp_srt = ""
             t0 = time.time()
-            whisper_lang_arg: Optional[str] = None if source_language in ("", "auto") else source_language
-            effective_backend = resolve_whisper_backend()
-            if effective_backend == "whispercpp" and _can_use_whispercpp(whisper_model, vad_threshold):
-                backend_used = "whispercpp"
-                raw_segments, detected_lang = self._transcribe_with_whispercpp(
-                    job_id, audio_path, whisper_model, whisper_lang_arg, cancel_ev
+            resumed_stage_a = False
+            if stage_a_file is not None and stage_a_file.is_file():
+                try:
+                    sa = json.loads(stage_a_file.read_text(encoding="utf-8"))
+                    saved_segs = sa.get("segments") or []
+                    if isinstance(saved_segs, list) and saved_segs:
+                        segments = saved_segs
+                        detected_lang = str(sa.get("detected_lang") or source_language or "ja").lower()
+                        jp_srt = str(sa.get("jp_srt") or build_srt(segments, text_key="jp"))
+                        resumed_stage_a = True
+                        self._cleanup_audio(audio_path)
+                        log.info("[%s] Resumed Stage A checkpoint: %d segments (skipped Whisper)", job_id, len(segments))
+                        self.update(job_id, status="transcribing", detected_language=detected_lang, whisper_sec=0.0, segments=len(segments), progress=49)
+                except Exception as exc:
+                    log.warning("[%s] Failed to load Stage A checkpoint: %s", job_id, exc)
+
+            if not resumed_stage_a:
+                self.update(job_id, status="transcribing", stage=f"Whisper ({whisper_model}) 加载模型中...", progress=3)
+                whisper_lang_arg: Optional[str] = None if source_language in ("", "auto") else source_language
+                effective_backend = resolve_whisper_backend()
+                if effective_backend == "whispercpp" and _can_use_whispercpp(whisper_model, vad_threshold):
+                    backend_used = "whispercpp"
+                    raw_segments, detected_lang = self._transcribe_with_whispercpp(
+                        job_id, audio_path, whisper_model, whisper_lang_arg, cancel_ev, checkpoint_dir=ckpt_dir
+                    )
+                else:
+                    if effective_backend == "whispercpp":
+                        reason = "vad>0" if vad_threshold > 0.0 else "custom model"
+                        log.info("[%s] Falling back to faster-whisper (%s)", job_id, reason)
+                    backend_used = "faster-whisper"
+                    raw_segments, detected_lang = self._transcribe_with_faster_whisper(
+                        job_id, audio_path, whisper_model, whisper_lang_arg, vad_threshold, cancel_ev
+                    )
+
+                whisper_sec = time.time() - t0
+                segments = filter_segments(raw_segments)
+                log.info(
+                    "[%s] Whisper (%s) finished in %.1fs: raw=%d -> clean=%d",
+                    job_id,
+                    backend_used,
+                    whisper_sec,
+                    len(raw_segments),
+                    len(segments),
                 )
-            else:
-                if effective_backend == "whispercpp":
-                    reason = "vad>0" if vad_threshold > 0.0 else "custom model"
-                    log.info("[%s] Falling back to faster-whisper (%s)", job_id, reason)
-                backend_used = "faster-whisper"
-                raw_segments, detected_lang = self._transcribe_with_faster_whisper(
-                    job_id, audio_path, whisper_model, whisper_lang_arg, vad_threshold, cancel_ev
-                )
+                self.update(job_id, whisper_sec=whisper_sec, segments=len(segments), progress=49)
 
-            whisper_sec = time.time() - t0
-            segments = filter_segments(raw_segments)
-            log.info(
-                "[%s] Whisper (%s) finished in %.1fs: raw=%d -> clean=%d",
-                job_id,
-                backend_used,
-                whisper_sec,
-                len(raw_segments),
-                len(segments),
-            )
-            self.update(job_id, whisper_sec=whisper_sec, segments=len(segments), progress=49)
+                if not segments:
+                    raise RuntimeError("Whisper 未识别到有效日文台词")
 
-            if not segments:
-                raise RuntimeError("Whisper 未识别到有效日文台词")
-
-            jp_srt = build_srt(segments, text_key="jp")
+                jp_srt = build_srt(segments, text_key="jp")
+                if stage_a_file is not None:
+                    try:
+                        _atomic_write_json(
+                            stage_a_file,
+                            {"detected_lang": detected_lang, "segments": segments, "jp_srt": jp_srt},
+                        )
+                    except Exception as exc:
+                        log.warning("[%s] Failed to save Stage A checkpoint: %s", job_id, exc)
 
             # --- Stage B: LLM Translation (custom API or managed default local LLM) ---
             t1 = time.time()
@@ -1823,6 +2026,7 @@ class WorkerState:
                 )
 
             raw_tx_count = len(segments)
+            stage_b_file = (ckpt_dir / "stage_b.json") if ckpt_dir else None
             segments, cache_hits = translate_segments_with_cache(
                 segments=segments,
                 batch_size=batch_size,
@@ -1831,11 +2035,14 @@ class WorkerState:
                 progress_cb=_on_tx_progress,
                 cancel_ev=cancel_ev,
                 source_lang=detected_lang,
+                checkpoint_path=stage_b_file,
             )
             segments = postprocess_zh_segments(segments, min_display_sec=0.85)
 
             translate_sec = time.time() - t1
             zh_srt = build_srt(segments, text_key="zh")
+            if ckpt_dir is not None and ckpt_dir.exists():
+                shutil.rmtree(ckpt_dir, ignore_errors=True)
             log.info(
                 "[%s] Translation finished in %.1fs (%d -> %d segments, cache_hits=%d, batch=%d, model=%s)",
                 job_id,
@@ -2026,8 +2233,10 @@ def main() -> None:
         model_name = sys.argv[3]
         models_dir = sys.argv[4]
         lang = sys.argv[5] if len(sys.argv) >= 6 and sys.argv[5] else None
-        raise SystemExit(run_whispercpp_worker(audio_path, model_name, models_dir, lang))
+        ckpt_dir = sys.argv[6] if len(sys.argv) >= 7 and sys.argv[6] else None
+        raise SystemExit(run_whispercpp_worker(audio_path, model_name, models_dir, lang, ckpt_dir))
 
+    prune_expired_checkpoints(CHECKPOINT_DIR, CHECKPOINT_TTL_SEC)
     worker_thread = threading.Thread(target=STATE.worker_loop, daemon=True)
     worker_thread.start()
 

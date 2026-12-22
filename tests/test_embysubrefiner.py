@@ -539,6 +539,130 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         # 3.6->3.9 smoothed to 4.45
         self.assertAlmostEqual(zh_out[2]["end"], 4.45, places=2)
 
+    def test_v140_ui_tabs_and_worker_checkpoints(self) -> None:
+        # 1. Verify redesigned VTabs/VWindow form schema
+        ui_path = REPO_ROOT / "plugins.v3" / "embysubrefiner" / "ui.py"
+        ui_spec = importlib.util.spec_from_file_location("embysubrefiner_ui_v140", str(ui_path))
+        ui_mod = importlib.util.module_from_spec(ui_spec)
+        ui_spec.loader.exec_module(ui_mod)
+
+        form = ui_mod.build_form(
+            [{"title": "Emby1", "value": "Emby1"}],
+            status_summary={
+                "enabled": True,
+                "worker_ok": True,
+                "whisper_backend": "whispercpp",
+                "queue_count": 2,
+                "pending_115_count": 1,
+            },
+        )
+        form_text = str(form)
+        for expected in (
+            "basic_tab",
+            "worker_tab",
+            "translate_tab",
+            "storage_tab",
+            "manual_tab",
+            "VTabs",
+            "VWindow",
+            "VWindowItem",
+            "prefetch_audio",
+            "enable_checkpoint",
+            "Metal GPU",
+            "排队中: 2 部",
+            "115 待补传: 1 个",
+        ):
+            self.assertIn(expected, form_text, f"missing in form schema: {expected}")
+
+        # 2. Verify worker checkpoint fingerprint, pruning, chunk resume, and Stage B resume
+        ws_path = REPO_ROOT / "tools" / "emby-sub-worker" / "worker_server.py"
+        ws_spec = importlib.util.spec_from_file_location("sub_worker_v140_mod", str(ws_path))
+        ws = importlib.util.module_from_spec(ws_spec)
+        ws_spec.loader.exec_module(ws)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            audio = td_p / "sample.wav"
+            audio.write_bytes(b"RIFF" + (b"\x01\x02\x03\x04" * 50000))
+            fp1 = ws.compute_audio_fingerprint(str(audio), "large-v3-turbo", "ja", 0.0, "Sakura-14B")
+            fp2 = ws.compute_audio_fingerprint(str(audio), "large-v3-turbo", "ja", 0.0, "Sakura-14B")
+            fp3 = ws.compute_audio_fingerprint(str(audio), "small", "ja", 0.0, "Sakura-14B")
+            self.assertEqual(fp1, fp2)
+            self.assertNotEqual(fp1, fp3)
+
+            # Prune expired checkpoints
+            ckpt_root = td_p / "checkpoints"
+            old_dir = ckpt_root / "old"
+            new_dir = ckpt_root / "new"
+            old_dir.mkdir(parents=True)
+            new_dir.mkdir(parents=True)
+            import os as _os, time as _time
+            ancient = _time.time() - (73 * 3600)
+            _os.utime(old_dir, (ancient, ancient))
+            removed = ws.prune_expired_checkpoints(ckpt_root, ttl_sec=72 * 3600)
+            self.assertEqual(removed, 1)
+            self.assertFalse(old_dir.exists())
+            self.assertTrue(new_dir.exists())
+
+            # Whisper chunk checkpoint load/verify
+            chunk_ckpt = td_p / "whisper_chunks.json"
+            ranges = [(0, 1000), (900, 2000), (1900, 3000)]
+            ws._atomic_write_json(
+                chunk_ckpt,
+                {
+                    "chunk_ranges": [list(r) for r in ranges],
+                    "completed_chunks": 2,
+                    "merged_segments": [{"start": 0.0, "end": 1.0, "text": "a"}],
+                },
+            )
+            comp, loaded_segs = ws.load_whisper_chunk_checkpoint(chunk_ckpt, ranges)
+            self.assertEqual(comp, 2)
+            self.assertEqual(len(loaded_segs), 1)
+            comp_mismatch, _ = ws.load_whisper_chunk_checkpoint(chunk_ckpt, [(0, 1200), (1100, 3000)])
+            self.assertEqual(comp_mismatch, 0)
+
+            # Stage B resume after mid-job interruption
+            sb_ckpt = td_p / "stage_b.json"
+            segs_run1 = [
+                {"start": 0.0, "end": 1.0, "jp": "気持ちいい", "zh": ""},
+                {"start": 2.0, "end": 3.0, "jp": "第一句台词", "zh": ""},
+                {"start": 4.0, "end": 5.0, "jp": "第二句台词", "zh": ""},
+                {"start": 6.0, "end": 7.0, "jp": "気持ちいい！", "zh": ""},
+            ]
+            calls_1 = []
+
+            def fail_on_second(batch_src, prev_zh, next_src):
+                calls_1.append(list(batch_src))
+                if len(calls_1) == 2:
+                    raise RuntimeError("simulated power loss")
+                return ["好舒服", "第一句台词中文"]
+
+            with self.assertRaises(RuntimeError):
+                ws.translate_segments_with_cache(
+                    segs_run1, batch_size=2, context_window=2, translate_fn=fail_on_second, checkpoint_path=sb_ckpt
+                )
+            self.assertTrue(sb_ckpt.is_file())
+
+            # Resume into fresh segment list: only "第二句台词" needs LLM call; "気持ちいい！" comes from restored cache
+            segs_run2 = [
+                {"start": 0.0, "end": 1.0, "jp": "気持ちいい", "zh": ""},
+                {"start": 2.0, "end": 3.0, "jp": "第一句台词", "zh": ""},
+                {"start": 4.0, "end": 5.0, "jp": "第二句台词", "zh": ""},
+                {"start": 6.0, "end": 7.0, "jp": "気持ちいい！", "zh": ""},
+            ]
+            calls_2 = []
+
+            def resume_tx(batch_src, prev_zh, next_src):
+                calls_2.append(list(batch_src))
+                return ["第二句台词中文"]
+
+            out2, hits2 = ws.translate_segments_with_cache(
+                segs_run2, batch_size=2, context_window=2, translate_fn=resume_tx, checkpoint_path=sb_ckpt
+            )
+            self.assertEqual(calls_2, [["第二句台词"]])
+            self.assertEqual(hits2, 1)
+            self.assertEqual([s["zh"] for s in out2], ["好舒服", "第一句台词中文", "第二句台词中文", "好舒服"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -98,7 +99,7 @@ class EmbySubRefiner(_PluginBase):
     plugin_name = "精翻字幕助手"
     plugin_desc = "监听 Emby 收藏影片，自动 AI 听写精翻中字、补打角标、迁移目录并刷新 Emby。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png"
-    plugin_version = "1.3.2"
+    plugin_version = "1.4.0"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "embysubrefiner_"
@@ -127,6 +128,8 @@ class EmbySubRefiner(_PluginBase):
         self._max_retries = 3
         self._audio_normalize = True
         self._vad_threshold = 0.0
+        self._prefetch_audio = True
+        self._enable_checkpoint = True
         self._manual_paths = ""
         self._use_glossary = True
         self._custom_glossary = ""
@@ -166,6 +169,8 @@ class EmbySubRefiner(_PluginBase):
             self._audio_normalize = bool(config.get("audio_normalize", True))
             raw_vad = config.get("vad_threshold")
             self._vad_threshold = 0.0 if raw_vad in (None, "") else core.clamp_float(raw_vad, 0.0, 0.0, 0.9)
+            self._prefetch_audio = bool(config.get("prefetch_audio", True))
+            self._enable_checkpoint = bool(config.get("enable_checkpoint", True))
             self._manual_paths = str(config.get("manual_paths") or "")
             self._use_glossary = bool(config.get("use_glossary", True))
             self._custom_glossary = str(config.get("custom_glossary") or "")
@@ -317,6 +322,7 @@ class EmbySubRefiner(_PluginBase):
 
     def get_form(self) -> Tuple[Optional[List[dict]], Dict[str, Any]]:
         defaults: Dict[str, Any] = {
+            "_tabs": "basic_tab",
             "enabled": False,
             "poll_interval_min": 3,
             "mediaservers": [],
@@ -336,6 +342,8 @@ class EmbySubRefiner(_PluginBase):
             "max_retries": 3,
             "audio_normalize": True,
             "vad_threshold": 0.0,
+            "prefetch_audio": True,
+            "enable_checkpoint": True,
             "use_glossary": True,
             "custom_glossary": "",
             "add_sub_badge": True,
@@ -350,7 +358,15 @@ class EmbySubRefiner(_PluginBase):
             "manual_paths": "",
             "manual_run_once": False,
         }
-        return ui.build_form(self._server_options()), defaults
+        health = self.ping_worker_quick(timeout=1.5)
+        status_summary = {
+            "enabled": self._enabled,
+            "worker_ok": bool(health.get("ok")),
+            "whisper_backend": str(health.get("whisper_backend") or ""),
+            "queue_count": len(self.get_queue_snapshot()),
+            "pending_115_count": len(self.get_pending_115_snapshot()),
+        }
+        return ui.build_form(self._server_options(), status_summary=status_summary), defaults
 
     def get_page(self) -> List[dict]:
         return ui.build_page(self)
@@ -599,17 +615,81 @@ class EmbySubRefiner(_PluginBase):
                 self._process_pending_115(force=False)
                 return
 
-            while queue and self._enabled and not _STOP_EVENT.is_set():
-                if not self.ping_worker_quick(timeout=2.0).get("ok"):
-                    logger.info("【EmbySubRefiner】Mac Worker 离线，暂停队列等待恢复")
-                    break
-                job = queue[0]
-                ok = self._process_one_job(job)
-                queue.pop(0)
-                self.save_data("queue", queue)
-                if not ok:
+            executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="embysub_prefetch")
+            prefetch_future: Optional[Future] = None
+            prefetch_target_path = ""
+            try:
+                while queue and self._enabled and not _STOP_EVENT.is_set():
                     if not self.ping_worker_quick(timeout=2.0).get("ok"):
+                        logger.info("【EmbySubRefiner】Mac Worker 离线，暂停队列等待恢复")
                         break
+                    job = queue[0]
+                    job_path = str(job.get("emby_path") or "").strip()
+                    prefetched_wav: Optional[Path] = None
+                    prefetched_tmpdir = ""
+
+                    if prefetch_future is not None and prefetch_target_path == job_path:
+                        try:
+                            res = prefetch_future.result()
+                            if res and res[0] == job_path and res[1].is_file() and res[1].stat().st_size >= 1024:
+                                prefetched_wav = res[1]
+                                prefetched_tmpdir = res[2]
+                        except Exception as exc:
+                            logger.warning(f"【EmbySubRefiner】预抽音轨异常，回退现场抽取: {exc}")
+                        finally:
+                            prefetch_future = None
+                            prefetch_target_path = ""
+                    elif prefetch_future is not None:
+                        try:
+                            stale = prefetch_future.result(timeout=0.1) if prefetch_future.done() else None
+                            if stale and stale[2]:
+                                shutil.rmtree(stale[2], ignore_errors=True)
+                        except Exception:
+                            pass
+                        prefetch_future = None
+                        prefetch_target_path = ""
+
+                    def _maybe_prefetch_next() -> None:
+                        nonlocal prefetch_future, prefetch_target_path
+                        if not self._prefetch_audio or _STOP_EVENT.is_set() or prefetch_future is not None:
+                            return
+                        if len(queue) < 2:
+                            return
+                        nxt = queue[1]
+                        nxt_path = str(nxt.get("emby_path") or "").strip()
+                        if not nxt_path:
+                            return
+                        logger.info(f"【EmbySubRefiner】启动单槽预抽音轨流水线: {nxt.get('title') or nxt_path}")
+                        prefetch_target_path = nxt_path
+                        prefetch_future = executor.submit(self._prefetch_job_audio, nxt)
+
+                    try:
+                        ok = self._process_one_job(
+                            job,
+                            prefetched_wav=prefetched_wav,
+                            on_submitted_cb=_maybe_prefetch_next,
+                        )
+                    finally:
+                        if prefetched_tmpdir:
+                            shutil.rmtree(prefetched_tmpdir, ignore_errors=True)
+
+                    queue.pop(0)
+                    self.save_data("queue", queue)
+                    if self._enabled and not _STOP_EVENT.is_set():
+                        self._poll_emby_favorites()
+                        queue = self.get_queue_snapshot()
+                    if not ok:
+                        if not self.ping_worker_quick(timeout=2.0).get("ok"):
+                            break
+            finally:
+                if prefetch_future is not None:
+                    try:
+                        leftover = prefetch_future.result(timeout=5.0) if prefetch_future.done() else None
+                        if leftover and leftover[2]:
+                            shutil.rmtree(leftover[2], ignore_errors=True)
+                    except Exception:
+                        pass
+                executor.shutdown(wait=False)
         finally:
             self._set_current_job(None)
             _RUN_LOCK.release()
@@ -986,8 +1066,44 @@ class EmbySubRefiner(_PluginBase):
                     ok_all = False
         return ok_all
 
+    def _resolve_job_stream_src(self, job: Dict[str, Any]) -> Tuple[Path, Path, str, str]:
+        emby_path = str(job.get("emby_path") or "").strip()
+        if not emby_path:
+            raise RuntimeError("Emby 条目缺少 Path 路径")
+        local_media = Path(core.map_emby_to_local(emby_path, self._emby_path_prefix, self._local_path_prefix))
+        if not local_media.exists():
+            raise RuntimeError(f"本地文件不存在: {local_media}")
+        movie_dir = local_media.parent if local_media.is_file() else local_media
+        stem = local_media.stem if local_media.is_file() else movie_dir.name
+        if local_media.suffix.lower() == ".strm":
+            stream_src = core.extract_strm_url(local_media)
+            if not stream_src:
+                raise RuntimeError(f".strm 文件为空: {local_media}")
+        else:
+            stream_src = str(local_media)
+        return local_media, movie_dir, stem, stream_src
+
+    def _prefetch_job_audio(self, job: Dict[str, Any]) -> Optional[Tuple[str, Path, str]]:
+        emby_path = str(job.get("emby_path") or "").strip()
+        tmpdir = tempfile.mkdtemp(prefix="embysub_pre_")
+        try:
+            _, _, _, stream_src = self._resolve_job_stream_src(job)
+            wav_path = Path(tmpdir) / f"{uuid.uuid4().hex[:10]}.wav"
+            self._extract_audio_wav(stream_src, wav_path)
+            logger.info(f"【EmbySubRefiner】预抽音轨完成: {job.get('title') or emby_path}")
+            return emby_path, wav_path, tmpdir
+        except Exception as exc:
+            logger.warning(f"【EmbySubRefiner】预抽音轨失败 ({job.get('title') or emby_path}): {exc}")
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            return None
+
     # --- Main single-job pipeline ---
-    def _process_one_job(self, job: Dict[str, Any]) -> bool:
+    def _process_one_job(
+        self,
+        job: Dict[str, Any],
+        prefetched_wav: Optional[Path] = None,
+        on_submitted_cb: Optional[Any] = None,
+    ) -> bool:
         t_start = time.time()
         item_id = str(job.get("item_id") or "")
         title = str(job.get("title") or "").strip()
@@ -1010,39 +1126,28 @@ class EmbySubRefiner(_PluginBase):
         emby_inst = getattr(srv, "instance", None) if srv else None
 
         try:
-            if not emby_path:
-                raise RuntimeError("Emby 条目缺少 Path 路径")
-
-            local_media = Path(core.map_emby_to_local(emby_path, self._emby_path_prefix, self._local_path_prefix))
-            if not local_media.exists():
-                raise RuntimeError(f"本地文件不存在: {local_media}")
-
-            movie_dir = local_media.parent if local_media.is_file() else local_media
-            stem = local_media.stem if local_media.is_file() else movie_dir.name
+            local_media, movie_dir, stem, stream_src = self._resolve_job_stream_src(job)
             nfo_path = movie_dir / f"{stem}.nfo"
             nfo_meta = core.parse_nfo_metadata(nfo_path)
 
-            if local_media.suffix.lower() == ".strm":
-                stream_src = core.extract_strm_url(local_media)
-                if not stream_src:
-                    raise RuntimeError(f".strm 文件为空: {local_media}")
-            else:
-                stream_src = str(local_media)
-
-            # 1. Extract 16kHz mono WAV
-            self._set_current_job(
-                {
-                    "item_id": item_id,
-                    "title": title,
-                    "number": nfo_meta.get("number", ""),
-                    "stage": "ffmpeg 流式抽取音轨中...",
-                    "progress": 5,
-                    "whisper_model": whisper_model,
-                }
-            )
+            # 1. Extract 16kHz mono WAV (or reuse prefetched WAV from pipeline)
             with tempfile.TemporaryDirectory(prefix="embysub_") as tmpdir:
-                wav_path = Path(tmpdir) / f"{uuid.uuid4().hex[:10]}.wav"
-                self._extract_audio_wav(stream_src, wav_path)
+                if prefetched_wav is not None and prefetched_wav.is_file() and prefetched_wav.stat().st_size >= 1024:
+                    wav_path = prefetched_wav
+                    logger.info(f"【EmbySubRefiner】命中预抽音轨流水线，跳过抽音轨: {title}")
+                else:
+                    self._set_current_job(
+                        {
+                            "item_id": item_id,
+                            "title": title,
+                            "number": nfo_meta.get("number", ""),
+                            "stage": "ffmpeg 流式抽取音轨中...",
+                            "progress": 5,
+                            "whisper_model": whisper_model,
+                        }
+                    )
+                    wav_path = Path(tmpdir) / f"{uuid.uuid4().hex[:10]}.wav"
+                    self._extract_audio_wav(stream_src, wav_path)
 
                 # 2. Build dynamic glossary & submit to Mac Worker
                 glossary = core.build_job_glossary(
@@ -1063,6 +1168,7 @@ class EmbySubRefiner(_PluginBase):
                     "context_window": self._context_window,
                     "max_retries": self._max_retries,
                     "vad_threshold": self._vad_threshold,
+                    "enable_checkpoint": self._enable_checkpoint,
                     "number": nfo_meta.get("number", ""),
                     "title_zh": title,
                     "actors": nfo_meta.get("actors", []),
@@ -1093,6 +1199,12 @@ class EmbySubRefiner(_PluginBase):
                     )
                 if resp.status_code not in (200, 202):
                     raise RuntimeError(f"Worker 提交失败: HTTP {resp.status_code} {resp.text[:200]}")
+
+            if on_submitted_cb is not None:
+                try:
+                    on_submitted_cb()
+                except Exception as exc:
+                    logger.warning(f"【EmbySubRefiner】预抽回调触发异常: {exc}")
 
             # 3. Poll Worker until completion
             poll_url = f"{self._worker_url}/jobs/{job_id}"
