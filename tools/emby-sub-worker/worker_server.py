@@ -187,6 +187,14 @@ def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
     return max(lo, min(hi, n))
 
 
+def _clamp_float(val: Any, default: float, lo: float, hi: float) -> float:
+    try:
+        x = float(val)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, x))
+
+
 def is_lan_url(url: str) -> bool:
     """Return True if URL targets localhost, .local, or a private RFC1918/loopback IP."""
     try:
@@ -626,6 +634,7 @@ class WorkerState:
             "batch_size": _clamp_int(meta.get("batch_size"), BATCH_SIZE, 1, 50),
             "context_window": _clamp_int(meta.get("context_window"), CONTEXT_LINES, 0, 10),
             "max_retries": _clamp_int(meta.get("max_retries"), 3, 0, 10),
+            "vad_threshold": _clamp_float(meta.get("vad_threshold"), 0.20, 0.0, 0.9),
             "number": str(meta.get("number") or ""),
             "title_zh": str(meta.get("title_zh") or ""),
             "actors": list(meta.get("actors") or []),
@@ -766,16 +775,18 @@ class WorkerState:
             batch_size = int(job.get("batch_size", BATCH_SIZE))
             context_window = int(job.get("context_window", CONTEXT_LINES))
             max_retries = int(job.get("max_retries", 3))
+            vad_threshold = float(job.get("vad_threshold", 0.20))
             glossary = list(job["glossary"])
             number = job["number"]
             self.current_job_id = job_id
 
         log.info(
-            "[%s] Starting job %s (whisper=%s, lang=%s, custom_llm=%s, batch=%d, ctx=%d, retries=%d, glossary=%d)",
+            "[%s] Starting job %s (whisper=%s, lang=%s, vad=%.2f, custom_llm=%s, batch=%d, ctx=%d, retries=%d, glossary=%d)",
             job_id,
             number,
             whisper_model,
             source_language,
+            vad_threshold,
             bool(custom_api_url),
             batch_size,
             context_window,
@@ -799,19 +810,22 @@ class WorkerState:
             lang_label = "自动检测" if whisper_lang_arg is None else whisper_lang_arg
             try:
                 self.update(job_id, stage=f"Whisper ({whisper_model}/{lang_label}) 听写字幕中...", progress=5)
-                seg_iter, info = model.transcribe(
-                    audio_path,
-                    language=whisper_lang_arg,
-                    beam_size=5,
-                    vad_filter=True,
-                    vad_parameters={
-                        "threshold": 0.35,
+                tx_kwargs: Dict[str, Any] = {
+                    "language": whisper_lang_arg,
+                    "beam_size": 5,
+                    "condition_on_previous_text": False,
+                    "no_speech_threshold": 0.65,
+                }
+                if vad_threshold <= 0.0:
+                    tx_kwargs["vad_filter"] = False
+                else:
+                    tx_kwargs["vad_filter"] = True
+                    tx_kwargs["vad_parameters"] = {
+                        "threshold": vad_threshold,
                         "min_silence_duration_ms": 700,
                         "speech_pad_ms": 300,
-                    },
-                    condition_on_previous_text=False,
-                    no_speech_threshold=0.65,
-                )
+                    }
+                seg_iter, info = model.transcribe(audio_path, **tx_kwargs)
                 detected_lang = str(getattr(info, "language", "") or whisper_lang_arg or "ja").lower()
                 self.update(job_id, detected_language=detected_lang)
                 duration = max(1.0, float(getattr(info, "duration", 1.0) or 1.0))

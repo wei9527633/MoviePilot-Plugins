@@ -255,6 +255,19 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
                 ),
                 md=4,
             ),
+            _col(_switch("audio_normalize", "人声动态增益归一化（推荐）", "ffmpeg 提取音轨时自动拉平轻声/耳语对白音量，大幅减少 VAD 漏切"), md=6),
+            _col(
+                _node(
+                    "VTextField",
+                    model="vad_threshold",
+                    label="VAD 静音过滤阈值（0.0–0.9）",
+                    type="number",
+                    step="0.05",
+                    hint="默认 0.20（越低越不易漏轻声台词，填 0 表示关闭 VAD）",
+                    persistentHint=True,
+                ),
+                md=6,
+            ),
             _col(_switch("use_glossary", "启用术语表与词典（推荐）", "自动复用 JavOrganizer 内置词典与离线女优库，按台词动态注入"), md=12),
             _col(
                 _node(

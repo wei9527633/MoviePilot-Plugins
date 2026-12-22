@@ -74,7 +74,7 @@ class EmbySubRefiner(_PluginBase):
     plugin_name = "精翻字幕助手"
     plugin_desc = "监听 Emby 收藏影片，调用局域网 Whisper + Sakura 词典精翻 .chs.srt、补打中字角标、整目录迁移并刷新 Emby。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png"
-    plugin_version = "1.2.1"
+    plugin_version = "1.2.2"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "embysubrefiner_"
@@ -101,6 +101,8 @@ class EmbySubRefiner(_PluginBase):
         self._batch_size = 12
         self._context_window = 3
         self._max_retries = 3
+        self._audio_normalize = True
+        self._vad_threshold = 0.2
         self._manual_paths = ""
         self._use_glossary = True
         self._custom_glossary = ""
@@ -135,6 +137,9 @@ class EmbySubRefiner(_PluginBase):
             self._batch_size = core.clamp_int(config.get("batch_size"), 12, 1, 50)
             self._context_window = core.clamp_int(config.get("context_window"), 3, 0, 10)
             self._max_retries = core.clamp_int(config.get("max_retries"), 3, 0, 10)
+            self._audio_normalize = bool(config.get("audio_normalize", True))
+            raw_vad = config.get("vad_threshold")
+            self._vad_threshold = 0.2 if raw_vad in (None, "") else core.clamp_float(raw_vad, 0.2, 0.0, 0.9)
             self._manual_paths = str(config.get("manual_paths") or "")
             self._use_glossary = bool(config.get("use_glossary", True))
             self._custom_glossary = str(config.get("custom_glossary") or "")
@@ -268,6 +273,8 @@ class EmbySubRefiner(_PluginBase):
             "batch_size": 12,
             "context_window": 3,
             "max_retries": 3,
+            "audio_normalize": True,
+            "vad_threshold": 0.2,
             "use_glossary": True,
             "custom_glossary": "",
             "add_sub_badge": True,
@@ -544,6 +551,10 @@ class EmbySubRefiner(_PluginBase):
             "-i",
             src_url_or_path,
             "-vn",
+        ]
+        if self._audio_normalize:
+            cmd.extend(["-af", "highpass=f=80,dynaudnorm=f=150:g=15:p=0.9"])
+        cmd.extend([
             "-ac",
             "1",
             "-ar",
@@ -551,7 +562,7 @@ class EmbySubRefiner(_PluginBase):
             "-c:a",
             "pcm_s16le",
             str(out_wav),
-        ]
+        ])
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
         if res.returncode != 0 or not out_wav.is_file() or out_wav.stat().st_size < 1024:
             err = (res.stderr or "").strip()[:300]
@@ -728,6 +739,7 @@ class EmbySubRefiner(_PluginBase):
                     "batch_size": self._batch_size,
                     "context_window": self._context_window,
                     "max_retries": self._max_retries,
+                    "vad_threshold": self._vad_threshold,
                     "number": nfo_meta.get("number", ""),
                     "title_zh": title,
                     "actors": nfo_meta.get("actors", []),

@@ -213,6 +213,10 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         self.assertEqual(core.clamp_int("15", 12, 1, 50), 15)
         self.assertEqual(core.clamp_int("999", 12, 1, 50), 50)
         self.assertEqual(core.clamp_int("bad", 3, 0, 10), 3)
+        self.assertAlmostEqual(core.clamp_float("0.2", 0.2, 0.0, 0.9), 0.2)
+        self.assertAlmostEqual(core.clamp_float("2.5", 0.2, 0.0, 0.9), 0.9)
+        self.assertAlmostEqual(core.clamp_float("-1", 0.2, 0.0, 0.9), 0.0)
+        self.assertAlmostEqual(core.clamp_float("bad", 0.2, 0.0, 0.9), 0.2)
         self.assertEqual(core.normalize_source_language("AUTO"), "auto")
         self.assertEqual(core.normalize_source_language("   "), "ja")
 

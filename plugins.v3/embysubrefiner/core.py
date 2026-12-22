@@ -26,6 +26,15 @@ def clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
     return max(lo, min(hi, n))
 
 
+def clamp_float(val: Any, default: float, lo: float, hi: float) -> float:
+    """Safely convert val to float and clamp between [lo, hi]."""
+    try:
+        x = float(val)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, x))
+
+
 def normalize_source_language(raw: Any, default: str = "ja") -> str:
     """Normalize ASR source language code (`ja` default, or `auto`, `en`, `ko`, etc.)."""
     s = str(raw or "").strip().lower()
