@@ -1,0 +1,858 @@
+#!/usr/bin/env python3
+"""Standalone subtitle transcription & LLM translation worker (HTTP API).
+
+Designed to run on a LAN PC / Mac / Linux GPU host paired with the MoviePilot v3
+`EmbySubRefiner` plugin. Supports:
+- Any preset or custom HuggingFace faster-whisper model ID
+- Configurable device / compute_type (`WHISPER_DEVICE=cpu|cuda`, `WHISPER_COMPUTE_TYPE=int8|float16`)
+- Time-sliced memory execution: Whisper runs and unloads before LLM translation starts
+- Per-job custom OpenAI-compatible translation API (`translate_api_url`, `translate_api_key`, `translate_model`)
+  OR default local Sakura / llama-server (with optional auto-start / auto-stop via `SAKURA_START_SCRIPT`).
+"""
+
+from __future__ import annotations
+
+import base64
+import gc
+import json
+import logging
+import os
+import re
+import signal
+import socketserver
+import subprocess
+import threading
+import time
+import urllib.request
+import uuid
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Deque, Dict, List, Optional, Tuple
+
+BASE_DIR = Path(__file__).resolve().parent
+TMP_DIR = BASE_DIR / "tmp"
+LOG_DIR = BASE_DIR / "logs"
+TMP_DIR.mkdir(parents=True, exist_ok=True)
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+
+HOST = os.environ.get("SUB_WORKER_HOST", "0.0.0.0")
+PORT = int(os.environ.get("SUB_WORKER_PORT", "8081"))
+DEFAULT_TRANSLATE_URL = os.environ.get("SAKURA_URL", "http://127.0.0.1:8080").rstrip("/")
+DEFAULT_TRANSLATE_MODEL = os.environ.get("SAKURA_MODEL", "Sakura-GalTransl-14B-v3.8")
+DEFAULT_TRANSLATE_API_KEY = os.environ.get("SAKURA_API_KEY", "").strip()
+SAKURA_START_SCRIPT = os.environ.get("SAKURA_START_SCRIPT", "").strip()
+SAKURA_STOP_GRACE_SEC = int(os.environ.get("SAKURA_STOP_GRACE_SEC", "15"))
+
+WHISPER_DEVICE = os.environ.get("WHISPER_DEVICE", "cpu").strip() or "cpu"
+WHISPER_COMPUTE_TYPE = os.environ.get("WHISPER_COMPUTE_TYPE", "int8").strip() or "int8"
+CPU_THREADS = max(2, int(os.environ.get("WHISPER_CPU_THREADS", "6")))
+PRESET_WHISPER_MODELS = ["small", "large-v3-turbo", "medium", "large-v3"]
+BATCH_SIZE = 12
+CONTEXT_LINES = 3
+MAX_GLOSSARY_PER_BATCH = 20
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    handlers=[logging.StreamHandler()],
+)
+log = logging.getLogger("sub_worker")
+
+_HALLUCINATION_RE = re.compile(
+    r"^(?:ご視聴ありがとう(?:ございました|います)|チャンネル登録.*|高評価.*|"
+    r"字幕(?:制作|提供|作成).*|サブタイトル.*|エンディング.*|"
+    r"おやすみなさい|それではまた|次の動画で.*|見てくれてありがとう.*|"
+    r"[♪♫★☆・。.、，,!！?？\-―—~〜\s]+)$"
+)
+_KANA_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff]")
+_CHINESE_RE = re.compile(r"[\u4e00-\u9fff]")
+_REPEAT_CHUNK_RE = re.compile(r"(.{2,12}?)\1{4,}")
+_LINE_PREFIX_RE = re.compile(r"^\s*(?:\[\d+\]|\d+[.)、])\s*")
+
+
+def normalize_chat_completions_url(api_url: str) -> str:
+    """Normalize base URL to an OpenAI-compatible /chat/completions endpoint."""
+    u = str(api_url or "").strip().rstrip("/")
+    if not u:
+        return ""
+    if u.endswith("/chat/completions"):
+        return u
+    if u.endswith("/v1") or u.endswith("/openai"):
+        return f"{u}/chat/completions"
+    return f"{u}/v1/chat/completions"
+
+
+def fmt_srt_time(seconds: float) -> str:
+    ms_total = max(0, int(round(seconds * 1000.0)))
+    hrs, rem = divmod(ms_total, 3600000)
+    mins, rem = divmod(rem, 60000)
+    secs, ms = divmod(rem, 1000)
+    return f"{hrs:02d}:{mins:02d}:{secs:02d},{ms:03d}"
+
+
+def build_srt(segments: List[Dict[str, Any]], text_key: str = "text") -> str:
+    blocks: List[str] = []
+    idx = 0
+    for seg in segments:
+        txt = str(seg.get(text_key) or "").strip()
+        if not txt:
+            continue
+        idx += 1
+        start = fmt_srt_time(float(seg.get("start", 0.0)))
+        end = fmt_srt_time(max(float(seg.get("end", 0.0)), float(seg.get("start", 0.0)) + 0.3))
+        blocks.append(f"{idx}\n{start} --> {end}\n{txt}")
+    return "\n\n".join(blocks) + ("\n" if blocks else "")
+
+
+def is_hallucination(text: str) -> bool:
+    s = (text or "").strip()
+    if not s:
+        return True
+    if _HALLUCINATION_RE.match(s):
+        return True
+    if _REPEAT_CHUNK_RE.search(s):
+        return True
+    return False
+
+
+def filter_segments(raw_segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    cleaned: List[Dict[str, Any]] = []
+    prev_norm = ""
+    repeat_cnt = 0
+    for seg in raw_segments:
+        txt = str(seg.get("text") or "").strip()
+        if is_hallucination(txt):
+            continue
+        norm = re.sub(r"\s+", "", txt)
+        if norm == prev_norm:
+            repeat_cnt += 1
+            if repeat_cnt >= 3:
+                continue
+        else:
+            prev_norm = norm
+            repeat_cnt = 0
+        cleaned.append(
+            {
+                "start": float(seg.get("start", 0.0)),
+                "end": float(seg.get("end", 0.0)),
+                "jp": txt,
+                "zh": "",
+            }
+        )
+    return cleaned
+
+
+def _http_json(
+    url: str,
+    method: str = "GET",
+    payload: Optional[Dict[str, Any]] = None,
+    api_key: str = "",
+    timeout: float = 120.0,
+) -> Dict[str, Any]:
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    headers: Dict[str, str] = {}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw) if raw.strip() else {}
+
+
+def is_default_llm_healthy(timeout: float = 2.0) -> bool:
+    try:
+        req = urllib.request.Request(f"{DEFAULT_TRANSLATE_URL}/health", method="GET")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout) as resp:
+            return 200 <= resp.status < 300
+    except Exception:
+        return False
+
+
+def normalize_glossary(raw_glossary: Any) -> List[Tuple[str, str, str]]:
+    out: List[Tuple[str, str, str]] = []
+    seen = set()
+    if not isinstance(raw_glossary, list):
+        return out
+    for item in raw_glossary:
+        jp = zh = note = ""
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            jp = str(item[0] or "").strip()
+            zh = str(item[1] or "").strip()
+            note = str(item[2] or "").strip() if len(item) >= 3 else ""
+        elif isinstance(item, dict):
+            jp = str(item.get("src") or item.get("jp") or "").strip()
+            zh = str(item.get("dst") or item.get("zh") or "").strip()
+            note = str(item.get("note") or item.get("info") or "").strip()
+        if not jp or not zh or jp in seen:
+            continue
+        seen.add(jp)
+        out.append((jp, zh, note))
+    out.sort(key=lambda x: len(x[0]), reverse=True)
+    return out
+
+
+def match_batch_glossary(
+    lines: List[str],
+    glossary: List[Tuple[str, str, str]],
+    limit: int = MAX_GLOSSARY_PER_BATCH,
+) -> List[Tuple[str, str, str]]:
+    if not glossary or not lines:
+        return []
+    joined = "\n".join(lines)
+    matched: List[Tuple[str, str, str]] = []
+    for jp, zh, note in glossary:
+        if jp in joined:
+            matched.append((jp, zh, note))
+            if len(matched) >= limit:
+                break
+    return matched
+
+
+def format_glossary(entries: List[Tuple[str, str, str]]) -> str:
+    if not entries:
+        return ""
+    return "\n".join(f"{jp}->{zh} #{note}" if note else f"{jp}->{zh}" for jp, zh, note in entries)
+
+
+def needs_retry_translation(jp: str, zh: str) -> bool:
+    z = (zh or "").strip()
+    if not z:
+        return True
+    if _REPEAT_CHUNK_RE.search(z):
+        return True
+    if _KANA_RE.search(jp):
+        kana_cnt = len(_KANA_RE.findall(z))
+        zh_cnt = len(_CHINESE_RE.findall(z))
+        if kana_cnt >= 3 and kana_cnt > zh_cnt:
+            return True
+    return False
+
+
+def collapse_repeats(text: str) -> str:
+    if not text:
+        return text
+    return _REPEAT_CHUNK_RE.sub(lambda m: m.group(1) * 2, text).strip()
+
+
+def clean_model_lines(raw_text: str) -> List[str]:
+    lines = [ln.strip() for ln in (raw_text or "").splitlines() if ln.strip()]
+    cleaned = [_LINE_PREFIX_RE.sub("", ln).strip() for ln in lines]
+    return [ln for ln in cleaned if ln]
+
+
+class ManagedLLMManager:
+    """Optionally starts & stops a local llama-server via SAKURA_START_SCRIPT."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: Optional[subprocess.Popen] = None
+        self._started_by_worker = False
+
+    def ensure_running(self, timeout_sec: int = 120, cancel_event: Optional[threading.Event] = None) -> None:
+        with self._lock:
+            if is_default_llm_healthy(timeout=2.0):
+                log.info("Default LLM server already running at %s", DEFAULT_TRANSLATE_URL)
+                return
+            if not SAKURA_START_SCRIPT:
+                raise RuntimeError(
+                    f"Default LLM server unreachable at {DEFAULT_TRANSLATE_URL} and SAKURA_START_SCRIPT is not set"
+                )
+            script = Path(SAKURA_START_SCRIPT)
+            if not script.is_file():
+                raise RuntimeError(f"LLM start script not found: {script}")
+            log.info("Starting local LLM via %s ...", script)
+            log_file = open(LOG_DIR / "llm_managed.log", "ab")
+            self._proc = subprocess.Popen(
+                ["/bin/bash", str(script)],
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                cwd=str(script.parent),
+            )
+            self._started_by_worker = True
+
+        deadline = time.time() + timeout_sec
+        while time.time() < deadline:
+            if cancel_event and cancel_event.is_set():
+                raise RuntimeError("Job cancelled while starting local LLM")
+            if is_default_llm_healthy(timeout=2.0):
+                log.info("Local LLM server is ready.")
+                return
+            with self._lock:
+                if self._proc and self._proc.poll() is not None:
+                    raise RuntimeError(f"Local LLM exited unexpectedly with code {self._proc.returncode}")
+            time.sleep(2.0)
+        raise RuntimeError(f"Local LLM server did not become healthy within {timeout_sec}s")
+
+    def stop_if_owned(self) -> bool:
+        with self._lock:
+            if not self._started_by_worker or self._proc is None:
+                return False
+            proc = self._proc
+            self._proc = None
+            self._started_by_worker = False
+
+        if proc.poll() is not None:
+            return False
+        log.info("Queue empty; stopping worker-started LLM (pid=%s) to free memory...", proc.pid)
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except ProcessLookupError:
+            return True
+        except Exception as exc:
+            log.warning("SIGTERM local LLM failed: %s", exc)
+        for _ in range(15):
+            if proc.poll() is not None:
+                log.info("Local LLM stopped cleanly.")
+                return True
+            time.sleep(0.5)
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:
+            pass
+        return True
+
+    @property
+    def started_by_worker(self) -> bool:
+        with self._lock:
+            return self._started_by_worker
+
+
+def translate_chat_call(
+    endpoint_url: str,
+    model_name: str,
+    api_key: str,
+    lines: List[str],
+    prev_zh: List[str],
+    glossary_entries: List[Tuple[str, str, str]],
+    temperature: float = 0.3,
+    frequency_penalty: float = 0.05,
+) -> str:
+    sys_prompt = (
+        "你是一个专业的日译中字幕翻译模型，能够结合上下文将日文口语流畅自然地翻译成简体中文，"
+        "正确使用人称代词，不擅自添加原文中没有的内容。"
+        "请严格保持输出行数与输入行数一致，每行对应翻译，不要添加序号或多余解释。"
+    )
+    user_parts: List[str] = []
+    gloss_str = format_glossary(glossary_entries)
+    if gloss_str:
+        user_parts.append(f"根据以下术语表（可以为空）：\n{gloss_str}\n")
+    if prev_zh:
+        ctx_text = "\n".join(prev_zh[-CONTEXT_LINES:])
+        user_parts.append(f"前文参考（不要输出前文）：\n{ctx_text}\n")
+    jp_block = "\n".join(lines)
+    user_parts.append(f"将下面的日文文本翻译成中文：\n{jp_block}")
+
+    payload = {
+        "model": model_name,
+        "messages": [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": "\n".join(user_parts)},
+        ],
+        "temperature": temperature,
+        "top_p": 0.8,
+        "frequency_penalty": frequency_penalty,
+        "max_tokens": min(1536, max(192, len(jp_block) * 3 + 128)),
+    }
+    resp = _http_json(endpoint_url, method="POST", payload=payload, api_key=api_key, timeout=120.0)
+    choices = resp.get("choices") or []
+    if not choices:
+        raise RuntimeError("Empty LLM response choices")
+    return str((choices[0].get("message") or {}).get("content") or "").strip()
+
+
+def translate_batch_aligned(
+    endpoint_url: str,
+    model_name: str,
+    api_key: str,
+    lines: List[str],
+    prev_zh: List[str],
+    glossary: List[Tuple[str, str, str]],
+) -> List[str]:
+    if not lines:
+        return []
+    matched = match_batch_glossary(lines, glossary)
+    raw = translate_chat_call(endpoint_url, model_name, api_key, lines, prev_zh, matched)
+    out = clean_model_lines(raw)
+
+    if len(out) != len(lines):
+        if len(lines) == 1:
+            out = [out[0] if out else lines[0]]
+        else:
+            mid = len(lines) // 2
+            left = translate_batch_aligned(endpoint_url, model_name, api_key, lines[:mid], prev_zh, glossary)
+            right = translate_batch_aligned(endpoint_url, model_name, api_key, lines[mid:], prev_zh + left, glossary)
+            return left + right
+
+    final: List[str] = []
+    for jp, zh in zip(lines, out):
+        zh_clean = collapse_repeats(zh)
+        if needs_retry_translation(jp, zh_clean):
+            try:
+                single_gloss = match_batch_glossary([jp], glossary, limit=8)
+                retry_raw = translate_chat_call(
+                    endpoint_url,
+                    model_name,
+                    api_key,
+                    [jp],
+                    (prev_zh + final)[-CONTEXT_LINES:],
+                    single_gloss,
+                    temperature=0.2,
+                    frequency_penalty=0.25,
+                )
+                retry_lines = clean_model_lines(retry_raw)
+                if retry_lines:
+                    cand = collapse_repeats(retry_lines[0])
+                    if cand and not _REPEAT_CHUNK_RE.search(cand):
+                        zh_clean = cand
+            except Exception as exc:
+                log.warning("Single-line retry failed: %s", exc)
+        final.append(zh_clean)
+    return final
+
+
+class WorkerState:
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.start_time = time.time()
+        self.queue: Deque[str] = deque()
+        self.jobs: Dict[str, Dict[str, Any]] = {}
+        self.cancel_events: Dict[str, threading.Event] = {}
+        self.current_job_id: Optional[str] = None
+        self.wakeup = threading.Event()
+        self.llm = ManagedLLMManager()
+        self.shutdown_event = threading.Event()
+
+    def enqueue(self, job_id: str, audio_path: Path, meta: Dict[str, Any]) -> Dict[str, Any]:
+        whisper_model = str(meta.get("whisper_model") or "small").strip() or "small"
+        job = {
+            "job_id": job_id,
+            "status": "queued",
+            "stage": "排队等待中",
+            "progress": 0,
+            "whisper_model": whisper_model,
+            "translate_api_url": str(meta.get("translate_api_url") or "").strip(),
+            "translate_api_key": str(meta.get("translate_api_key") or "").strip(),
+            "translate_model": str(meta.get("translate_model") or "").strip(),
+            "number": str(meta.get("number") or ""),
+            "title_zh": str(meta.get("title_zh") or ""),
+            "actors": list(meta.get("actors") or []),
+            "glossary": normalize_glossary(meta.get("glossary") or []),
+            "audio_path": str(audio_path),
+            "segments": 0,
+            "whisper_sec": 0.0,
+            "translate_sec": 0.0,
+            "error": "",
+            "srt_text": "",
+            "jp_srt_text": "",
+            "created_at": time.time(),
+            "updated_at": time.time(),
+            "finished_at": 0.0,
+        }
+        with self.lock:
+            self.jobs[job_id] = job
+            self.cancel_events[job_id] = threading.Event()
+            self.queue.append(job_id)
+            self._prune_old_jobs()
+        self.wakeup.set()
+        return self.public_job(job_id)  # type: ignore
+
+    def _prune_old_jobs(self) -> None:
+        cutoff = time.time() - 6 * 3600
+        finished_ids = [jid for jid, j in self.jobs.items() if j["status"] in ("done", "error", "cancelled")]
+        if len(finished_ids) <= 20:
+            return
+        finished_ids.sort(key=lambda jid: self.jobs[jid].get("finished_at", 0.0))
+        for jid in finished_ids[:-20]:
+            if self.jobs[jid].get("finished_at", 0.0) < cutoff or len(finished_ids) > 40:
+                self.jobs.pop(jid, None)
+                self.cancel_events.pop(jid, None)
+
+    def public_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+        with self.lock:
+            j = self.jobs.get(job_id)
+            if not j:
+                return None
+            return {
+                "job_id": j["job_id"],
+                "status": j["status"],
+                "stage": j["stage"],
+                "progress": int(j["progress"]),
+                "whisper_model": j["whisper_model"],
+                "translate_model": j["translate_model"] or DEFAULT_TRANSLATE_MODEL,
+                "number": j["number"],
+                "title_zh": j["title_zh"],
+                "segments": j["segments"],
+                "whisper_sec": round(float(j["whisper_sec"]), 1),
+                "translate_sec": round(float(j["translate_sec"]), 1),
+                "error": j["error"],
+                "srt_text": j["srt_text"],
+                "jp_srt_text": j["jp_srt_text"],
+                "created_at": j["created_at"],
+                "updated_at": j["updated_at"],
+                "finished_at": j["finished_at"],
+            }
+
+    def update(self, job_id: str, **kwargs: Any) -> None:
+        with self.lock:
+            j = self.jobs.get(job_id)
+            if not j:
+                return
+            j.update(kwargs)
+            j["updated_at"] = time.time()
+
+    def cancel(self, job_id: str) -> bool:
+        with self.lock:
+            if job_id not in self.jobs:
+                return False
+            ev = self.cancel_events.get(job_id)
+            if ev:
+                ev.set()
+            j = self.jobs[job_id]
+            if j["status"] == "queued":
+                j["status"] = "cancelled"
+                j["stage"] = "已取消"
+                j["finished_at"] = time.time()
+                self._cleanup_audio(j.get("audio_path", ""))
+            return True
+
+    def health(self) -> Dict[str, Any]:
+        with self.lock:
+            cur = None
+            if self.current_job_id and self.current_job_id in self.jobs:
+                cj = self.jobs[self.current_job_id]
+                cur = {
+                    "job_id": cj["job_id"],
+                    "number": cj["number"],
+                    "title_zh": cj["title_zh"],
+                    "status": cj["status"],
+                    "stage": cj["stage"],
+                    "progress": int(cj["progress"]),
+                    "whisper_model": cj["whisper_model"],
+                    "translate_model": cj["translate_model"] or DEFAULT_TRANSLATE_MODEL,
+                }
+            q_size = sum(1 for jid in self.queue if self.jobs.get(jid, {}).get("status") == "queued")
+            busy = self.current_job_id is not None
+        return {
+            "ok": True,
+            "busy": busy,
+            "queue_size": q_size,
+            "current_job": cur,
+            "sakura_running": is_default_llm_healthy(timeout=1.5),
+            "whisper_models": PRESET_WHISPER_MODELS,
+            "custom_models_supported": True,
+            "default_translate_model": DEFAULT_TRANSLATE_MODEL,
+            "uptime_sec": int(time.time() - self.start_time),
+        }
+
+    @staticmethod
+    def _cleanup_audio(path_str: str) -> None:
+        if not path_str:
+            return
+        try:
+            p = Path(path_str)
+            if p.exists():
+                p.unlink()
+        except Exception:
+            pass
+
+    def _run_job(self, job_id: str) -> None:
+        with self.lock:
+            job = self.jobs.get(job_id)
+            cancel_ev = self.cancel_events.get(job_id)
+            if not job or job["status"] == "cancelled":
+                return
+            audio_path = job["audio_path"]
+            whisper_model = job["whisper_model"]
+            custom_api_url = job["translate_api_url"]
+            custom_api_key = job["translate_api_key"]
+            custom_model = job["translate_model"]
+            glossary = list(job["glossary"])
+            number = job["number"]
+            self.current_job_id = job_id
+
+        log.info(
+            "[%s] Starting job %s (whisper=%s, custom_llm=%s, glossary=%d)",
+            job_id,
+            number,
+            whisper_model,
+            bool(custom_api_url),
+            len(glossary),
+        )
+        try:
+            # --- Stage A: Whisper Transcription ---
+            self.update(job_id, status="transcribing", stage=f"Whisper ({whisper_model}) 加载模型中...", progress=3)
+            t0 = time.time()
+            from faster_whisper import WhisperModel
+
+            kwargs: Dict[str, Any] = {
+                "device": WHISPER_DEVICE,
+                "compute_type": WHISPER_COMPUTE_TYPE,
+            }
+            if WHISPER_DEVICE == "cpu":
+                kwargs["cpu_threads"] = CPU_THREADS
+            model = WhisperModel(whisper_model, **kwargs)
+            try:
+                self.update(job_id, stage=f"Whisper ({whisper_model}) 听写日文字幕中...", progress=5)
+                seg_iter, info = model.transcribe(
+                    audio_path,
+                    language="ja",
+                    beam_size=5,
+                    vad_filter=True,
+                    vad_parameters={"min_silence_duration_ms": 500},
+                    condition_on_previous_text=False,
+                    no_speech_threshold=0.65,
+                )
+                duration = max(1.0, float(getattr(info, "duration", 1.0) or 1.0))
+                raw_segments: List[Dict[str, Any]] = []
+                for seg in seg_iter:
+                    if cancel_ev and cancel_ev.is_set():
+                        raise RuntimeError("cancelled")
+                    raw_segments.append(
+                        {"start": float(seg.start), "end": float(seg.end), "text": str(seg.text or "").strip()}
+                    )
+                    pct = 5 + int(min(1.0, float(seg.end) / duration) * 43)
+                    self.update(job_id, progress=pct, segments=len(raw_segments))
+            finally:
+                del model
+                gc.collect()
+                self._cleanup_audio(audio_path)
+
+            whisper_sec = time.time() - t0
+            segments = filter_segments(raw_segments)
+            log.info("[%s] Whisper finished in %.1fs: raw=%d -> clean=%d", job_id, whisper_sec, len(raw_segments), len(segments))
+            self.update(job_id, whisper_sec=whisper_sec, segments=len(segments), progress=49)
+
+            if not segments:
+                raise RuntimeError("Whisper 未识别到有效日文台词")
+
+            jp_srt = build_srt(segments, text_key="jp")
+
+            # --- Stage B: LLM Translation (custom API or managed default local LLM) ---
+            t1 = time.time()
+            if custom_api_url:
+                endpoint_url = normalize_chat_completions_url(custom_api_url)
+                model_name = custom_model or DEFAULT_TRANSLATE_MODEL
+                api_key = custom_api_key
+                self.update(job_id, status="translating", stage=f"调用自定义模型 {model_name} 精翻中...", progress=50)
+            else:
+                endpoint_url = normalize_chat_completions_url(DEFAULT_TRANSLATE_URL)
+                model_name = custom_model or DEFAULT_TRANSLATE_MODEL
+                api_key = custom_api_key or DEFAULT_TRANSLATE_API_KEY
+                self.update(job_id, status="translating", stage=f"正在按需准备 {model_name}...", progress=50)
+                self.llm.ensure_running(timeout_sec=120, cancel_event=cancel_ev)
+
+            total = len(segments)
+            prev_zh: List[str] = []
+            for start_idx in range(0, total, BATCH_SIZE):
+                if cancel_ev and cancel_ev.is_set():
+                    raise RuntimeError("cancelled")
+                end_idx = min(total, start_idx + BATCH_SIZE)
+                batch_jp = [segments[i]["jp"] for i in range(start_idx, end_idx)]
+                self.update(
+                    job_id,
+                    stage=f"{model_name} 精翻中 ({start_idx + 1}-{end_idx}/{total})",
+                    progress=50 + int((start_idx / total) * 47),
+                )
+                batch_zh = translate_batch_aligned(endpoint_url, model_name, api_key, batch_jp, prev_zh, glossary)
+                for offset, zh_txt in enumerate(batch_zh):
+                    segments[start_idx + offset]["zh"] = zh_txt
+                prev_zh = (prev_zh + batch_zh)[-CONTEXT_LINES:]
+
+            translate_sec = time.time() - t1
+            zh_srt = build_srt(segments, text_key="zh")
+            log.info("[%s] Translation finished in %.1fs (%d segments, model=%s)", job_id, translate_sec, len(segments), model_name)
+            self.update(
+                job_id,
+                status="done",
+                stage="精翻完成",
+                progress=100,
+                translate_sec=translate_sec,
+                srt_text=zh_srt,
+                jp_srt_text=jp_srt,
+                finished_at=time.time(),
+            )
+        except Exception as exc:
+            err_msg = str(exc)
+            status = "cancelled" if err_msg == "cancelled" else "error"
+            log.error("[%s] Job %s: %s", job_id, status, err_msg)
+            self._cleanup_audio(audio_path)
+            self.update(
+                job_id,
+                status=status,
+                stage="已取消" if status == "cancelled" else f"失败: {err_msg[:80]}",
+                error="" if status == "cancelled" else err_msg,
+                finished_at=time.time(),
+            )
+        finally:
+            with self.lock:
+                self.current_job_id = None
+
+    def worker_loop(self) -> None:
+        log.info("SubWorker background loop started (device=%s, compute=%s).", WHISPER_DEVICE, WHISPER_COMPUTE_TYPE)
+        while not self.shutdown_event.is_set():
+            next_id: Optional[str] = None
+            with self.lock:
+                while self.queue:
+                    cand = self.queue.popleft()
+                    if self.jobs.get(cand, {}).get("status") == "queued":
+                        next_id = cand
+                        break
+            if next_id:
+                self._run_job(next_id)
+                continue
+
+            if self.llm.started_by_worker:
+                self.wakeup.wait(timeout=SAKURA_STOP_GRACE_SEC)
+                self.wakeup.clear()
+                with self.lock:
+                    has_more = any(self.jobs.get(jid, {}).get("status") == "queued" for jid in self.queue)
+                if not has_more:
+                    self.llm.stop_if_owned()
+            else:
+                self.wakeup.wait(timeout=5.0)
+                self.wakeup.clear()
+
+
+STATE = WorkerState()
+
+
+class SubWorkerHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        if args and isinstance(args[0], str) and ("/health" in args[0] or args[0].startswith("GET /jobs/")):
+            return
+        log.info("%s - %s", self.client_address[0], format % args)
+
+    def _send_json(self, code: int, obj: Dict[str, Any]) -> None:
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        path = self.path.split("?", 1)[0].rstrip("/")
+        if path == "/health" or path == "":
+            self._send_json(200, STATE.health())
+            return
+        if path.startswith("/jobs/"):
+            job_id = path[len("/jobs/"):].strip()
+            info = STATE.public_job(job_id)
+            if not info:
+                self._send_json(404, {"ok": False, "error": "job not found"})
+                return
+            self._send_json(200, {"ok": True, **info})
+            return
+        self._send_json(404, {"ok": False, "error": "not found"})
+
+    def do_POST(self) -> None:
+        path = self.path.split("?", 1)[0].rstrip("/")
+        if path.startswith("/jobs/") and path.endswith("/cancel"):
+            job_id = path[len("/jobs/"):-len("/cancel")].strip("/")
+            ok = STATE.cancel(job_id)
+            self._send_json(200 if ok else 404, {"ok": ok, "job_id": job_id})
+            return
+
+        if path != "/jobs":
+            self._send_json(404, {"ok": False, "error": "not found"})
+            return
+
+        try:
+            content_len = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            self._send_json(400, {"ok": False, "error": "invalid Content-Length"})
+            return
+        if content_len <= 0:
+            self._send_json(400, {"ok": False, "error": "empty body"})
+            return
+        if content_len > 1024 * 1024 * 1024:
+            self._send_json(413, {"ok": False, "error": "audio file too large"})
+            return
+
+        content_type = (self.headers.get("Content-Type") or "").lower()
+        meta: Dict[str, Any] = {}
+        meta_b64 = self.headers.get("X-Job-Meta") or ""
+        if meta_b64:
+            try:
+                meta = json.loads(base64.b64decode(meta_b64).decode("utf-8"))
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": f"invalid X-Job-Meta: {exc}"})
+                return
+
+        job_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(meta.get("job_id") or "")) or uuid.uuid4().hex[:12]
+        audio_path = TMP_DIR / f"{job_id}.wav"
+
+        if "application/json" in content_type:
+            raw = self.rfile.read(content_len)
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": f"invalid json: {exc}"})
+                return
+            meta.update({k: v for k, v in body.items() if k not in ("audio_b64", "audio_path")})
+            if body.get("audio_b64"):
+                audio_path.write_bytes(base64.b64decode(body["audio_b64"]))
+            elif body.get("audio_path") and Path(body["audio_path"]).is_file():
+                import shutil
+
+                shutil.copy2(body["audio_path"], audio_path)
+            else:
+                self._send_json(400, {"ok": False, "error": "missing audio_b64 or audio_path"})
+                return
+        else:
+            remaining = content_len
+            with open(audio_path, "wb") as f:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    remaining -= len(chunk)
+            if remaining > 0:
+                audio_path.unlink(missing_ok=True)
+                self._send_json(400, {"ok": False, "error": "incomplete upload"})
+                return
+
+        info = STATE.enqueue(job_id, audio_path, meta)
+        self._send_json(202, {"ok": True, "job_id": job_id, "job": info})
+
+
+class FastThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
+
+
+def main() -> None:
+    worker_thread = threading.Thread(target=STATE.worker_loop, daemon=True)
+    worker_thread.start()
+
+    server = FastThreadingHTTPServer((HOST, PORT), SubWorkerHandler)
+    log.info("SubWorker HTTP server listening on http://%s:%d", HOST, PORT)
+
+    def _handle_signal(signum: int, _frame: Any) -> None:
+        log.info("Received signal %s, shutting down...", signum)
+        STATE.shutdown_event.set()
+        STATE.wakeup.set()
+        STATE.llm.stop_if_owned()
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

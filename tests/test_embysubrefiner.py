@@ -136,6 +136,79 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         self.assertFalse(core.should_process_favorite(item, ["/media/av"], {"101"}, set()))
         self.assertFalse(core.should_process_favorite(item, ["/media/av"], set(), {"101"}))
 
+    def test_custom_whisper_and_translate_url_norm(self) -> None:
+        self.assertEqual(core.normalize_whisper_model("large-v3-turbo"), "large-v3-turbo")
+        self.assertEqual(core.normalize_whisper_model("kotoba-tech/kotoba-whisper-v2.0-faster"), "kotoba-tech/kotoba-whisper-v2.0-faster")
+        self.assertEqual(core.normalize_whisper_model("   "), "small")
+
+        self.assertEqual(
+            core.normalize_chat_completions_url("http://127.0.0.1:11434/v1"),
+            "http://127.0.0.1:11434/v1/chat/completions",
+        )
+        self.assertEqual(
+            core.normalize_chat_completions_url("https://api.deepseek.com"),
+            "https://api.deepseek.com/v1/chat/completions",
+        )
+        self.assertEqual(
+            core.normalize_chat_completions_url("http://127.0.0.1:8080/v1/chat/completions"),
+            "http://127.0.0.1:8080/v1/chat/completions",
+        )
+
+    def test_overrides_json_takes_priority_over_dict_pack(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "dict_pack.db"
+            conn = sqlite3.connect(str(db_path))
+            conn.execute("CREATE TABLE sec_actresses (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID")
+            k = hashlib.sha256("桜空もも".encode("utf-8")).hexdigest()
+            conn.execute("INSERT INTO sec_actresses (k, v) VALUES (?, ?)", (k, "樱空百百"))
+            conn.commit()
+            conn.close()
+
+            ov_path = Path(td) / "overrides.json"
+            ov_path.write_text(
+                json.dumps({"actresses": {"桜空もも": "樱空桃"}}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            gloss = core.build_job_glossary(
+                nfo_meta={"actors": ["桜空もも"]},
+                use_jav_dict=True,
+                dict_db_paths=[db_path],
+            )
+            pairs = {g[0]: g[1] for g in gloss}
+            self.assertEqual(pairs["桜空もも"], "樱空桃")
+
+    def test_sakura_builtin_glossary_loading(self) -> None:
+        import types
+
+        fake_app = types.ModuleType("app")
+        fake_plugins = types.ModuleType("app.plugins")
+        fake_jav = types.ModuleType("app.plugins.javorganizer")
+        fake_mod = types.ModuleType("app.plugins.javorganizer.translator")
+        fake_mod.SAKURA_BUILTIN_GLOSSARY = [("人妻", "人妻", ""), ("絶倫", "精力旺盛", "")]
+        fake_mod.BUILTIN_ACTRESS_ZH = {"テスト優": "测试优"}
+        fake_jav.translator = fake_mod
+        injected = {
+            "app": fake_app,
+            "app.plugins": fake_plugins,
+            "app.plugins.javorganizer": fake_jav,
+            "app.plugins.javorganizer.translator": fake_mod,
+        }
+        old = {k: sys.modules.get(k) for k in injected}
+        sys.modules.update(injected)
+        try:
+            terms, act = core._load_jav_glossary_entries()
+            self.assertEqual(len(terms), 2)
+            self.assertEqual(terms[1][1], "精力旺盛")
+            self.assertEqual(act["テスト優"], "测试优")
+        finally:
+            for k, prev in old.items():
+                if prev is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = prev
+
 
 if __name__ == "__main__":
     unittest.main()

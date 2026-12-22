@@ -66,6 +66,7 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
         {"title": "small（速度快 · 默认推荐，约 25 分钟/部）", "value": "small"},
         {"title": "large-v3-turbo（日语精度与速度最均衡，约 35–45 分钟/部）", "value": "large-v3-turbo"},
         {"title": "medium（传统高精度档位，约 45–50 分钟/部）", "value": "medium"},
+        {"title": "large-v3（最高精度，适合 GPU 算力机）", "value": "large-v3"},
     ]
 
     basic_section = _section(
@@ -145,12 +146,51 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
             ),
             _col(
                 _node(
-                    "VSelect",
+                    "VCombobox",
                     model="whisper_model",
-                    label="Whisper 听写模型档位",
-                    items=whisper_items,
+                    label="Whisper 听写模型（预设或自定义模型 ID）",
+                    items=[it["value"] for it in whisper_items],
+                    hint="可选预设 small / large-v3-turbo / medium / large-v3，或直接输入任意 faster-whisper 模型名",
+                    persistentHint=True,
                 ),
                 md=6,
+            ),
+            _col(
+                _node(
+                    "VTextField",
+                    model="translate_api_url",
+                    label="自定义翻译 API 地址（可选，留空用 Worker 默认本地模型）",
+                    placeholder="http://192.168.x.x:11434/v1 或 https://api.deepseek.com/v1",
+                    hint="兼容任意 OpenAI Chat Completions 接口（Ollama / vLLM / Sakura / DeepSeek / OpenAI 等）",
+                    persistentHint=True,
+                    clearable=True,
+                ),
+                md=6,
+            ),
+            _col(
+                _node(
+                    "VTextField",
+                    model="translate_model",
+                    label="自定义翻译模型名（可选）",
+                    placeholder="例如：Sakura-GalTransl-14B-v3.8 / deepseek-chat / qwen2.5:14b",
+                    hint="留空则使用 Worker 默认模型名",
+                    persistentHint=True,
+                    clearable=True,
+                ),
+                md=6,
+            ),
+            _col(
+                _node(
+                    "VTextField",
+                    model="translate_api_key",
+                    label="自定义翻译 API Key（可选）",
+                    placeholder="局域网本地模型（如 Ollama / Sakura）可留空",
+                    hint="明文方便核对，仅保存在本地 MoviePilot 数据库",
+                    persistentHint=True,
+                    autocomplete="off",
+                    clearable=True,
+                ),
+                md=12,
             ),
             _col(_switch("use_glossary", "启用术语表与词典（推荐）", "自动复用 JavOrganizer 内置词典与离线女优库，按台词动态注入"), md=12),
             _col(

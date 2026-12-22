@@ -1,0 +1,42 @@
+# EmbySubRefiner 局域网算力 Worker 部署说明
+
+配合 MoviePilot v3 插件 **`EmbySubRefiner`（收藏精翻字幕助手）** 使用，支持部署在 **macOS / Linux / Windows**（CPU 或 NVIDIA GPU 均可）。
+
+## 1. 安装依赖
+
+```bash
+python3 -m venv venv
+source venv/bin/activate        # Windows: venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+## 2. 启动 Worker
+
+默认监听 `0.0.0.0:8081`，并默认连接本机 `http://127.0.0.1:8080` 的 OpenAI 兼容模型（如 Sakura / llama-server）：
+
+```bash
+python3 worker_server.py
+```
+
+### 常用环境变量
+
+| 变量名 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `SUB_WORKER_PORT` | `8081` | Worker HTTP 端口 |
+| `WHISPER_DEVICE` | `cpu` | 推理设备，NVIDIA 显卡可设为 `cuda` |
+| `WHISPER_COMPUTE_TYPE` | `int8` | 精度，CUDA 推荐 `float16` |
+| `WHISPER_CPU_THREADS` | `6` | CPU 模式下 faster-whisper 线程数 |
+| `SAKURA_URL` | `http://127.0.0.1:8080` | 默认本地 OpenAI 兼容翻译端点 |
+| `SAKURA_MODEL` | `Sakura-GalTransl-14B-v3.8` | 默认翻译模型名 |
+| `SAKURA_API_KEY` | 空 | 默认翻译 API Key（可选） |
+| `SAKURA_START_SCRIPT` | 空 | 可选：本地 llama-server 启动脚本路径；配置后支持按需拉起、队列清空自动关闭释放内存 |
+
+## 3. 在 MoviePilot 插件中配置
+
+1. 填入 **字幕精翻 Worker 地址**：例如 `http://你的电脑局域网IP:8081`
+2. **Whisper 听写模型**：下拉选择 `small` / `large-v3-turbo` / `medium` / `large-v3`，或直接输入任意 HuggingFace `faster-whisper` 模型 ID
+3. **自定义翻译模型（可选）**：如果想直接使用 **Ollama / vLLM / DeepSeek / OpenAI / 硅基流动** 等接口，直接在插件页填写：
+   - **自定义翻译 API 地址**（如 `http://192.168.x.x:11434/v1` 或 `https://api.deepseek.com/v1`）
+   - **自定义翻译模型名**（如 `qwen2.5:14b`、`deepseek-chat`）
+   - **自定义翻译 API Key**（本地模型可留空）
+   填写后 Worker 会直接调用该接口，不会启动本地默认 Sakura。

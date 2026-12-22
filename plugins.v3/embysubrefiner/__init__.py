@@ -74,7 +74,7 @@ class EmbySubRefiner(_PluginBase):
     plugin_name = "收藏精翻字幕助手"
     plugin_desc = "监听 Emby 收藏影片，调用局域网 Whisper + Sakura 词典精翻 .chs.srt、补打中字角标、整目录迁移并刷新 Emby。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png"
-    plugin_version = "1.0.0"
+    plugin_version = "1.0.1"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "embysubrefiner_"
@@ -93,6 +93,9 @@ class EmbySubRefiner(_PluginBase):
         self._notify_enabled = True
         self._worker_url = ""
         self.whisper_model = "small"
+        self._translate_api_url = ""
+        self._translate_api_key = ""
+        self._translate_model = ""
         self._use_glossary = True
         self._custom_glossary = ""
         self._add_sub_badge = True
@@ -117,8 +120,10 @@ class EmbySubRefiner(_PluginBase):
             self._unfavorite_after_done = bool(config.get("unfavorite_after_done", False))
             self._notify_enabled = bool(config.get("notify_enabled", True))
             self._worker_url = str(config.get("worker_url") or "").strip().rstrip("/")
-            wm = str(config.get("whisper_model") or "small").strip()
-            self.whisper_model = wm if wm in core.SUPPORTED_WHISPER_MODELS else "small"
+            self.whisper_model = core.normalize_whisper_model(config.get("whisper_model"), default="small")
+            self._translate_api_url = str(config.get("translate_api_url") or "").strip().rstrip("/")
+            self._translate_api_key = str(config.get("translate_api_key") or "").strip()
+            self._translate_model = str(config.get("translate_model") or "").strip()
             self._use_glossary = bool(config.get("use_glossary", True))
             self._custom_glossary = str(config.get("custom_glossary") or "")
             self._add_sub_badge = bool(config.get("add_sub_badge", True))
@@ -216,6 +221,9 @@ class EmbySubRefiner(_PluginBase):
             "notify_enabled": True,
             "worker_url": "",
             "whisper_model": "small",
+            "translate_api_url": "",
+            "translate_api_key": "",
+            "translate_model": "",
             "use_glossary": True,
             "custom_glossary": "",
             "add_sub_badge": True,
@@ -633,6 +641,9 @@ class EmbySubRefiner(_PluginBase):
                 meta_payload = {
                     "job_id": job_id,
                     "whisper_model": whisper_model,
+                    "translate_api_url": self._translate_api_url,
+                    "translate_api_key": self._translate_api_key,
+                    "translate_model": self._translate_model,
                     "number": nfo_meta.get("number", ""),
                     "title_zh": title,
                     "actors": nfo_meta.get("actors", []),

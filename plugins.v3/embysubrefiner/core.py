@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
-SUPPORTED_WHISPER_MODELS: List[str] = ["small", "large-v3-turbo", "medium"]
+SUPPORTED_WHISPER_MODELS: List[str] = ["small", "large-v3-turbo", "medium", "large-v3"]
 
 _CHINESE_SUB_SUFFIX_RE = re.compile(r"(?:^|[-_\s.])(?:c|uc|ch|chs|cht|zh|sub)(?:[-_\s.]|$)", re.IGNORECASE)
 _CRACK_MODEL_NAMES = ("LTX", "TECO", "TGP", "LADEN", "DCP", "JP", "AI")
@@ -214,6 +214,24 @@ def _sha256_hex(text: str) -> str:
     return hashlib.sha256((text or "").strip().encode("utf-8")).hexdigest()
 
 
+def normalize_whisper_model(raw: Any, default: str = "small") -> str:
+    """Allow preset or custom HuggingFace faster-whisper model IDs."""
+    val = str(raw or "").strip()
+    return val if val else default
+
+
+def normalize_chat_completions_url(api_url: str) -> str:
+    """Normalize an OpenAI-compatible base URL into its /chat/completions endpoint."""
+    u = str(api_url or "").strip().rstrip("/")
+    if not u:
+        return ""
+    if u.endswith("/chat/completions"):
+        return u
+    if u.endswith("/v1") or u.endswith("/openai"):
+        return f"{u}/chat/completions"
+    return f"{u}/v1/chat/completions"
+
+
 def _load_jav_glossary_entries() -> Tuple[List[Tuple[str, str, str]], Dict[str, str]]:
     """Lazily import built-in glossary & actress map from JavOrganizer if installed."""
     builtin_terms: List[Tuple[str, str, str]] = []
@@ -221,7 +239,12 @@ def _load_jav_glossary_entries() -> Tuple[List[Tuple[str, str, str]], Dict[str, 
     try:
         from app.plugins.javorganizer import translator as jav_tr  # type: ignore
 
-        for item in getattr(jav_tr, "JAV_GLOSSARY", ()) or ():
+        raw_glossary = (
+            getattr(jav_tr, "SAKURA_BUILTIN_GLOSSARY", None)
+            or getattr(jav_tr, "JAV_GLOSSARY", None)
+            or ()
+        )
+        for item in raw_glossary:
             if isinstance(item, (list, tuple)) and len(item) >= 2:
                 jp = str(item[0] or "").strip()
                 zh = str(item[1] or "").strip()
@@ -237,7 +260,7 @@ def _load_jav_glossary_entries() -> Tuple[List[Tuple[str, str, str]], Dict[str, 
 
 
 def _lookup_dict_pack_actresses(db_paths: List[Path], names: List[str]) -> List[Tuple[str, str, str]]:
-    """Look up actress names in JavOrganizer's offline SQLite dict_pack.db (read-only)."""
+    """Look up actress names in JavOrganizer's overrides.json (higher priority) and dict_pack.db."""
     if not names:
         return []
     found_db: Optional[Path] = None
@@ -248,6 +271,20 @@ def _lookup_dict_pack_actresses(db_paths: List[Path], names: List[str]) -> List[
     if not found_db:
         return []
 
+    ov_actresses: Dict[str, str] = {}
+    ov_path = found_db.parent / "overrides.json"
+    if ov_path.is_file():
+        try:
+            ov_raw = json.loads(ov_path.read_text(encoding="utf-8"))
+            if isinstance(ov_raw, dict) and isinstance(ov_raw.get("actresses"), dict):
+                ov_actresses = {
+                    str(k).strip(): str(v).strip()
+                    for k, v in ov_raw["actresses"].items()
+                    if str(k).strip() and str(v).strip()
+                }
+        except Exception:
+            ov_actresses = {}
+
     out: List[Tuple[str, str, str]] = []
     try:
         conn = sqlite3.connect(f"file:{found_db}?mode=ro", uri=True, timeout=3.0)
@@ -255,6 +292,9 @@ def _lookup_dict_pack_actresses(db_paths: List[Path], names: List[str]) -> List[
             for name in names:
                 nm = str(name or "").strip()
                 if not nm:
+                    continue
+                if nm in ov_actresses:
+                    out.append((nm, ov_actresses[nm], "女优名"))
                     continue
                 row = conn.execute(
                     "SELECT v FROM sec_actresses WHERE k = ?",
@@ -265,7 +305,12 @@ def _lookup_dict_pack_actresses(db_paths: List[Path], names: List[str]) -> List[
         finally:
             conn.close()
     except Exception:
-        return []
+        # Still honor overrides.json even if SQLite read fails
+        for name in names:
+            nm = str(name or "").strip()
+            if nm in ov_actresses:
+                out.append((nm, ov_actresses[nm], "女优名"))
+        return out
     return out
 
 
