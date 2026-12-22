@@ -1,0 +1,563 @@
+"""Core pure logic for EmbySubRefiner (path mapping, NFO, glossary, badges, SRT validation)."""
+
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import json
+import re
+import sqlite3
+import xml.etree.ElementTree as ET
+from pathlib import Path, PurePosixPath
+from typing import Any, Dict, List, Optional, Set, Tuple
+from urllib.parse import urlparse
+
+SUPPORTED_WHISPER_MODELS: List[str] = ["small", "large-v3-turbo", "medium"]
+
+_CHINESE_SUB_SUFFIX_RE = re.compile(r"(?:^|[-_\s.])(?:c|uc|ch|chs|cht|zh|sub)(?:[-_\s.]|$)", re.IGNORECASE)
+_CRACK_MODEL_NAMES = ("LTX", "TECO", "TGP", "LADEN", "DCP", "JP", "AI")
+_JAV_CODE_RE = re.compile(r"\b([A-Za-z]{2,8}-?\d{2,6}(?:[A-Za-z])?)\b")
+_SRT_TIME_RE = re.compile(r"\d{2}:\d{2}:\d{2}[,.]\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}[,.]\d{3}")
+_GLOSSARY_SPLIT_RE = re.compile(r"\s*(?:->|=>|=)\s*")
+_OPPOSITE_POS = {
+    "top_left": "top_right",
+    "top_right": "top_left",
+    "bottom_left": "bottom_right",
+    "bottom_right": "bottom_left",
+}
+
+
+def is_lan_url(url: str) -> bool:
+    """Return True if URL targets localhost, .local, or a private RFC1918/loopback IP."""
+    try:
+        host = (urlparse(str(url or "").strip()).hostname or "").strip().lower()
+    except Exception:
+        return False
+    if not host:
+        return False
+    if host in ("localhost",) or host.endswith(".local") or host.endswith(".lan"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_private or ip.is_loopback or ip.is_link_local
+    except ValueError:
+        return False
+
+
+def parse_csv_or_lines(raw: Any) -> List[str]:
+    """Parse comma/semicolon/newline separated string or list into stripped non-empty items."""
+    if not raw:
+        return []
+    if isinstance(raw, (list, tuple, set)):
+        items = [str(x).strip() for x in raw]
+    else:
+        items = re.split(r"[,;，；\r\n]+", str(raw))
+    out: List[str] = []
+    seen: Set[str] = set()
+    for it in items:
+        s = it.strip()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+def _replace_prefix(path_str: str, src_prefix: str, dst_prefix: str) -> str:
+    p = str(path_str or "").replace("\\", "/").strip()
+    sp = str(src_prefix or "").replace("\\", "/").rstrip("/")
+    dp = str(dst_prefix or "").replace("\\", "/").rstrip("/")
+    if not p:
+        return ""
+    if not sp:
+        return p
+    if p == sp:
+        return dp or "/"
+    if p.startswith(sp + "/"):
+        rel = p[len(sp):]
+        return f"{dp}{rel}" if dp else rel
+    return p
+
+
+def map_emby_to_local(emby_path: str, emby_prefix: str = "", local_prefix: str = "") -> str:
+    """Translate an Emby item path to the local filesystem path inside the MP container."""
+    return _replace_prefix(emby_path, emby_prefix, local_prefix)
+
+
+def map_emby_to_115(emby_path: str, emby_prefix: str = "", cloud115_prefix: str = "") -> str:
+    """Translate an Emby item path to its corresponding 115 cloud path."""
+    mapped = _replace_prefix(emby_path, emby_prefix, cloud115_prefix)
+    if mapped and not mapped.startswith("/"):
+        mapped = "/" + mapped
+    return mapped
+
+
+def map_local_to_emby(local_path: str, local_prefix: str = "", emby_prefix: str = "") -> str:
+    """Translate a local container path back to an Emby path."""
+    return _replace_prefix(local_path, local_prefix, emby_prefix)
+
+
+def extract_strm_url(strm_path: Path) -> str:
+    """Read the first non-empty direct stream URL from a .strm file."""
+    p = Path(strm_path)
+    if not p.is_file():
+        return ""
+    try:
+        for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+            s = line.strip()
+            if s:
+                return s
+    except Exception:
+        return ""
+    return ""
+
+
+def parse_nfo_metadata(nfo_path: Path) -> Dict[str, Any]:
+    """Parse common metadata fields from an Emby/Jellyfin movie NFO file."""
+    meta: Dict[str, Any] = {
+        "number": "",
+        "title": "",
+        "original_title": "",
+        "actors": [],
+        "tags": [],
+        "runtime": 0,
+    }
+    p = Path(nfo_path)
+    if not p.is_file():
+        return meta
+    try:
+        tree = ET.parse(str(p))
+        root = tree.getroot()
+    except Exception:
+        return meta
+
+    meta["number"] = (root.findtext("num") or "").strip()
+    meta["title"] = (root.findtext("title") or "").strip()
+    meta["original_title"] = (root.findtext("originaltitle") or "").strip()
+    if not meta["number"] and meta["title"]:
+        m = _JAV_CODE_RE.search(meta["title"])
+        if m:
+            meta["number"] = m.group(1).upper()
+
+    rt_raw = (root.findtext("runtime") or "").strip()
+    try:
+        meta["runtime"] = int(float(rt_raw)) if rt_raw else 0
+    except ValueError:
+        meta["runtime"] = 0
+
+    actors: List[str] = []
+    for a_el in root.findall("actor"):
+        name = (a_el.findtext("name") or "").strip()
+        if name and name not in actors:
+            actors.append(name)
+    meta["actors"] = actors
+
+    tags: List[str] = []
+    for t_el in root.findall("tag"):
+        t = (t_el.text or "").strip()
+        if t and t not in tags:
+            tags.append(t)
+    meta["tags"] = tags
+    return meta
+
+
+def ensure_nfo_sub_tag(nfo_path: Path, tag_text: str = "中文字幕") -> bool:
+    """Ensure `<tag>中文字幕</tag>` exists in NFO. Returns True if modified."""
+    p = Path(nfo_path)
+    if not p.is_file():
+        return False
+    try:
+        tree = ET.parse(str(p))
+        root = tree.getroot()
+    except Exception:
+        return False
+
+    existing = {(el.text or "").strip() for el in root.findall("tag")}
+    if tag_text in existing:
+        return False
+
+    el = ET.SubElement(root, "tag")
+    el.text = tag_text
+    if hasattr(ET, "indent"):
+        try:
+            ET.indent(root, space="  ")
+        except Exception:
+            pass
+    xml_bytes = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    p.write_bytes(xml_bytes)
+    return True
+
+
+def parse_custom_glossary(text: str) -> List[Tuple[str, str, str]]:
+    """Parse user custom glossary lines (`jp=zh`, `jp->zh #note`)."""
+    out: List[Tuple[str, str, str]] = []
+    if not text:
+        return out
+    for raw_line in str(text).splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        note = ""
+        if "#" in line:
+            line, note = line.split("#", 1)
+            line = line.strip()
+            note = note.strip()
+        parts = _GLOSSARY_SPLIT_RE.split(line, maxsplit=1)
+        if len(parts) != 2:
+            continue
+        jp, zh = parts[0].strip(), parts[1].strip()
+        if jp and zh:
+            out.append((jp, zh, note))
+    return out
+
+
+def _sha256_hex(text: str) -> str:
+    return hashlib.sha256((text or "").strip().encode("utf-8")).hexdigest()
+
+
+def _load_jav_glossary_entries() -> Tuple[List[Tuple[str, str, str]], Dict[str, str]]:
+    """Lazily import built-in glossary & actress map from JavOrganizer if installed."""
+    builtin_terms: List[Tuple[str, str, str]] = []
+    actress_map: Dict[str, str] = {}
+    try:
+        from app.plugins.javorganizer import translator as jav_tr  # type: ignore
+
+        for item in getattr(jav_tr, "JAV_GLOSSARY", ()) or ():
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                jp = str(item[0] or "").strip()
+                zh = str(item[1] or "").strip()
+                note = str(item[2] or "").strip() if len(item) >= 3 else ""
+                if jp and zh:
+                    builtin_terms.append((jp, zh, note))
+        raw_act = getattr(jav_tr, "BUILTIN_ACTRESS_ZH", None) or {}
+        if isinstance(raw_act, dict):
+            actress_map = {str(k).strip(): str(v).strip() for k, v in raw_act.items() if k and v}
+    except Exception:
+        pass
+    return builtin_terms, actress_map
+
+
+def _lookup_dict_pack_actresses(db_paths: List[Path], names: List[str]) -> List[Tuple[str, str, str]]:
+    """Look up actress names in JavOrganizer's offline SQLite dict_pack.db (read-only)."""
+    if not names:
+        return []
+    found_db: Optional[Path] = None
+    for p in db_paths:
+        if p and p.is_file():
+            found_db = p
+            break
+    if not found_db:
+        return []
+
+    out: List[Tuple[str, str, str]] = []
+    try:
+        conn = sqlite3.connect(f"file:{found_db}?mode=ro", uri=True, timeout=3.0)
+        try:
+            for name in names:
+                nm = str(name or "").strip()
+                if not nm:
+                    continue
+                row = conn.execute(
+                    "SELECT v FROM sec_actresses WHERE k = ?",
+                    (_sha256_hex(nm),),
+                ).fetchone()
+                if row and row[0]:
+                    out.append((nm, str(row[0]).strip(), "女优名"))
+        finally:
+            conn.close()
+    except Exception:
+        return []
+    return out
+
+
+def build_job_glossary(
+    nfo_meta: Dict[str, Any],
+    custom_glossary_text: str = "",
+    use_jav_dict: bool = True,
+    dict_db_paths: Optional[List[Path]] = None,
+) -> List[List[str]]:
+    """Build prioritized glossary list `[[jp, zh, note], ...]` for the Mac Worker."""
+    entries: List[Tuple[str, str, str]] = []
+    seen_jp: Set[str] = set()
+
+    def _add(jp: str, zh: str, note: str = "") -> None:
+        j = (jp or "").strip()
+        z = (zh or "").strip()
+        if not j or not z or j in seen_jp:
+            return
+        seen_jp.add(j)
+        entries.append((j, z, (note or "").strip()))
+
+    # 1. User custom entries take highest priority
+    for jp, zh, note in parse_custom_glossary(custom_glossary_text):
+        _add(jp, zh, note)
+
+    actors = [str(a).strip() for a in (nfo_meta.get("actors") or []) if str(a).strip()]
+    if use_jav_dict:
+        builtin_terms, actress_map = _load_jav_glossary_entries()
+        # 2. NFO actresses matched against dict_pack.db or built-in map
+        db_cands = dict_db_paths or [
+            Path("/config/plugins/JavOrganizer/translations/dict_pack.db"),
+            Path("/config/plugins/JavOrganizer/dict_pack/dict_pack.db"),
+        ]
+        for jp, zh, note in _lookup_dict_pack_actresses(db_cands, actors):
+            _add(jp, zh, note)
+        for act in actors:
+            if act in actress_map:
+                _add(act, actress_map[act], "女优名")
+            elif any("\u3040" <= ch <= "\u30ff" for ch in act):
+                # Keep kana actress name hint only if no Chinese translation found
+                continue
+            else:
+                _add(act, act, "女优名")
+        # 3. Built-in domain terminology (worker dynamically filters by batch content)
+        for jp, zh, note in builtin_terms:
+            _add(jp, zh, note)
+
+    return [[jp, zh, note] for jp, zh, note in entries]
+
+
+def has_chinese_sub_badge(stem: str, nfo_meta: Dict[str, Any]) -> bool:
+    """Return True if the movie already appears marked as Chinese-subtitled."""
+    tags = {str(t).strip() for t in (nfo_meta.get("tags") or [])}
+    if "中文字幕" in tags or "中字" in tags:
+        return True
+    s = str(stem or "")
+    if _CHINESE_SUB_SUFFIX_RE.search(s):
+        return True
+    return False
+
+
+def infer_existing_badges(stem: str, movie_dir_name: str, nfo_meta: Dict[str, Any]) -> List[str]:
+    """Infer existing feature badges (LTX/破解/流出/无码/8K/4K) without duplicating 中字."""
+    combined = f"{movie_dir_name} {stem}".upper()
+    tags = {str(t).strip() for t in (nfo_meta.get("tags") or [])}
+    badges: List[str] = []
+
+    matched_model = ""
+    for m in _CRACK_MODEL_NAMES:
+        if re.search(rf"(?:^|[-_\[\s.]){re.escape(m)}(?:$|[-_\]\s.])", combined):
+            matched_model = m
+            break
+    if matched_model:
+        badges.append(matched_model)
+    elif "无码破解" in tags or "破解" in combined:
+        badges.append("破解")
+    elif "无码流出" in tags or "流出" in combined or re.search(r"(?:^|[-_\s.])(?:LEAK|UC|U)(?:$|[-_\s.])", combined):
+        badges.append("流出")
+    elif "无码" in tags or "无码" in combined:
+        badges.append("无码")
+
+    if "8K" in tags or re.search(r"(?:^|[-_\s.])8K(?:$|[-_\s.])", combined):
+        badges.append("8K")
+    elif "4K" in tags or re.search(r"(?:^|[-_\s.])4K(?:$|[-_\s.])", combined):
+        badges.append("4K")
+
+    return badges
+
+
+def load_javorganizer_watermark_config(db_path: Path = Path("/config/user.db")) -> Dict[str, Any]:
+    """Read JavOrganizer watermark style settings from MP v3 plugininstance table (read-only)."""
+    cfg: Dict[str, Any] = {
+        "watermark_style": "pill_row",
+        "watermark_position": "top_left",
+        "watermark_font": "pmzd",
+        "watermark_custom_font": "",
+        "watermark_thumb": True,
+    }
+    if not db_path.is_file():
+        return cfg
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=3.0)
+        try:
+            row = conn.execute(
+                "SELECT config_data FROM plugininstance WHERE source_plugin_id = ? LIMIT 1",
+                ("JavOrganizer",),
+            ).fetchone()
+            if row and row[0]:
+                data = json.loads(row[0]) if isinstance(row[0], str) else row[0]
+                if isinstance(data, dict):
+                    for k in list(cfg.keys()):
+                        if k in data and data[k] not in (None, ""):
+                            cfg[k] = data[k]
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return cfg
+
+
+def _fallback_apply_badge(img: Any, badges: List[str], position: str = "top_left") -> Any:
+    """Minimal Pillow badge fallback when JavOrganizer.artwork is not installed."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    base = img.convert("RGBA")
+    w, h = base.size
+    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    font_size = max(14, int(min(w, h) * 0.06))
+    font = None
+    for fp in (
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ):
+        if Path(fp).is_file():
+            try:
+                font = ImageFont.truetype(fp, font_size)
+                break
+            except Exception:
+                pass
+    if font is None:
+        font = ImageFont.load_default()
+
+    margin = max(8, int(min(w, h) * 0.032))
+    is_right = "right" in position
+    is_bottom = "bottom" in position
+    cur_y = h - margin if is_bottom else margin
+    for b in badges:
+        label = str(b)
+        bbox = draw.textbbox((0, 0), label, font=font)
+        bw = (bbox[2] - bbox[0]) + max(12, int(font_size * 0.9))
+        bh = (bbox[3] - bbox[1]) + max(8, int(font_size * 0.5))
+        x1 = (w - margin - bw) if is_right else margin
+        y1 = (cur_y - bh) if is_bottom else cur_y
+        color = (76, 175, 80, 238) if label in ("中字", "字幕") else (229, 57, 53, 238)
+        draw.rounded_rectangle([x1, y1, x1 + bw, y1 + bh], radius=bh // 2, fill=color)
+        tx = x1 + (bw - (bbox[2] - bbox[0])) // 2 - bbox[0]
+        ty = y1 + (bh - (bbox[3] - bbox[1])) // 2 - bbox[1]
+        draw.text((tx, ty), label, font=font, fill=(255, 255, 255, 255))
+        cur_y = (y1 - 8) if is_bottom else (y1 + bh + 8)
+    return Image.alpha_composite(base, overlay).convert("RGB")
+
+
+def restamp_sub_badge(
+    movie_dir: Path,
+    stem: str,
+    nfo_meta: Dict[str, Any],
+    jav_config: Optional[Dict[str, Any]] = None,
+) -> List[Path]:
+    """Re-stamp poster (and thumb) with `中字` badge without overlapping existing badges.
+
+    Strategy:
+    - Skip if already marked with Chinese subtitle badge/tag.
+    - Prefer re-rendering from clean `{stem}-fanart.jpg` with `["中字", ...existing_badges]`.
+    - Fallback: stamp only `["中字"]` onto `{stem}-poster.jpg` at the opposite corner.
+    Returns list of modified image paths to sync back to 115.
+    """
+    from PIL import Image
+
+    if has_chinese_sub_badge(stem, nfo_meta):
+        return []
+
+    movie_dir = Path(movie_dir)
+    cfg = jav_config or load_javorganizer_watermark_config()
+    style = str(cfg.get("watermark_style") or "pill_row")
+    pos = str(cfg.get("watermark_position") or "top_left")
+    font_id = str(cfg.get("watermark_font") or "pmzd")
+    custom_font = str(cfg.get("watermark_custom_font") or "")
+    wm_thumb = bool(cfg.get("watermark_thumb", True))
+
+    try:
+        from app.plugins.javorganizer import artwork as jav_art  # type: ignore
+
+        crop_fn = jav_art.crop_poster_from_cover
+        wm_fn = lambda im, b, p: jav_art.apply_watermarks(
+            im, b, style=style, position=p, font_id=font_id, custom_font=custom_font
+        )
+    except Exception:
+        crop_fn = lambda im: im.crop(
+            (int(im.width * 0.52), 0, im.width, im.height)
+            if im.width > im.height * 1.35
+            else (0, 0, im.width, im.height)
+        )
+        wm_fn = lambda im, b, p: _fallback_apply_badge(im, b, position=p)
+
+    existing = infer_existing_badges(stem, movie_dir.name, nfo_meta)
+    full_badges = ["中字"] + [b for b in existing if b != "中字"]
+    updated: List[Path] = []
+
+    fanart_path = movie_dir / f"{stem}-fanart.jpg"
+    poster_path = movie_dir / f"{stem}-poster.jpg"
+    thumb_path = movie_dir / f"{stem}-thumb.jpg"
+
+    if fanart_path.is_file():
+        with Image.open(fanart_path) as raw_cover:
+            cover = raw_cover.convert("RGB")
+        poster = crop_fn(cover)
+        if poster.height < poster.width * 1.40:
+            poster = crop_fn(poster)
+        poster = wm_fn(poster, full_badges, pos)
+        poster.save(poster_path, format="JPEG", quality=95)
+        updated.append(poster_path)
+
+        if wm_thumb and thumb_path.is_file():
+            thumb = wm_fn(cover, full_badges, pos)
+            thumb.save(thumb_path, format="JPEG", quality=95)
+            updated.append(thumb_path)
+        return updated
+
+    if poster_path.is_file():
+        with Image.open(poster_path) as raw_poster:
+            poster = raw_poster.convert("RGB")
+        opp_pos = _OPPOSITE_POS.get(pos, "top_right")
+        poster = wm_fn(poster, ["中字"], opp_pos)
+        poster.save(poster_path, format="JPEG", quality=95)
+        updated.append(poster_path)
+
+    return updated
+
+
+def validate_srt_text(srt_text: str) -> Tuple[bool, int, str]:
+    """Validate generated SRT subtitle content. Returns (ok, segment_count, reason)."""
+    text = str(srt_text or "")
+    if not text.strip():
+        return False, 0, "字幕内容为空"
+    if "\ufffd" in text:
+        return False, 0, "字幕包含乱码替换字符 (U+FFFD)"
+    matches = _SRT_TIME_RE.findall(text)
+    if not matches:
+        return False, 0, "字幕缺少合法时间轴标记 (-->)"
+    return True, len(matches), "ok"
+
+
+def compute_migration_target(
+    src_movie_dir: str,
+    target_root: str,
+) -> Optional[str]:
+    """Compute `<target_root>/<movie_dir_name>` for full-folder migration.
+
+    Returns None when target_root is empty or source is already inside target_root.
+    """
+    src = PurePosixPath(str(src_movie_dir or "").replace("\\", "/").rstrip("/"))
+    root = str(target_root or "").replace("\\", "/").strip().rstrip("/")
+    if not root or not src.name:
+        return None
+    src_str = str(src)
+    if src_str == root or src_str.startswith(root + "/"):
+        return None
+    return f"{root}/{src.name}"
+
+
+def should_process_favorite(
+    item: Dict[str, Any],
+    path_prefixes: List[str],
+    processed_ids: Set[str],
+    queued_ids: Set[str],
+) -> bool:
+    """Return True if an Emby favorited movie should be queued for subtitle refinement."""
+    item_id = str(item.get("Id") or "").strip()
+    if not item_id or item_id in processed_ids or item_id in queued_ids:
+        return False
+    itype = str(item.get("Type") or "").strip()
+    if itype and itype != "Movie":
+        return False
+    item_path = str(item.get("Path") or "").replace("\\", "/").strip()
+    if path_prefixes:
+        if not item_path:
+            return False
+        if not any(
+            item_path == pref.rstrip("/") or item_path.startswith(pref.rstrip("/") + "/")
+            for pref in path_prefixes
+        ):
+            return False
+    return True

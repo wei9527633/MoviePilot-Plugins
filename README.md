@@ -1,6 +1,6 @@
 # MoviePilot-Plugins
 
-个人维护的 **MoviePilot v3** 第三方插件仓库，当前收录三款插件：**番号刮削助手（JavOrganizer）**、**站点自动签到（CustomSiteLogin）** 与 **媒体库元数据刷新（MetaRefresh）**。
+个人维护的 **MoviePilot v3** 第三方插件仓库，当前收录四款插件：**番号刮削助手（JavOrganizer）**、**站点自动签到（CustomSiteLogin）**、**媒体库元数据刷新（MetaRefresh）** 与 **收藏精翻字幕助手（EmbySubRefiner）**。
 
 > 本仓库已完成隐私与环境信息脱敏，不包含任何 Cookie、密码、API Key、内网地址或个人账号信息；所有个人配置均保存在本地 MoviePilot 数据库与私密目录中。
 
@@ -27,6 +27,7 @@ https://github.com/wei9527633/MoviePilot-Plugins/
 | **番号刮削助手** | `JavOrganizer` | `V1.5.5` | 成人影片自动识别、多源聚合刮削、AI 翻译、封面角标、字幕同步、本地 / 115 双存储分流与 Emby 联动 | [`安装与配置说明.md`](./安装与配置说明.md) |
 | **站点自动签到** | `CustomSiteLogin` | `V2.0.0` | 色花堂 & 颠影 MADREEL 多账号管理、Chiphell 奖励核验、站点快速切换看板、一键立即执行与卡片式汇总通知 | 见下方简介 |
 | **媒体库元数据刷新** | `MetaRefresh` | `V1.2.0` | Emby / Jellyfin / Plex 补缺直刷、单集占位标题自动更新、大库游标巡检、入库事件增量与冷却防重 | 见下方简介 |
+| **收藏精翻字幕助手** | `EmbySubRefiner` | `V1.0.0` | 监听 Emby 收藏影片、局域网 Whisper + Sakura 词典精翻 `.chs.srt`、补打中字角标、整目录迁移与 Emby 刷新 | 见下方简介 |
 
 ---
 
@@ -54,6 +55,13 @@ https://github.com/wei9527633/MoviePilot-Plugins/
 - **冷却防重与一键清空**：对刷过仍缺失的条目记录冷却期（默认 7 天），避免冷门条目反复无效请求；看板提供「清空冷却与游标」按钮，支持随时重置。
 - **大库游标巡检与事件增量**：新增 `missing_scan` 全库轻量缺项游标巡检（分批拉取、不触发全库扫盘），并监听 `TransferComplete` 入库事件延迟精准匹配刷新新入库条目，摆脱 `DateCreated` 时间戳不准的问题。
 
+### 4. 收藏精翻字幕助手（`V1.0.0`）
+
+- **Emby 收藏即触发**：轮询 Emby `IsFavorite` 影片（监听账号、路径前缀、完成后自动取消收藏均可选），无需安装 Emby C# 插件即可跨 Web / 手机 / Infuse / Apple TV 触发。
+- **可选 Whisper 模型 + 局域网分时算力**：通过容器 `ffmpeg` 从 `.strm` 直链流式抽取 16kHz 音频发送至局域网 Worker，支持 `small` / `large-v3-turbo` / `medium` 下拉切换；算力节点分时调度 Whisper 听写与 Sakura-14B 精翻，离线自动排队等待上线。
+- **动态词典与角标复用**：自动复用 `JavOrganizer` 内置词典、离线女优 SQLite 索引与角标样式字体，支持自定义补充术语表，优先基于 `fanart` 重绘无重叠「中字」角标。
+- **115 回传与整目录迁移**：精翻 `.chs.srt` 同步回传 115 与本地目录（可选备份旧字幕）；配置迁移目录后可整目录搬迁视频、字幕、NFO、封面与剧照并刷新 Emby，同网盘移动不改变 115 `pickcode`。
+
 ---
 
 ## 四、目录结构
@@ -66,13 +74,16 @@ MoviePilot-Plugins/
 ├── icons/
 │   ├── javorganizer.png             # JavOrganizer 专属图标（512×512 PNG）
 │   ├── customsitelogin.png          # CustomSiteLogin 专属图标（512×512 PNG）
-│   └── metarefresh.png              # MetaRefresh 专属图标（512×512 PNG）
+│   ├── metarefresh.png              # MetaRefresh 专属图标（512×512 PNG）
+│   └── embysubrefiner.png           # EmbySubRefiner 专属图标（512×512 PNG）
 ├── plugins.v3/
 │   ├── javorganizer/                # JavOrganizer 插件源码
 │   ├── customsitelogin/             # CustomSiteLogin 插件源码
-│   └── metarefresh/                 # MetaRefresh 插件源码
+│   ├── metarefresh/                 # MetaRefresh 插件源码
+│   └── embysubrefiner/              # EmbySubRefiner 插件源码
 └── tests/
     ├── test_core.py                 # JavOrganizer 核心单元测试
     ├── test_metarefresh.py          # MetaRefresh 单元测试
+    ├── test_embysubrefiner.py       # EmbySubRefiner 单元测试
     └── customsitelogin/             # CustomSiteLogin 单元测试
 ```

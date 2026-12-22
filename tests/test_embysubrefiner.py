@@ -1,0 +1,141 @@
+"""Unit tests for EmbySubRefiner core logic and Mac SubWorker helpers."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from PIL import Image
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CORE_PATH = REPO_ROOT / "plugins.v3" / "embysubrefiner" / "core.py"
+spec = importlib.util.spec_from_file_location("embysubrefiner_core", str(CORE_PATH))
+core = importlib.util.module_from_spec(spec)
+sys.modules["embysubrefiner_core"] = core
+spec.loader.exec_module(core)
+
+
+class TestEmbySubRefinerCore(unittest.TestCase):
+    def test_is_lan_url(self) -> None:
+        self.assertTrue(core.is_lan_url("http://127.0.0.1:8081"))
+        self.assertTrue(core.is_lan_url("http://192.168.10.20:8081/health"))
+        self.assertTrue(core.is_lan_url("http://mac.local:8081"))
+        self.assertFalse(core.is_lan_url("https://api.example.com/v1"))
+
+    def test_path_mapping(self) -> None:
+        emby_p = "/media/movies/ABC-123/ABC-123.strm"
+        self.assertEqual(core.map_emby_to_local(emby_p, "/media", "/mnt/lib"), "/mnt/lib/movies/ABC-123/ABC-123.strm")
+        self.assertEqual(core.map_emby_to_115(emby_p, "/media", "/cloud"), "/cloud/movies/ABC-123/ABC-123.strm")
+        self.assertEqual(core.map_local_to_emby("/mnt/lib/movies/ABC-123", "/mnt/lib", "/media"), "/media/movies/ABC-123")
+
+    def test_extract_strm_url(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "test.strm"
+            p.write_text("\n  http://127.0.0.1:18003/?pickcode=abc123  \nsecond\n", encoding="utf-8")
+            self.assertEqual(core.extract_strm_url(p), "http://127.0.0.1:18003/?pickcode=abc123")
+
+    def test_parse_and_update_nfo(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            nfo = Path(td) / "ABC-123.nfo"
+            nfo.write_text(
+                """<?xml version="1.0" encoding="utf-8"?>
+<movie>
+  <title>ABC-123 测试影片</title>
+  <num>ABC-123</num>
+  <runtime>120</runtime>
+  <actor><name>テスト花子</name></actor>
+  <tag>无码破解</tag>
+</movie>
+""",
+                encoding="utf-8",
+            )
+            meta = core.parse_nfo_metadata(nfo)
+            self.assertEqual(meta["number"], "ABC-123")
+            self.assertEqual(meta["actors"], ["テスト花子"])
+            self.assertEqual(meta["runtime"], 120)
+            self.assertIn("无码破解", meta["tags"])
+
+            self.assertTrue(core.ensure_nfo_sub_tag(nfo))
+            self.assertFalse(core.ensure_nfo_sub_tag(nfo))
+            meta2 = core.parse_nfo_metadata(nfo)
+            self.assertIn("中文字幕", meta2["tags"])
+
+    def test_build_job_glossary_with_custom_and_sqlite(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "dict_pack.db"
+            conn = sqlite3.connect(str(db_path))
+            conn.execute("CREATE TABLE sec_actresses (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID")
+            k = hashlib.sha256("テスト花子".encode("utf-8")).hexdigest()
+            conn.execute("INSERT INTO sec_actresses (k, v) VALUES (?, ?)", (k, "测试花子"))
+            conn.commit()
+            conn.close()
+
+            gloss = core.build_job_glossary(
+                nfo_meta={"actors": ["テスト花子"]},
+                custom_glossary_text="先輩=前辈 #称呼\nCustomSrc->自定义目标",
+                use_jav_dict=True,
+                dict_db_paths=[db_path],
+            )
+            pairs = {g[0]: g[1] for g in gloss}
+            self.assertEqual(pairs["先輩"], "前辈")
+            self.assertEqual(pairs["CustomSrc"], "自定义目标")
+            self.assertEqual(pairs["テスト花子"], "测试花子")
+
+    def test_validate_srt_text(self) -> None:
+        good = "1\n00:00:01,000 --> 00:00:03,000\n你好\n\n2\n00:00:04,000 --> 00:00:06,000\n世界\n"
+        ok, cnt, _ = core.validate_srt_text(good)
+        self.assertTrue(ok)
+        self.assertEqual(cnt, 2)
+        self.assertFalse(core.validate_srt_text("")[0])
+        self.assertFalse(core.validate_srt_text("1\n00:00:01,000 --> 00:00:03,000\n坏\ufffd字\n")[0])
+        self.assertFalse(core.validate_srt_text("just plain text without timestamps")[0])
+
+    def test_infer_badges_and_restamp(self) -> None:
+        self.assertEqual(core.infer_existing_badges("ABC-123-LTX", "ABC-123", {"tags": ["无码破解"]}), ["LTX"])
+        self.assertEqual(core.infer_existing_badges("ABC-123-4K", "ABC-123", {"tags": ["无码流出"]}), ["流出", "4K"])
+        self.assertTrue(core.has_chinese_sub_badge("ABC-123-C", {}))
+        self.assertTrue(core.has_chinese_sub_badge("ABC-123", {"tags": ["中文字幕"]}))
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            fanart = d / "ABC-123-LTX-fanart.jpg"
+            poster = d / "ABC-123-LTX-poster.jpg"
+            thumb = d / "ABC-123-LTX-thumb.jpg"
+            Image.new("RGB", (800, 538), (40, 60, 100)).save(fanart, "JPEG")
+            Image.new("RGB", (400, 600), (40, 60, 100)).save(poster, "JPEG")
+            Image.new("RGB", (800, 538), (40, 60, 100)).save(thumb, "JPEG")
+
+            updated = core.restamp_sub_badge(d, "ABC-123-LTX", {"tags": ["无码破解"]})
+            self.assertIn(poster, updated)
+            self.assertIn(thumb, updated)
+
+            # Fallback when fanart is missing
+            fanart.unlink()
+            updated_fb = core.restamp_sub_badge(d, "ABC-123-LTX", {"tags": ["无码破解"]})
+            self.assertEqual(updated_fb, [poster])
+
+            # Already has Chinese subtitle tag -> skipped
+            self.assertEqual(core.restamp_sub_badge(d, "ABC-123-LTX", {"tags": ["中文字幕"]}), [])
+
+    def test_migration_target_and_favorite_filter(self) -> None:
+        self.assertEqual(
+            core.compute_migration_target("/lib/av/ltx/ABC-123", "/lib/av/refined"),
+            "/lib/av/refined/ABC-123",
+        )
+        self.assertIsNone(core.compute_migration_target("/lib/av/refined/ABC-123", "/lib/av/refined"))
+        self.assertIsNone(core.compute_migration_target("/lib/av/ltx/ABC-123", ""))
+
+        item = {"Id": "101", "Type": "Movie", "Path": "/media/av/ABC-123/ABC-123.strm"}
+        self.assertTrue(core.should_process_favorite(item, ["/media/av"], set(), set()))
+        self.assertFalse(core.should_process_favorite(item, ["/media/other"], set(), set()))
+        self.assertFalse(core.should_process_favorite(item, ["/media/av"], {"101"}, set()))
+        self.assertFalse(core.should_process_favorite(item, ["/media/av"], set(), {"101"}))
+
+
+if __name__ == "__main__":
+    unittest.main()

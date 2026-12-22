@@ -1,0 +1,848 @@
+"""MoviePilot v3 Emby favorite AI subtitle refiner plugin (EmbySubRefiner)."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path, PurePosixPath
+from typing import Any, Dict, List, Optional, Set, Tuple
+from urllib.parse import quote
+
+import requests
+from apscheduler.triggers.interval import IntervalTrigger
+
+try:
+    from app.sdk.plugin import _PluginBase
+except ImportError:
+    from app.plugins import _PluginBase
+
+try:
+    from app.sdk.logging import logger
+except ImportError:
+    from app.log import logger
+
+try:
+    from app.sdk.services import MediaServerHelper
+except ImportError:
+    from app.helper.mediaserver import MediaServerHelper
+
+try:
+    from app.schemas.types import MessageType as _MsgType
+except ImportError:
+    from app.schemas.types import NotificationType as _MsgType
+
+try:
+    from app.chain.storage import StorageChain
+except ImportError:
+    StorageChain = None  # type: ignore
+
+try:
+    from app.schemas import FileItem
+except ImportError:
+    FileItem = None  # type: ignore
+
+from . import core, ui
+
+_RUN_LOCK = threading.Lock()
+_STOP_EVENT = threading.Event()
+_VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".wmv", ".mov", ".ts", ".m2ts", ".flv", ".iso"}
+
+
+def _now_str() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _session_for_url(url: str) -> requests.Session:
+    s = requests.Session()
+    if core.is_lan_url(url):
+        s.trust_env = False
+        s.proxies = {}
+    return s
+
+
+class EmbySubRefiner(_PluginBase):
+    """监听 Emby 收藏影片，自动听写精翻 .chs.srt、补打角标、整目录迁移并刷新 Emby。"""
+
+    plugin_name = "收藏精翻字幕助手"
+    plugin_desc = "监听 Emby 收藏影片，调用局域网 Whisper + Sakura 词典精翻 .chs.srt、补打中字角标、整目录迁移并刷新 Emby。"
+    plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png"
+    plugin_version = "1.0.0"
+    plugin_author = "wei9527633"
+    author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
+    plugin_config_prefix = "embysubrefiner_"
+    plugin_order = 16
+    auth_level = 1
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._lock = threading.RLock()
+        self._enabled = False
+        self._poll_interval_min = 3
+        self._mediaservers: List[str] = []
+        self._watch_users = ""
+        self._path_prefix_filter = ""
+        self._unfavorite_after_done = False
+        self._notify_enabled = True
+        self._worker_url = ""
+        self.whisper_model = "small"
+        self._use_glossary = True
+        self._custom_glossary = ""
+        self._add_sub_badge = True
+        self._u115_storage_name = "u115"
+        self._emby_path_prefix = "/媒体库"
+        self._local_path_prefix = "/媒体库"
+        self._cloud115_path_prefix = "/媒体库"
+        self._move_target_dir = ""
+        self._backup_old_sub = True
+        self._current_job: Optional[Dict[str, Any]] = None
+
+    def init_plugin(self, config: Optional[dict] = None) -> None:
+        _STOP_EVENT.clear()
+        config = dict(config or {})
+        with self._lock:
+            self._enabled = bool(config.get("enabled", False))
+            raw_interval = config.get("poll_interval_min")
+            self._poll_interval_min = max(1, min(120, 3 if raw_interval in (None, "") else int(raw_interval)))
+            self._mediaservers = list(config.get("mediaservers") or [])
+            self._watch_users = str(config.get("watch_users") or "").strip()
+            self._path_prefix_filter = str(config.get("path_prefix_filter") or "").strip()
+            self._unfavorite_after_done = bool(config.get("unfavorite_after_done", False))
+            self._notify_enabled = bool(config.get("notify_enabled", True))
+            self._worker_url = str(config.get("worker_url") or "").strip().rstrip("/")
+            wm = str(config.get("whisper_model") or "small").strip()
+            self.whisper_model = wm if wm in core.SUPPORTED_WHISPER_MODELS else "small"
+            self._use_glossary = bool(config.get("use_glossary", True))
+            self._custom_glossary = str(config.get("custom_glossary") or "")
+            self._add_sub_badge = bool(config.get("add_sub_badge", True))
+            self._u115_storage_name = str(config.get("u115_storage_name") or "u115").strip() or "u115"
+            self._emby_path_prefix = str(config.get("emby_path_prefix") or "/媒体库").strip() or "/媒体库"
+            self._local_path_prefix = str(config.get("local_path_prefix") or "/媒体库").strip() or "/媒体库"
+            self._cloud115_path_prefix = str(config.get("cloud115_path_prefix") or "/媒体库").strip() or "/媒体库"
+            self._move_target_dir = str(config.get("move_target_dir") or "").strip()
+            self._backup_old_sub = bool(config.get("backup_old_sub", True))
+
+    def get_state(self) -> bool:
+        return self._enabled
+
+    @staticmethod
+    def get_command() -> List[Dict[str, Any]]:
+        return []
+
+    def get_service(self) -> List[Dict[str, Any]]:
+        if not self._enabled:
+            return []
+        return [
+            {
+                "id": "EmbySubRefinerPoll",
+                "name": "收藏精翻字幕轮询",
+                "trigger": IntervalTrigger(minutes=max(1, self._poll_interval_min)),
+                "func": self.poll_and_process,
+                "kwargs": {},
+            }
+        ]
+
+    def get_api(self) -> List[Dict[str, Any]]:
+        return [
+            {
+                "path": "/scan_now",
+                "endpoint": self.api_scan_now,
+                "methods": ["POST"],
+                "summary": "立即扫描 Emby 收藏并处理队列",
+            },
+            {
+                "path": "/ping_worker",
+                "endpoint": self.api_ping_worker,
+                "methods": ["GET"],
+                "summary": "检测 Mac 算力 Worker 状态",
+            },
+            {
+                "path": "/clear_history",
+                "endpoint": self.api_clear_history,
+                "methods": ["POST"],
+                "summary": "清空精翻历史记录",
+            },
+            {
+                "path": "/status",
+                "endpoint": self.api_status,
+                "methods": ["GET"],
+                "summary": "获取实时队列与任务状态",
+            },
+        ]
+
+    def api_scan_now(self) -> Dict[str, Any]:
+        if not self._enabled:
+            return {"success": False, "message": "插件未启用"}
+        if _RUN_LOCK.locked():
+            return {"success": False, "message": "已有精翻任务正在执行中"}
+        threading.Thread(target=self.poll_and_process, daemon=True).start()
+        return {"success": True, "message": "已开始扫描 Emby 收藏"}
+
+    def api_ping_worker(self) -> Dict[str, Any]:
+        h = self.ping_worker_quick(timeout=3.0)
+        return {"success": bool(h.get("ok")), **h}
+
+    def api_clear_history(self, reset_processed: bool = False) -> Dict[str, Any]:
+        self.save_data("history", [])
+        if reset_processed:
+            self.save_data("processed", [])
+        return {"success": True, "message": "已清空历史记录"}
+
+    def api_status(self) -> Dict[str, Any]:
+        return {
+            "enabled": self._enabled,
+            "whisper_model": self.whisper_model,
+            "worker": self.ping_worker_quick(timeout=2.0),
+            "current_job": self.get_current_job_snapshot(),
+            "queue": self.get_queue_snapshot(),
+            "history": self.get_history_snapshot()[:30],
+        }
+
+    def get_form(self) -> Tuple[Optional[List[dict]], Dict[str, Any]]:
+        defaults: Dict[str, Any] = {
+            "enabled": False,
+            "poll_interval_min": 3,
+            "mediaservers": [],
+            "watch_users": "",
+            "path_prefix_filter": "",
+            "unfavorite_after_done": False,
+            "notify_enabled": True,
+            "worker_url": "",
+            "whisper_model": "small",
+            "use_glossary": True,
+            "custom_glossary": "",
+            "add_sub_badge": True,
+            "u115_storage_name": "u115",
+            "emby_path_prefix": "/媒体库",
+            "local_path_prefix": "/媒体库",
+            "cloud115_path_prefix": "/媒体库",
+            "move_target_dir": "",
+            "backup_old_sub": True,
+        }
+        return ui.build_form(self._server_options()), defaults
+
+    def get_page(self) -> List[dict]:
+        return ui.build_page(self)
+
+    def stop_service(self) -> None:
+        _STOP_EVENT.set()
+
+    # --- Data helpers ---
+    def get_queue_snapshot(self) -> List[Dict[str, Any]]:
+        data = self.get_data("queue")
+        return list(data) if isinstance(data, list) else []
+
+    def get_history_snapshot(self) -> List[Dict[str, Any]]:
+        data = self.get_data("history")
+        return list(data) if isinstance(data, list) else []
+
+    def get_processed_set(self) -> Set[str]:
+        data = self.get_data("processed")
+        return {str(x) for x in data} if isinstance(data, list) else set()
+
+    def get_current_job_snapshot(self) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            return dict(self._current_job) if self._current_job else None
+
+    def _set_current_job(self, info: Optional[Dict[str, Any]]) -> None:
+        with self._lock:
+            self._current_job = dict(info) if info else None
+
+    def _append_history(self, record: Dict[str, Any]) -> None:
+        hist = self.get_history_snapshot()
+        hist.insert(0, record)
+        self.save_data("history", hist[:100])
+
+    # --- MediaServer / Emby helpers ---
+    def _server_services(self) -> Dict[str, Any]:
+        try:
+            helper = MediaServerHelper()
+            services = helper.get_services(name_filters=self._mediaservers or None) or {}
+            return {k: v for k, v in services.items() if str(getattr(v, "type", "")).lower() == "emby"}
+        except Exception as e:
+            logger.warning(f"【EmbySubRefiner】获取 Emby 服务列表失败: {e}")
+            return {}
+
+    def _server_options(self) -> List[Dict[str, str]]:
+        opts = []
+        for name in self._server_services().keys():
+            opts.append({"title": name, "value": name})
+        return opts
+
+    @staticmethod
+    def _emby_creds(inst: Any) -> Tuple[str, str]:
+        host = str(getattr(inst, "_host", "") or "").rstrip("/")
+        apikey = str(getattr(inst, "_apikey", "") or "").strip()
+        if not host.startswith(("http://", "https://")) and host:
+            host = f"http://{host}"
+        return host, apikey
+
+    def _emby_get_json(self, inst: Any, rel_url: str) -> Any:
+        host, apikey = self._emby_creds(inst)
+        if host and apikey:
+            sep = "&" if "?" in rel_url else "?"
+            url = f"{host}/emby/{rel_url.lstrip('/')}{sep}api_key={quote(apikey)}"
+            sess = _session_for_url(url)
+            r = sess.get(url, timeout=15)
+            if 200 <= r.status_code < 300:
+                return r.json()
+        resp = inst.get_data(url=f"[HOST]{rel_url.lstrip('/')}")
+        if resp is not None and callable(getattr(resp, "json", None)):
+            return resp.json()
+        return None
+
+    def _emby_post(self, inst: Any, rel_url: str, payload: Optional[Dict[str, Any]] = None) -> bool:
+        host, apikey = self._emby_creds(inst)
+        if host and apikey:
+            sep = "&" if "?" in rel_url else "?"
+            url = f"{host}/emby/{rel_url.lstrip('/')}{sep}api_key={quote(apikey)}"
+            sess = _session_for_url(url)
+            r = sess.post(url, json=payload, timeout=15)
+            return 200 <= r.status_code < 300
+        try:
+            resp = inst.post_data(url=f"[HOST]{rel_url.lstrip('/')}", data=json.dumps(payload) if payload else None)
+            st = getattr(resp, "status_code", None)
+            return bool(200 <= int(st) < 300) if st is not None else bool(resp)
+        except Exception:
+            return False
+
+    def _emby_delete(self, inst: Any, rel_url: str) -> bool:
+        host, apikey = self._emby_creds(inst)
+        if not (host and apikey):
+            return False
+        sep = "&" if "?" in rel_url else "?"
+        url = f"{host}/emby/{rel_url.lstrip('/')}{sep}api_key={quote(apikey)}"
+        sess = _session_for_url(url)
+        r = sess.delete(url, timeout=15)
+        return 200 <= r.status_code < 300
+
+    # --- Mac Worker helpers ---
+    def ping_worker_quick(self, timeout: float = 2.0) -> Dict[str, Any]:
+        if not self._worker_url:
+            return {"ok": False, "error": "未配置 Worker 地址"}
+        url = f"{self._worker_url}/health"
+        try:
+            sess = _session_for_url(url)
+            r = sess.get(url, timeout=timeout)
+            if r.status_code == 200:
+                data = r.json()
+                return data if isinstance(data, dict) else {"ok": True}
+            return {"ok": False, "error": f"HTTP {r.status_code}"}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    # --- Notification ---
+    def _notify(self, title: str, text: str) -> None:
+        if not self._notify_enabled:
+            return
+        try:
+            self.post_message(mtype=_MsgType.MediaServer, title=title, text=text)
+        except Exception as e:
+            logger.debug(f"【EmbySubRefiner】发送通知失败: {e}")
+
+    # --- Polling & Queueing ---
+    def _poll_emby_favorites(self) -> int:
+        services = self._server_services()
+        if not services:
+            return 0
+        allowed_users = {u.lower() for u in core.parse_csv_or_lines(self._watch_users)}
+        path_prefixes = core.parse_csv_or_lines(self._path_prefix_filter)
+        processed = self.get_processed_set()
+        queue = self.get_queue_snapshot()
+        queued_ids = {str(q.get("item_id")) for q in queue if q.get("item_id")}
+        added = 0
+
+        for srv_name, srv in services.items():
+            inst = getattr(srv, "instance", None)
+            if not inst:
+                continue
+            try:
+                users = self._emby_get_json(inst, "Users") or []
+            except Exception as e:
+                logger.warning(f"【EmbySubRefiner】读取 Emby 用户失败 ({srv_name}): {e}")
+                continue
+            for u in users:
+                uid = str(u.get("Id") or "").strip()
+                uname = str(u.get("Name") or "").strip()
+                if not uid:
+                    continue
+                if allowed_users and uname.lower() not in allowed_users:
+                    continue
+                try:
+                    data = self._emby_get_json(
+                        inst,
+                        f"Users/{uid}/Items?Recursive=true&Filters=IsFavorite&IncludeItemTypes=Movie&Fields=Path,MediaSources,OriginalTitle",
+                    ) or {}
+                except Exception as e:
+                    logger.warning(f"【EmbySubRefiner】读取收藏失败 ({srv_name}/{uname}): {e}")
+                    continue
+                for item in data.get("Items") or []:
+                    if not core.should_process_favorite(item, path_prefixes, processed, queued_ids):
+                        continue
+                    item_id = str(item.get("Id") or "")
+                    queue.append(
+                        {
+                            "server_name": srv_name,
+                            "user_id": uid,
+                            "user_name": uname,
+                            "item_id": item_id,
+                            "title": str(item.get("Name") or "").strip(),
+                            "original_title": str(item.get("OriginalTitle") or "").strip(),
+                            "emby_path": str(item.get("Path") or "").strip(),
+                            "status": "queued",
+                            "enqueued_at": _now_str(),
+                        }
+                    )
+                    queued_ids.add(item_id)
+                    added += 1
+
+        if added:
+            self.save_data("queue", queue)
+            logger.info(f"【EmbySubRefiner】新增 {added} 部 Emby 收藏影片至精翻队列")
+        return added
+
+    def poll_and_process(self) -> None:
+        if not self._enabled or _STOP_EVENT.is_set():
+            return
+        if not _RUN_LOCK.acquire(blocking=False):
+            return
+        try:
+            self._poll_emby_favorites()
+            queue = self.get_queue_snapshot()
+            if not queue:
+                return
+            health = self.ping_worker_quick(timeout=3.0)
+            if not health.get("ok"):
+                logger.info(f"【EmbySubRefiner】Mac Worker 暂不在线 ({health.get('error')})，{len(queue)} 部任务继续排队等待")
+                return
+
+            while queue and self._enabled and not _STOP_EVENT.is_set():
+                if not self.ping_worker_quick(timeout=2.0).get("ok"):
+                    logger.info("【EmbySubRefiner】Mac Worker 离线，暂停队列等待恢复")
+                    break
+                job = queue[0]
+                ok = self._process_one_job(job)
+                queue.pop(0)
+                self.save_data("queue", queue)
+                if not ok:
+                    if not self.ping_worker_quick(timeout=2.0).get("ok"):
+                        break
+        finally:
+            self._set_current_job(None)
+            _RUN_LOCK.release()
+
+    # --- Audio extraction ---
+    @staticmethod
+    def _find_ffmpeg() -> str:
+        for cand in ("/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"):
+            if Path(cand).is_file():
+                return cand
+        return shutil.which("ffmpeg") or "ffmpeg"
+
+    def _extract_audio_wav(self, src_url_or_path: str, out_wav: Path, timeout_sec: int = 1200) -> None:
+        ffmpeg = self._find_ffmpeg()
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            src_url_or_path,
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-c:a",
+            "pcm_s16le",
+            str(out_wav),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
+        if res.returncode != 0 or not out_wav.is_file() or out_wav.stat().st_size < 1024:
+            err = (res.stderr or "").strip()[:300]
+            raise RuntimeError(f"ffmpeg 抽音轨失败 (rc={res.returncode}): {err}")
+
+    # --- 115 Storage helpers ---
+    def _ensure_115_dir(self, sc: Any, folder_path: str, storage_name: str) -> Optional[Any]:
+        clean = "/" + folder_path.strip().strip("/")
+        if clean == "/":
+            return FileItem(storage=storage_name, path="/", fileid="0", type="dir")
+        parts = [p for p in clean.split("/") if p]
+        cur_path = "/"
+        cur_item = FileItem(storage=storage_name, path="/", fileid="0", type="dir")
+        for part in parts:
+            next_path = f"{cur_path.rstrip('/')}/{part}"
+            found = sc.get_item(FileItem(storage=storage_name, path=next_path + "/")) or sc.get_item(
+                FileItem(storage=storage_name, path=next_path)
+            )
+            if not found:
+                found = sc.create_folder(cur_item, part)
+                if not found:
+                    found = sc.get_item(FileItem(storage=storage_name, path=next_path + "/")) or sc.get_item(
+                        FileItem(storage=storage_name, path=next_path)
+                    )
+            if not found:
+                return None
+            cur_item = found
+            cur_path = next_path
+        return cur_item
+
+    def _upload_115_replace(self, sc: Any, dir_item: Any, cloud_dir: str, local_file: Path, storage_name: str) -> bool:
+        target_path = f"{cloud_dir.rstrip('/')}/{local_file.name}"
+        existing = sc.get_item(FileItem(storage=storage_name, path=target_path))
+        if existing:
+            try:
+                sc.delete_file(existing)
+            except Exception as e:
+                logger.warning(f"【EmbySubRefiner】删除 115 旧文件失败 ({target_path}): {e}")
+        uploaded = sc.upload_file(dir_item, local_file, local_file.name)
+        if uploaded:
+            return True
+        return bool(sc.get_item(FileItem(storage=storage_name, path=target_path)))
+
+    def _move_115_folder(self, sc: Any, src_dir_path: str, dst_dir_path: str, storage_name: str) -> bool:
+        src_clean = "/" + src_dir_path.strip().strip("/")
+        dst_clean = "/" + dst_dir_path.strip().strip("/")
+        dst_parent = str(PurePosixPath(dst_clean).parent)
+        dst_name = PurePosixPath(dst_clean).name
+
+        src_item = sc.get_item(FileItem(storage=storage_name, path=src_clean + "/")) or sc.get_item(
+            FileItem(storage=storage_name, path=src_clean)
+        )
+        if not src_item:
+            logger.warning(f"【EmbySubRefiner】115 源目录不存在: {src_clean}")
+            return False
+
+        parent_item = self._ensure_115_dir(sc, dst_parent, storage_name)
+        if not parent_item:
+            logger.warning(f"【EmbySubRefiner】无法创建 115 目标父目录: {dst_parent}")
+            return False
+
+        # First attempt: native directory move (preserves pickcode & moves all children atomically)
+        try:
+            moved = bool(sc.move_file(src_item, Path(dst_parent), dst_name))
+            if moved or sc.get_item(FileItem(storage=storage_name, path=dst_clean)):
+                return True
+        except Exception as e:
+            logger.info(f"【EmbySubRefiner】115 整目录 move_file 回退为逐项迁移: {e}")
+
+        # Fallback: create target folder & move every entry recursively
+        dst_item = self._ensure_115_dir(sc, dst_clean, storage_name)
+        if not dst_item:
+            return False
+        ok_all = self._move_115_children_recursive(sc, src_item, dst_clean, storage_name)
+        if ok_all:
+            try:
+                sc.delete_file(src_item)
+            except Exception:
+                pass
+        return ok_all
+
+    def _move_115_children_recursive(self, sc: Any, src_dir_item: Any, dst_dir_path: str, storage_name: str) -> bool:
+        children = sc.list_files(src_dir_item, recursion=False) or []
+        ok_all = True
+        for ch in children:
+            cname = str(getattr(ch, "name", "") or PurePosixPath(str(getattr(ch, "path", ""))).name)
+            ctype = str(getattr(ch, "type", "") or "").lower()
+            if ctype == "dir":
+                sub_dst = f"{dst_dir_path.rstrip('/')}/{cname}"
+                sub_dst_item = self._ensure_115_dir(sc, sub_dst, storage_name)
+                if not sub_dst_item or not self._move_115_children_recursive(sc, ch, sub_dst, storage_name):
+                    ok_all = False
+            else:
+                try:
+                    if not sc.move_file(ch, Path(dst_dir_path), cname):
+                        ok_all = False
+                except Exception:
+                    ok_all = False
+        return ok_all
+
+    # --- Main single-job pipeline ---
+    def _process_one_job(self, job: Dict[str, Any]) -> bool:
+        t_start = time.time()
+        item_id = str(job.get("item_id") or "")
+        title = str(job.get("title") or "").strip()
+        emby_path = str(job.get("emby_path") or "").strip()
+        srv_name = str(job.get("server_name") or "")
+        user_id = str(job.get("user_id") or "")
+        whisper_model = self.whisper_model
+
+        self._set_current_job(
+            {
+                "item_id": item_id,
+                "title": title,
+                "stage": "准备本地文件与 NFO",
+                "progress": 2,
+                "whisper_model": whisper_model,
+            }
+        )
+
+        srv = self._server_services().get(srv_name)
+        emby_inst = getattr(srv, "instance", None) if srv else None
+
+        try:
+            if not emby_path:
+                raise RuntimeError("Emby 条目缺少 Path 路径")
+
+            local_media = Path(core.map_emby_to_local(emby_path, self._emby_path_prefix, self._local_path_prefix))
+            if not local_media.exists():
+                raise RuntimeError(f"本地文件不存在: {local_media}")
+
+            movie_dir = local_media.parent if local_media.is_file() else local_media
+            stem = local_media.stem if local_media.is_file() else movie_dir.name
+            nfo_path = movie_dir / f"{stem}.nfo"
+            nfo_meta = core.parse_nfo_metadata(nfo_path)
+
+            if local_media.suffix.lower() == ".strm":
+                stream_src = core.extract_strm_url(local_media)
+                if not stream_src:
+                    raise RuntimeError(f".strm 文件为空: {local_media}")
+            else:
+                stream_src = str(local_media)
+
+            # 1. Extract 16kHz mono WAV
+            self._set_current_job(
+                {
+                    "item_id": item_id,
+                    "title": title,
+                    "number": nfo_meta.get("number", ""),
+                    "stage": "ffmpeg 流式抽取音轨中...",
+                    "progress": 5,
+                    "whisper_model": whisper_model,
+                }
+            )
+            with tempfile.TemporaryDirectory(prefix="embysub_") as tmpdir:
+                wav_path = Path(tmpdir) / f"{uuid.uuid4().hex[:10]}.wav"
+                self._extract_audio_wav(stream_src, wav_path)
+
+                # 2. Build dynamic glossary & submit to Mac Worker
+                glossary = core.build_job_glossary(
+                    nfo_meta=nfo_meta,
+                    custom_glossary_text=self._custom_glossary,
+                    use_jav_dict=self._use_glossary,
+                )
+                job_id = uuid.uuid4().hex[:12]
+                meta_payload = {
+                    "job_id": job_id,
+                    "whisper_model": whisper_model,
+                    "number": nfo_meta.get("number", ""),
+                    "title_zh": title,
+                    "actors": nfo_meta.get("actors", []),
+                    "glossary": glossary,
+                }
+                meta_b64 = base64.b64encode(json.dumps(meta_payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
+                submit_url = f"{self._worker_url}/jobs"
+                sess = _session_for_url(submit_url)
+                self._set_current_job(
+                    {
+                        "item_id": item_id,
+                        "title": title,
+                        "number": nfo_meta.get("number", ""),
+                        "stage": "上传音轨至 Mac Worker...",
+                        "progress": 10,
+                        "whisper_model": whisper_model,
+                    }
+                )
+                with open(wav_path, "rb") as wf:
+                    resp = sess.post(
+                        submit_url,
+                        data=wf,
+                        headers={
+                            "Content-Type": "application/octet-stream",
+                            "X-Job-Meta": meta_b64,
+                        },
+                        timeout=300,
+                    )
+                if resp.status_code not in (200, 202):
+                    raise RuntimeError(f"Worker 提交失败: HTTP {resp.status_code} {resp.text[:200]}")
+
+            # 3. Poll Worker until completion
+            poll_url = f"{self._worker_url}/jobs/{job_id}"
+            worker_result: Optional[Dict[str, Any]] = None
+            while not _STOP_EVENT.is_set():
+                time.sleep(5.0)
+                r = sess.get(poll_url, timeout=15)
+                if r.status_code != 200:
+                    raise RuntimeError(f"Worker 查询失败: HTTP {r.status_code}")
+                data = r.json()
+                st = str(data.get("status") or "")
+                w_prog = int(data.get("progress") or 0)
+                mapped_prog = 10 + int(w_prog * 0.78)
+                self._set_current_job(
+                    {
+                        "item_id": item_id,
+                        "title": title,
+                        "number": nfo_meta.get("number", ""),
+                        "stage": str(data.get("stage") or st),
+                        "progress": mapped_prog,
+                        "whisper_model": whisper_model,
+                    }
+                )
+                if st == "done":
+                    worker_result = data
+                    break
+                if st in ("error", "cancelled"):
+                    raise RuntimeError(str(data.get("error") or st))
+
+            if not worker_result:
+                raise RuntimeError("任务被中止")
+
+            srt_text = str(worker_result.get("srt_text") or "")
+            ok_srt, seg_count, reason = core.validate_srt_text(srt_text)
+            if not ok_srt:
+                raise RuntimeError(f"字幕校验未通过: {reason}")
+
+            # 4. Write local .chs.srt (+ optional backup)
+            self._set_current_job(
+                {
+                    "item_id": item_id,
+                    "title": title,
+                    "stage": "写入字幕、补打角标并回传 115...",
+                    "progress": 90,
+                    "whisper_model": whisper_model,
+                }
+            )
+            local_srt = movie_dir / f"{stem}.chs.srt"
+            if self._backup_old_sub and local_srt.is_file():
+                bak = movie_dir / f"{stem}.chs.srt.bak"
+                shutil.copy2(local_srt, bak)
+            local_srt.write_text(srt_text, encoding="utf-8")
+
+            updated_files: List[Path] = [local_srt]
+            if self._add_sub_badge:
+                updated_files.extend(core.restamp_sub_badge(movie_dir, stem, nfo_meta))
+                if core.ensure_nfo_sub_tag(nfo_path):
+                    updated_files.append(nfo_path)
+
+            # 5. Upload updated files to 115
+            old_cloud_dir = core.map_emby_to_115(
+                str(PurePosixPath(emby_path).parent),
+                self._emby_path_prefix,
+                self._cloud115_path_prefix,
+            )
+            sc = StorageChain() if StorageChain else None
+            if sc and FileItem:
+                cloud_dir_item = self._ensure_115_dir(sc, old_cloud_dir, self._u115_storage_name)
+                if cloud_dir_item:
+                    for fp in updated_files:
+                        if not self._upload_115_replace(sc, cloud_dir_item, old_cloud_dir, fp, self._u115_storage_name):
+                            logger.warning(f"【EmbySubRefiner】上传 115 失败: {old_cloud_dir}/{fp.name}")
+                else:
+                    logger.warning(f"【EmbySubRefiner】未找到 115 目录，跳过云端回传: {old_cloud_dir}")
+
+            # 6. Optional full-folder migration (115 + local)
+            dest_display = "原地入库"
+            moved_new_emby_dir = ""
+            target_cloud_dir = core.compute_migration_target(old_cloud_dir, self._move_target_dir)
+            if target_cloud_dir:
+                self._set_current_job(
+                    {
+                        "item_id": item_id,
+                        "title": title,
+                        "stage": "整目录迁移至目标目录...",
+                        "progress": 95,
+                        "whisper_model": whisper_model,
+                    }
+                )
+                target_local_dir = Path(
+                    core.map_emby_to_local(target_cloud_dir, self._cloud115_path_prefix, self._local_path_prefix)
+                )
+                if sc and FileItem:
+                    if not self._move_115_folder(sc, old_cloud_dir, target_cloud_dir, self._u115_storage_name):
+                        logger.warning(f"【EmbySubRefiner】115 目录迁移失败: {old_cloud_dir} -> {target_cloud_dir}")
+                target_local_dir.parent.mkdir(parents=True, exist_ok=True)
+                if target_local_dir.exists():
+                    # Merge files safely if destination folder already exists
+                    for item_fp in list(movie_dir.iterdir()):
+                        dst_fp = target_local_dir / item_fp.name
+                        if dst_fp.exists():
+                            if dst_fp.is_dir():
+                                shutil.rmtree(dst_fp)
+                            else:
+                                dst_fp.unlink()
+                        shutil.move(str(item_fp), str(dst_fp))
+                    try:
+                        movie_dir.rmdir()
+                    except Exception:
+                        pass
+                else:
+                    shutil.move(str(movie_dir), str(target_local_dir))
+                dest_display = target_cloud_dir
+                moved_new_emby_dir = core.map_local_to_emby(
+                    str(target_local_dir), self._local_path_prefix, self._emby_path_prefix
+                )
+
+            # 7. Refresh Emby
+            if emby_inst:
+                if moved_new_emby_dir:
+                    old_emby_dir = str(PurePosixPath(emby_path).parent)
+                    self._emby_post(
+                        emby_inst,
+                        "Library/Media/Updated",
+                        {
+                            "Updates": [
+                                {"Path": old_emby_dir, "UpdateType": "Deleted"},
+                                {"Path": moved_new_emby_dir, "UpdateType": "Created"},
+                            ]
+                        },
+                    )
+                else:
+                    self._emby_post(
+                        emby_inst,
+                        f"Items/{item_id}/Refresh?Recursive=true&MetadataRefreshMode=FullRefresh"
+                        "&ImageRefreshMode=FullRefresh&ReplaceAllMetadata=true&ReplaceAllImages=true",
+                    )
+
+                if self._unfavorite_after_done and user_id:
+                    self._emby_delete(emby_inst, f"Users/{user_id}/FavoriteItems/{item_id}")
+
+            # 8. Record processed & history
+            processed = self.get_processed_set()
+            processed.add(item_id)
+            self.save_data("processed", sorted(processed))
+
+            elapsed = round(time.time() - t_start, 1)
+            self._append_history(
+                {
+                    "item_id": item_id,
+                    "title": title or stem,
+                    "whisper_model": whisper_model,
+                    "segments": seg_count,
+                    "elapsed_sec": elapsed,
+                    "dest_dir": dest_display,
+                    "status": "success",
+                    "finished_at": _now_str(),
+                }
+            )
+            self._notify(
+                "收藏精翻字幕完成",
+                f"影片：{title or stem}\n模型：{whisper_model}\n字幕：{seg_count} 条\n耗时：{elapsed}s\n目录：{dest_display}",
+            )
+            logger.info(f"【EmbySubRefiner】完成: {title or stem} ({seg_count} 条, {elapsed}s -> {dest_display})")
+            return True
+        except Exception as e:
+            elapsed = round(time.time() - t_start, 1)
+            logger.error(f"【EmbySubRefiner】处理失败 ({title or item_id}): {e}")
+            self._append_history(
+                {
+                    "item_id": item_id,
+                    "title": title or item_id,
+                    "whisper_model": whisper_model,
+                    "segments": 0,
+                    "elapsed_sec": elapsed,
+                    "dest_dir": "-",
+                    "status": "failed",
+                    "error": str(e),
+                    "finished_at": _now_str(),
+                }
+            )
+            self._notify("收藏精翻字幕失败", f"影片：{title or item_id}\n原因：{e}")
+            return False

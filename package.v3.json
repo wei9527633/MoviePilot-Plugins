@@ -100,5 +100,20 @@
       "v1.1.0": "1) 修正「仅补全缺失」刷新参数为 FullRefresh + ReplaceAll=false，确保真正联网补缺不覆盖现有 NFO/封面；2) 调换预检与父子去重顺序，修复完整剧集误跳过缺失单集的问题，并支持自定义检查维度（封面图/背景图/简介/外部 ID）；3) 新增缺项冷却缓存与一键清空冷却/游标 API，避免冷门条目反复无效请求；4) 新增大库「全库轻量缺项巡检」（游标分批）与 TransferComplete 入库事件延迟精准刷新。",
       "v1.0.0": "1) 自动分页拉取最近 N 天入库条目（突破单页 200 条限制，支持可配置查询上限与条目类型过滤）；2) 父子级去重：同一剧集存在 Series 刷新时自动合并旗下 Episode，避免重复刷新风暴；3) 智能缺失预检：仅补全模式下自动跳过已具备封面图、简介和外部 ID 的完整条目；4) 支持媒体库白名单与黑名单过滤、请求毫秒级节流、进程级防重入锁及历史运行看板与一键立即刷新。"
     }
+  },
+  "EmbySubRefiner": {
+    "name": "收藏精翻字幕助手",
+    "description": "监听 Emby 收藏影片，调用局域网 Whisper + Sakura 词典精翻 .chs.srt、补打中字角标、整目录迁移并刷新 Emby。",
+    "labels": "媒体库,字幕,AI,Emby,115",
+    "version": "1.0.0",
+    "icon": "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png",
+    "author": "wei9527633",
+    "level": 1,
+    "release": true,
+    "v3": true,
+    "system_version": ">=3.0.0,<4",
+    "history": {
+      "v1.0.0": "初始版本：1) 轮询 Emby 收藏（❤️）影片（监听账号/路径前缀/自动取消收藏均可选）；2) 调用容器 ffmpeg 从 .strm 直链流式抽取 16kHz 音频并提交至局域网算力 Worker（支持 small / large-v3-turbo / medium 下拉切换），分时调度 Whisper 听写与 Sakura-14B 精翻（离线自动排队）；3) 自动复用 JavOrganizer 内置词典与离线女优库，支持自定义补充术语表；4) 自动补打「中字」角标（优先基于 fanart 重绘无重叠）；5) 回传 115 与本地目录，支持可选整目录迁移（视频/字幕/NFO/封面/剧照同步迁移不改变 pickcode）并刷新 Emby。"
+    }
   }
 }

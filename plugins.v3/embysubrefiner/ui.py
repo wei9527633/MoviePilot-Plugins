@@ -1,0 +1,537 @@
+"""MoviePilot v3 Vuetify JSON configuration form and dashboard UI for EmbySubRefiner."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List
+
+MUTED = "opacity:.68;font-size:12px;line-height:1.6;"
+STATUS_COLORS = {
+    "success": "#2ea87b",
+    "done": "#2ea87b",
+    "error": "#e46e73",
+    "failed": "#e46e73",
+    "queued": "#8492a6",
+    "extracting": "#3b82f6",
+    "transcribing": "#3b82f6",
+    "translating": "#8b5cf6",
+    "uploading": "#10b981",
+    "moving": "#f59e0b",
+}
+
+
+def _node(component: str, content: Any = None, text: Any = None, **props: Any) -> Dict[str, Any]:
+    res: Dict[str, Any] = {"component": component}
+    if content is not None:
+        res["content"] = content
+    if text is not None:
+        res["text"] = str(text)
+    if props:
+        res["props"] = props
+    return res
+
+
+def _col(child: Dict[str, Any], md: int = 6) -> Dict[str, Any]:
+    return _node("VCol", content=[child], cols=12, md=md)
+
+
+def _switch(model: str, label: str, hint: str = "") -> Dict[str, Any]:
+    props: Dict[str, Any] = {"model": model, "label": label, "color": "primary"}
+    if hint:
+        props["hint"] = hint
+        props["persistentHint"] = True
+    return _node("VSwitch", **props)
+
+
+def _section(title: str, subtitle: str, cols: List[Dict[str, Any]]) -> Dict[str, Any]:
+    return _node(
+        "VCard",
+        variant="outlined",
+        style="margin-bottom:14px;",
+        content=[
+            _node(
+                "VCardText",
+                content=[
+                    _node("div", text=title, style="font-size:15px;font-weight:600;margin-bottom:2px;"),
+                    _node("div", text=subtitle, style=MUTED + "margin-bottom:14px;"),
+                    _node("VRow", content=cols),
+                ],
+            )
+        ],
+    )
+
+
+def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
+    """Build MoviePilot v3 native configuration form schema."""
+    whisper_items = [
+        {"title": "small（速度快 · 默认推荐，约 25 分钟/部）", "value": "small"},
+        {"title": "large-v3-turbo（日语精度与速度最均衡，约 35–45 分钟/部）", "value": "large-v3-turbo"},
+        {"title": "medium（传统高精度档位，约 45–50 分钟/部）", "value": "medium"},
+    ]
+
+    basic_section = _section(
+        "基础与 Emby 收藏轮询",
+        "监听 Emby 收藏（❤️）影片并自动入队精翻；不改动 Emby 插件本体。",
+        [
+            _col(_switch("enabled", "启用插件", "开启收藏轮询与字幕精翻任务总开关"), md=6),
+            _col(_switch("notify_enabled", "发送完成通知", "精翻入库或失败时通过 MoviePilot 通知渠道推送"), md=6),
+            _col(
+                _node(
+                    "VSelect",
+                    model="mediaservers",
+                    label="Emby 服务器（留空使用全部 Emby）",
+                    items=server_options,
+                    multiple=True,
+                    chips=True,
+                    closableChips=True,
+                    clearable=True,
+                ),
+                md=6,
+            ),
+            _col(
+                _node(
+                    "VTextField",
+                    model="poll_interval_min",
+                    label="收藏轮询间隔（分钟）",
+                    type="number",
+                    hint="默认 3 分钟检查一次收藏列表",
+                    persistentHint=True,
+                ),
+                md=6,
+            ),
+            _col(
+                _node(
+                    "VTextField",
+                    model="watch_users",
+                    label="监听 Emby 账号（留空监听全部）",
+                    placeholder="例如：user1,user2",
+                    hint="多个账号用英文逗号分隔；留空监听该 Emby 下所有账号收藏",
+                    persistentHint=True,
+                    clearable=True,
+                ),
+                md=6,
+            ),
+            _col(
+                _node(
+                    "VTextField",
+                    model="path_prefix_filter",
+                    label="监听路径前缀过滤（留空全库生效）",
+                    placeholder="例如：/media/movies",
+                    hint="多个前缀用逗号分隔；仅匹配 Emby 路径以此开头的收藏影片",
+                    persistentHint=True,
+                    clearable=True,
+                ),
+                md=6,
+            ),
+            _col(_switch("unfavorite_after_done", "精翻完成后自动取消收藏", "关闭则保留收藏并内部记录已处理，防止重复跑"), md=6),
+            _col(_switch("add_sub_badge", "自动补打「中字」角标", "复用 JavOrganizer 样式与字体，优先基于 fanart 重绘无重叠"), md=6),
+        ],
+    )
+
+    worker_section = _section(
+        "算力 Worker 与模型 / 词典",
+        "将抽取的 16kHz 音频发送至局域网算力机（如 Mac），分时调度 Whisper 听写与 Sakura-14B 精翻。",
+        [
+            _col(
+                _node(
+                    "VTextField",
+                    model="worker_url",
+                    label="字幕精翻 Worker 地址",
+                    placeholder="http://192.168.x.x:8081",
+                    hint="局域网 IP 自动直连绕过代理；离线时群晖自动排队等待上线",
+                    persistentHint=True,
+                    clearable=True,
+                ),
+                md=6,
+            ),
+            _col(
+                _node(
+                    "VSelect",
+                    model="whisper_model",
+                    label="Whisper 听写模型档位",
+                    items=whisper_items,
+                ),
+                md=6,
+            ),
+            _col(_switch("use_glossary", "启用术语表与词典（推荐）", "自动复用 JavOrganizer 内置词典与离线女优库，按台词动态注入"), md=12),
+            _col(
+                _node(
+                    "VTextarea",
+                    model="custom_glossary",
+                    label="自定义补充术语表（可选）",
+                    placeholder="每行一条，支持：\n日文原文=中文译文\n日文原文->中文译文 #备注",
+                    rows=3,
+                    hint="优先级高于内置词典；留空则仅使用自动词典",
+                    persistentHint=True,
+                ),
+                md=12,
+            ),
+        ],
+    )
+
+    storage_section = _section(
+        "115 回传与整目录迁移",
+        "精翻完成后将 .chs.srt 回传至 115 与本地目录；配置迁移目录后同步整目录搬迁 NFO/封面/剧照并刷新 Emby。",
+        [
+            _col(
+                _node(
+                    "VTextField",
+                    model="u115_storage_name",
+                    label="115 存储名称",
+                    placeholder="u115",
+                    hint="对应 MoviePilot 存储配置中的 115 存储标识",
+                    persistentHint=True,
+                ),
+                md=6,
+            ),
+            _col(_switch("backup_old_sub", "覆盖前备份旧字幕", "原目录已有同名 .chs.srt 时先备份为 .bak 再写入新字幕"), md=6),
+            _col(
+                _node(
+                    "VTextField",
+                    model="emby_path_prefix",
+                    label="Emby 路径前缀",
+                    placeholder="/media",
+                ),
+                md=4,
+            ),
+            _col(
+                _node(
+                    "VTextField",
+                    model="local_path_prefix",
+                    label="MP 容器本地路径前缀",
+                    placeholder="/media",
+                ),
+                md=4,
+            ),
+            _col(
+                _node(
+                    "VTextField",
+                    model="cloud115_path_prefix",
+                    label="115 网盘路径前缀",
+                    placeholder="/media",
+                ),
+                md=4,
+            ),
+            _col(
+                _node(
+                    "VTextField",
+                    model="move_target_dir",
+                    label="精翻后迁移目标目录（留空则原地入库不移动）",
+                    placeholder="例如：/media/refined_subs",
+                    hint="整目录迁移（视频 + .chs.srt + NFO + 封面 + extrafanart），115 与本地同步移动不改变 pickcode",
+                    persistentHint=True,
+                    clearable=True,
+                ),
+                md=12,
+            ),
+        ],
+    )
+
+    return [
+        {
+            "component": "VForm",
+            "content": [basic_section, worker_section, storage_section],
+        }
+    ]
+
+
+def build_page(plugin: Any) -> List[dict]:
+    """Build live status dashboard page for EmbySubRefiner."""
+    health = plugin.ping_worker_quick()
+    worker_ok = bool(health.get("ok"))
+    worker_chip_text = "Worker 在线" if worker_ok else "Worker 离线（自动排队）"
+    worker_chip_color = "success" if worker_ok else "warning"
+    sakura_text = "Sakura 运行中" if health.get("sakura_running") else "Sakura 休眠（按需拉起）"
+
+    queue_items: List[Dict[str, Any]] = plugin.get_queue_snapshot()
+    history_items: List[Dict[str, Any]] = plugin.get_history_snapshot()
+    cur_job = plugin.get_current_job_snapshot()
+
+    done_count = sum(1 for h in history_items if h.get("status") == "success")
+
+    stat_cards = _node(
+        "VRow",
+        style="margin-bottom:12px;",
+        content=[
+            _col(
+                _node(
+                    "VCard",
+                    variant="tonal",
+                    content=[
+                        _node(
+                            "VCardText",
+                            content=[
+                                _node("div", text="算力节点状态", style=MUTED),
+                                _node(
+                                    "VChip",
+                                    text=worker_chip_text,
+                                    color=worker_chip_color,
+                                    size="small",
+                                    style="margin-top:6px;",
+                                ),
+                                _node("div", text=sakura_text, style=MUTED + "margin-top:4px;"),
+                            ],
+                        )
+                    ],
+                ),
+                md=3,
+            ),
+            _col(
+                _node(
+                    "VCard",
+                    variant="tonal",
+                    content=[
+                        _node(
+                            "VCardText",
+                            content=[
+                                _node("div", text="当前 Whisper 档位", style=MUTED),
+                                _node("div", text=plugin.whisper_model, style="font-size:20px;font-weight:700;margin-top:4px;"),
+                            ],
+                        )
+                    ],
+                ),
+                md=3,
+            ),
+            _col(
+                _node(
+                    "VCard",
+                    variant="tonal",
+                    content=[
+                        _node(
+                            "VCardText",
+                            content=[
+                                _node("div", text="待精翻队列", style=MUTED),
+                                _node("div", text=f"{len(queue_items)} 部", style="font-size:20px;font-weight:700;margin-top:4px;"),
+                            ],
+                        )
+                    ],
+                ),
+                md=3,
+            ),
+            _col(
+                _node(
+                    "VCard",
+                    variant="tonal",
+                    content=[
+                        _node(
+                            "VCardText",
+                            content=[
+                                _node("div", text="累计完成", style=MUTED),
+                                _node("div", text=f"{done_count} 部", style="font-size:20px;font-weight:700;margin-top:4px;"),
+                            ],
+                        )
+                    ],
+                ),
+                md=3,
+            ),
+        ],
+    )
+
+    actions = _node(
+        "div",
+        style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;",
+        content=[
+            _node(
+                "VBtn",
+                text="立即扫描 Emby 收藏",
+                color="primary",
+                variant="elevated",
+                size="small",
+                events={
+                    "click": {
+                        "api": "plugin/EmbySubRefiner/scan_now",
+                        "method": "post",
+                    }
+                },
+            ),
+            _node(
+                "VBtn",
+                text="检测 Worker 连接",
+                color="info",
+                variant="tonal",
+                size="small",
+                events={
+                    "click": {
+                        "api": "plugin/EmbySubRefiner/ping_worker",
+                        "method": "get",
+                    }
+                },
+            ),
+            _node(
+                "VBtn",
+                text="清空历史记录",
+                color="secondary",
+                variant="outlined",
+                size="small",
+                events={
+                    "click": {
+                        "api": "plugin/EmbySubRefiner/clear_history",
+                        "method": "post",
+                    }
+                },
+            ),
+        ],
+    )
+
+    children: List[dict] = [stat_cards, actions]
+
+    if cur_job:
+        prog = int(cur_job.get("progress") or 0)
+        children.append(
+            _node(
+                "VCard",
+                variant="outlined",
+                style="margin-bottom:14px;border-color:rgba(59,130,246,0.45);",
+                content=[
+                    _node(
+                        "VCardText",
+                        content=[
+                            _node(
+                                "div",
+                                text=f"正在处理：{cur_job.get('title') or cur_job.get('number') or '未知影片'}",
+                                style="font-size:15px;font-weight:600;margin-bottom:6px;",
+                            ),
+                            _node(
+                                "VProgressLinear",
+                                modelValue=prog,
+                                color="primary",
+                                height=10,
+                                rounded=True,
+                                style="margin-bottom:6px;",
+                            ),
+                            _node(
+                                "div",
+                                text=f"{cur_job.get('stage') or '处理中'} · {prog}% · 模型 {cur_job.get('whisper_model') or plugin.whisper_model}",
+                                style=MUTED,
+                            ),
+                        ],
+                    )
+                ],
+            )
+        )
+
+    if queue_items:
+        q_rows = [
+            _node(
+                "tr",
+                content=[
+                    _node("td", text=str(q.get("title") or q.get("name") or "-")),
+                    _node("td", text=str(q.get("user_name") or "-")),
+                    _node("td", text=str(q.get("status") or "queued")),
+                    _node("td", text=str(q.get("enqueued_at") or "-")),
+                ],
+            )
+            for q in queue_items[:20]
+        ]
+        children.append(
+            _node(
+                "VCard",
+                variant="outlined",
+                style="margin-bottom:14px;",
+                content=[
+                    _node(
+                        "VCardText",
+                        content=[
+                            _node("div", text=f"待处理队列（{len(queue_items)}）", style="font-size:15px;font-weight:600;margin-bottom:8px;"),
+                            _node(
+                                "VTable",
+                                density="compact",
+                                content=[
+                                    _node(
+                                        "thead",
+                                        content=[
+                                            _node(
+                                                "tr",
+                                                content=[
+                                                    _node("th", text="影片"),
+                                                    _node("th", text="收藏账号"),
+                                                    _node("th", text="状态"),
+                                                    _node("th", text="入队时间"),
+                                                ],
+                                            )
+                                        ],
+                                    ),
+                                    _node("tbody", content=q_rows),
+                                ],
+                            ),
+                        ],
+                    )
+                ],
+            )
+        )
+
+    if history_items:
+        h_rows = []
+        for h in history_items[:30]:
+            st = str(h.get("status") or "")
+            color = STATUS_COLORS.get(st, "#8492a6")
+            h_rows.append(
+                _node(
+                    "tr",
+                    content=[
+                        _node("td", text=str(h.get("title") or "-")),
+                        _node("td", text=str(h.get("whisper_model") or "-")),
+                        _node("td", text=f"{h.get('segments', 0)} 条"),
+                        _node("td", text=f"{h.get('elapsed_sec', 0)}s"),
+                        _node("td", text=str(h.get("dest_dir") or "原地入库")),
+                        _node(
+                            "td",
+                            content=[
+                                _node(
+                                    "VChip",
+                                    text="成功" if st == "success" else ("失败" if st == "failed" else st),
+                                    size="x-small",
+                                    color=color,
+                                )
+                            ],
+                        ),
+                    ],
+                )
+            )
+        children.append(
+            _node(
+                "VCard",
+                variant="outlined",
+                content=[
+                    _node(
+                        "VCardText",
+                        content=[
+                            _node("div", text="最近精翻记录", style="font-size:15px;font-weight:600;margin-bottom:8px;"),
+                            _node(
+                                "VTable",
+                                density="compact",
+                                content=[
+                                    _node(
+                                        "thead",
+                                        content=[
+                                            _node(
+                                                "tr",
+                                                content=[
+                                                    _node("th", text="影片"),
+                                                    _node("th", text="模型"),
+                                                    _node("th", text="字幕数"),
+                                                    _node("th", text="总耗时"),
+                                                    _node("th", text="最终目录"),
+                                                    _node("th", text="结果"),
+                                                ],
+                                            )
+                                        ],
+                                    ),
+                                    _node("tbody", content=h_rows),
+                                ],
+                            ),
+                        ],
+                    )
+                ],
+            )
+        )
+    else:
+        children.append(
+            _node(
+                "VAlert",
+                type="info",
+                variant="tonal",
+                text="暂无精翻记录。在 Emby 中对任意目标影片点 ❤️ 收藏即可自动进入队列。",
+            )
+        )
+
+    return children
