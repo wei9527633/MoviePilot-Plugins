@@ -106,7 +106,7 @@
     "name": "精翻字幕助手",
     "description": "监听 Emby 收藏影片，调用局域网 Whisper + Sakura / 自定义 OpenAI 兼容模型精翻 .chs.srt、补打中字角标、整目录迁移并刷新 Emby。",
     "labels": "媒体库,字幕,AI,Emby,115",
-    "version": "1.2.2",
+    "version": "1.2.3",
     "icon": "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png",
     "author": "wei9527633",
     "level": 1,
@@ -114,6 +114,7 @@
     "v3": true,
     "system_version": ">=3.0.0,<4",
     "history": {
+      "v1.2.3": "修复 115 整目录迁移失效问题并强化上传重试与告警：1) 修复 MoviePilot v3 StorageChain 无 move_file 属性导致误建空目录、未真正移动 115 文件夹的 Bug，改为通过 storage_oper（兜底 U115Pan）直接调用 115 原子 oper.move 整目录迁移（迁移前自动清理目标空占位目录，不改变 pickcode）；2) 115 上传增加重试与 oper.upload 兜底，并将上传/迁移失败写入通知与历史告警（partial 状态），避免静默失败。",
       "v1.2.2": "针对轻声/耳语对白场景优化漏词问题：1) ffmpeg 抽音轨新增「人声动态增益归一化」（highpass=f=80,dynaudnorm=f=150:g=15:p=0.9，默认开启），拉齐轻声台词音量；2) 新增可调「VAD 静音过滤阈值」（默认 0.20，填 0 可关闭 VAD）并透传至算力端 Worker。",
       "v1.2.1": "插件显示名称简化为「精翻字幕助手」（底层插件 ID 保持 EmbySubRefiner 无损兼容）；同步纳入 Worker 端喘息/单字复读与超短突发幻觉过滤、柔和 VAD 及字幕显示时长封顶优化。",
       "v1.2.0": "借鉴 AutoSubv2 全面合入 5 项实用增强：1) LLM 请求指数退避重试 + 外部 API 可选代理（局域网地址永远直连）；2) 双向滑动上下文（同时参考前 N 句中文译文 + 后 N 句原文台词，显著提升代词与语气连贯度）；3) 新增音轨源语言选择（日语默认 / 自动检测 / 英语 / 韩语），支持美剧、韩剧与混合影视库；4) 新增「手动指定路径精翻」配置与看板「手动路径入队」按钮（支持 .strm 与常规视频文件/目录，无需先在 Emby 点收藏）；5) 开放每批翻译行数、上下文行数、失败重试次数 3 项高级调优参数。",

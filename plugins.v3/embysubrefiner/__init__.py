@@ -74,7 +74,7 @@ class EmbySubRefiner(_PluginBase):
     plugin_name = "精翻字幕助手"
     plugin_desc = "监听 Emby 收藏影片，调用局域网 Whisper + Sakura 词典精翻 .chs.srt、补打中字角标、整目录迁移并刷新 Emby。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png"
-    plugin_version = "1.2.2"
+    plugin_version = "1.2.3"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "embysubrefiner_"
@@ -593,18 +593,65 @@ class EmbySubRefiner(_PluginBase):
             cur_path = next_path
         return cur_item
 
-    def _upload_115_replace(self, sc: Any, dir_item: Any, cloud_dir: str, local_file: Path, storage_name: str) -> bool:
+    def _get_115_oper(self, sc: Any, storage_name: str) -> Optional[Any]:
+        """Resolve the underlying 115 storage operator (MoviePilot StorageChain has no move_file)."""
+        candidates: List[str] = []
+        if storage_name:
+            candidates.append(storage_name)
+        if "u115" not in candidates:
+            candidates.append("u115")
+        for sname in candidates:
+            try:
+                oper = sc.run_module("storage_oper", storage=sname)
+                if oper:
+                    return oper
+            except Exception:
+                pass
+        try:
+            from app.modules.filemanager.storages.u115 import U115Pan  # type: ignore
+
+            pan = U115Pan()
+            pan.init_storage()
+            return pan
+        except Exception as e:
+            logger.warning(f"【EmbySubRefiner】获取 115 操作器失败: {e}")
+            return None
+
+    def _upload_115_replace(
+        self,
+        sc: Any,
+        dir_item: Any,
+        cloud_dir: str,
+        local_file: Path,
+        storage_name: str,
+    ) -> bool:
         target_path = f"{cloud_dir.rstrip('/')}/{local_file.name}"
         existing = sc.get_item(FileItem(storage=storage_name, path=target_path))
         if existing:
             try:
                 sc.delete_file(existing)
+                time.sleep(0.2)
             except Exception as e:
                 logger.warning(f"【EmbySubRefiner】删除 115 旧文件失败 ({target_path}): {e}")
-        uploaded = sc.upload_file(dir_item, local_file, local_file.name)
-        if uploaded:
-            return True
-        return bool(sc.get_item(FileItem(storage=storage_name, path=target_path)))
+
+        oper = self._get_115_oper(sc, storage_name)
+        for attempt in range(2):
+            try:
+                uploaded = sc.upload_file(dir_item, local_file, local_file.name)
+                if uploaded or sc.get_item(FileItem(storage=storage_name, path=target_path)):
+                    return True
+            except Exception as e:
+                logger.warning(f"【EmbySubRefiner】sc.upload_file 失败 ({target_path}, 第{attempt + 1}次): {e}")
+            if oper and hasattr(oper, "upload"):
+                try:
+                    up2 = oper.upload(dir_item, local_file, local_file.name)
+                    if up2 or sc.get_item(FileItem(storage=storage_name, path=target_path)):
+                        return True
+                except Exception as e:
+                    logger.warning(f"【EmbySubRefiner】oper.upload 失败 ({target_path}, 第{attempt + 1}次): {e}")
+            if attempt == 0:
+                time.sleep(3.0)
+        return False
 
     def _move_115_folder(self, sc: Any, src_dir_path: str, dst_dir_path: str, storage_name: str) -> bool:
         src_clean = "/" + src_dir_path.strip().strip("/")
@@ -612,8 +659,14 @@ class EmbySubRefiner(_PluginBase):
         dst_parent = str(PurePosixPath(dst_clean).parent)
         dst_name = PurePosixPath(dst_clean).name
 
-        src_item = sc.get_item(FileItem(storage=storage_name, path=src_clean + "/")) or sc.get_item(
-            FileItem(storage=storage_name, path=src_clean)
+        oper = self._get_115_oper(sc, storage_name)
+        if not oper or not hasattr(oper, "move"):
+            logger.warning("【EmbySubRefiner】未找到支持 move 的 115 操作器")
+            return False
+
+        src_item = (
+            sc.get_item(FileItem(storage=storage_name, path=src_clean + "/"))
+            or sc.get_item(FileItem(storage=storage_name, path=src_clean))
         )
         if not src_item:
             logger.warning(f"【EmbySubRefiner】115 源目录不存在: {src_clean}")
@@ -624,19 +677,33 @@ class EmbySubRefiner(_PluginBase):
             logger.warning(f"【EmbySubRefiner】无法创建 115 目标父目录: {dst_parent}")
             return False
 
-        # First attempt: native directory move (preserves pickcode & moves all children atomically)
+        # Clean empty placeholder destination dir if present so move() won't collide
+        dst_existing = (
+            sc.get_item(FileItem(storage=storage_name, path=dst_clean + "/"))
+            or sc.get_item(FileItem(storage=storage_name, path=dst_clean))
+        )
+        if dst_existing:
+            try:
+                dst_children = sc.list_files(dst_existing, recursion=False) or []
+                if not dst_children:
+                    sc.delete_file(dst_existing)
+                    time.sleep(0.3)
+            except Exception:
+                pass
+
+        # Primary: single atomic directory move via 115 /open/ufile/move (preserves pickcode)
         try:
-            moved = bool(sc.move_file(src_item, Path(dst_parent), dst_name))
+            moved = bool(oper.move(src_item, Path(dst_parent), dst_name))
             if moved or sc.get_item(FileItem(storage=storage_name, path=dst_clean)):
                 return True
         except Exception as e:
-            logger.info(f"【EmbySubRefiner】115 整目录 move_file 回退为逐项迁移: {e}")
+            logger.warning(f"【EmbySubRefiner】115 整目录 oper.move 失败，回退逐项迁移: {e}")
 
-        # Fallback: create target folder & move every entry recursively
+        # Fallback: create target folder & move every entry recursively using oper.move
         dst_item = self._ensure_115_dir(sc, dst_clean, storage_name)
         if not dst_item:
             return False
-        ok_all = self._move_115_children_recursive(sc, src_item, dst_clean, storage_name)
+        ok_all = self._move_115_children_recursive(sc, oper, src_item, dst_clean, storage_name)
         if ok_all:
             try:
                 sc.delete_file(src_item)
@@ -644,7 +711,14 @@ class EmbySubRefiner(_PluginBase):
                 pass
         return ok_all
 
-    def _move_115_children_recursive(self, sc: Any, src_dir_item: Any, dst_dir_path: str, storage_name: str) -> bool:
+    def _move_115_children_recursive(
+        self,
+        sc: Any,
+        oper: Any,
+        src_dir_item: Any,
+        dst_dir_path: str,
+        storage_name: str,
+    ) -> bool:
         children = sc.list_files(src_dir_item, recursion=False) or []
         ok_all = True
         for ch in children:
@@ -653,11 +727,11 @@ class EmbySubRefiner(_PluginBase):
             if ctype == "dir":
                 sub_dst = f"{dst_dir_path.rstrip('/')}/{cname}"
                 sub_dst_item = self._ensure_115_dir(sc, sub_dst, storage_name)
-                if not sub_dst_item or not self._move_115_children_recursive(sc, ch, sub_dst, storage_name):
+                if not sub_dst_item or not self._move_115_children_recursive(sc, oper, ch, sub_dst, storage_name):
                     ok_all = False
             else:
                 try:
-                    if not sc.move_file(ch, Path(dst_dir_path), cname):
+                    if not oper.move(ch, Path(dst_dir_path), cname):
                         ok_all = False
                 except Exception:
                     ok_all = False
@@ -830,6 +904,7 @@ class EmbySubRefiner(_PluginBase):
                     updated_files.append(nfo_path)
 
             # 5. Upload updated files to 115
+            cloud_warnings: List[str] = []
             old_cloud_dir = core.map_emby_to_115(
                 str(PurePosixPath(emby_path).parent),
                 self._emby_path_prefix,
@@ -841,8 +916,12 @@ class EmbySubRefiner(_PluginBase):
                 if cloud_dir_item:
                     for fp in updated_files:
                         if not self._upload_115_replace(sc, cloud_dir_item, old_cloud_dir, fp, self._u115_storage_name):
+                            msg = f"上传失败: {fp.name}"
+                            cloud_warnings.append(msg)
                             logger.warning(f"【EmbySubRefiner】上传 115 失败: {old_cloud_dir}/{fp.name}")
                 else:
+                    msg = f"未找到 115 目录: {old_cloud_dir}"
+                    cloud_warnings.append(msg)
                     logger.warning(f"【EmbySubRefiner】未找到 115 目录，跳过云端回传: {old_cloud_dir}")
 
             # 6. Optional full-folder migration (115 + local)
@@ -864,6 +943,7 @@ class EmbySubRefiner(_PluginBase):
                 )
                 if sc and FileItem:
                     if not self._move_115_folder(sc, old_cloud_dir, target_cloud_dir, self._u115_storage_name):
+                        cloud_warnings.append(f"115 目录迁移失败: {old_cloud_dir} -> {target_cloud_dir}")
                         logger.warning(f"【EmbySubRefiner】115 目录迁移失败: {old_cloud_dir} -> {target_cloud_dir}")
                 target_local_dir.parent.mkdir(parents=True, exist_ok=True)
                 if target_local_dir.exists():
@@ -924,6 +1004,8 @@ class EmbySubRefiner(_PluginBase):
                 self.save_data("processed", sorted(processed))
 
             elapsed = round(time.time() - t_start, 1)
+            hist_status = "success" if not cloud_warnings else "partial"
+            warn_text = ("\n115 告警：" + "；".join(cloud_warnings[:4])) if cloud_warnings else ""
             self._append_history(
                 {
                     "item_id": item_id,
@@ -932,15 +1014,16 @@ class EmbySubRefiner(_PluginBase):
                     "segments": seg_count,
                     "elapsed_sec": elapsed,
                     "dest_dir": dest_display,
-                    "status": "success",
+                    "status": hist_status,
+                    "error": "；".join(cloud_warnings[:4]) if cloud_warnings else "",
                     "finished_at": _now_str(),
                 }
             )
             self._notify(
-                "收藏精翻字幕完成",
-                f"影片：{title or stem}\n模型：{whisper_model}\n字幕：{seg_count} 条\n耗时：{elapsed}s\n目录：{dest_display}",
+                "收藏精翻字幕完成" if not cloud_warnings else "精翻完成（115 同步存在告警）",
+                f"影片：{title or stem}\n模型：{whisper_model}\n字幕：{seg_count} 条\n耗时：{elapsed}s\n目录：{dest_display}{warn_text}",
             )
-            logger.info(f"【EmbySubRefiner】完成: {title or stem} ({seg_count} 条, {elapsed}s -> {dest_display})")
+            logger.info(f"【EmbySubRefiner】完成: {title or stem} ({seg_count} 条, {elapsed}s -> {dest_display}, 115告警={len(cloud_warnings)})")
             return True
         except Exception as e:
             elapsed = round(time.time() - t_start, 1)
