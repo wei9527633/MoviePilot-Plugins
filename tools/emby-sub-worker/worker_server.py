@@ -310,6 +310,14 @@ def merge_chunk_segments(
     return merged
 
 
+def _chunk_dropped_ratio(raw_segs: List[Dict[str, Any]]) -> Tuple[int, float]:
+    raw_count = len(raw_segs)
+    if raw_count == 0:
+        return 0, 0.0
+    clean_count = len(filter_segments(raw_segs))
+    return clean_count, (raw_count - clean_count) / raw_count
+
+
 def evaluate_chunk_health(
     raw_segs: List[Dict[str, Any]],
     chunk_duration: float,
@@ -317,33 +325,46 @@ def evaluate_chunk_health(
 ) -> Tuple[bool, str, float]:
     """Evaluate a chunk's transcription quality and return (is_healthy, reason, score)."""
     raw_count = len(raw_segs)
-    clean_segs = filter_segments(raw_segs)
-    clean_count = len(clean_segs)
+    clean_count, dropped_ratio = _chunk_dropped_ratio(raw_segs)
 
-    # Repetition ratio on raw non-empty texts
+    # Measure consecutive repetition runs instead of global chunk-wide uniqueness
     norm_texts = [_norm_seg_text(str(s.get("text") or "")) for s in raw_segs if _norm_seg_text(str(s.get("text") or ""))]
     unique_count = len(set(norm_texts))
-    dup_ratio = (len(norm_texts) - unique_count) / len(norm_texts) if norm_texts else 0.0
-    dropped_ratio = (raw_count - clean_count) / raw_count if raw_count > 0 else 0.0
+    consec_dups = 0
+    max_consec_run = 1 if norm_texts else 0
+    cur_run = 1 if norm_texts else 0
+    for i in range(1, len(norm_texts)):
+        if norm_texts[i] == norm_texts[i - 1]:
+            consec_dups += 1
+            cur_run += 1
+            if cur_run > max_consec_run:
+                max_consec_run = cur_run
+        else:
+            cur_run = 1
+    consecutive_dup_ratio = consec_dups / len(norm_texts) if norm_texts else 0.0
 
     over_25_cnt = sum(1 for s in raw_segs if (float(s.get("end", 0.0)) - float(s.get("start", 0.0))) > 25.0)
     over_35_cnt = sum(1 for s in raw_segs if (float(s.get("end", 0.0)) - float(s.get("start", 0.0))) > 35.0)
 
-    # Composite quality score (higher is better)
+    # Composite quality score heavily penalizing high drop rate, consecutive repeats, and overlong hallucinations
     score = (
-        clean_count * 1.0
-        + unique_count * 0.5
-        - dup_ratio * 25.0
-        - dropped_ratio * 15.0
-        - over_25_cnt * 8.0
-        - over_35_cnt * 20.0
+        clean_count * (1.0 - dropped_ratio)
+        + unique_count * 0.4
+        - dropped_ratio * 80.0
+        - consecutive_dup_ratio * 40.0
+        - over_25_cnt * 12.0
+        - over_35_cnt * 25.0
     )
 
     min_expected = max(2, int(chunk_duration / 180.0))
     if chunk_duration >= 120.0 and active_energy_ratio >= 0.15 and clean_count < min_expected:
         return False, f"low_yield({clean_count}<{min_expected},energy={active_energy_ratio:.2f})", score
-    if raw_count >= 6 and (dropped_ratio >= 0.45 or dup_ratio >= 0.40):
-        return False, f"high_repeat(drop={dropped_ratio:.2f},dup={dup_ratio:.2f})", score
+    if raw_count >= 10 and (dropped_ratio >= 0.55 or consecutive_dup_ratio >= 0.35 or max_consec_run >= 5):
+        return (
+            False,
+            f"high_repeat(drop={dropped_ratio:.2f},cdup={consecutive_dup_ratio:.2f},run={max_consec_run})",
+            score,
+        )
     if over_25_cnt >= 2 or over_35_cnt >= 1:
         return False, f"overlong(gt25={over_25_cnt},gt35={over_35_cnt})", score
     return True, "ok", score
@@ -467,6 +488,8 @@ def run_whispercpp_worker(
         )
 
         best_segs = _run_once(chunk_audio, base_params)
+        _, base_dropped = _chunk_dropped_ratio(best_segs)
+        best_dropped = base_dropped
         healthy, reason, best_score = evaluate_chunk_health(best_segs, chunk_dur, active_ratio)
         chosen_mode = "primary"
 
@@ -498,9 +521,14 @@ def run_whispercpp_worker(
                 )
                 try:
                     cand_segs = _run_once(chunk_audio, retry_params)
+                    _, cand_dropped = _chunk_dropped_ratio(cand_segs)
+                    # Hard veto: never let a degenerate high-drop retry replace a cleaner primary
+                    if cand_dropped > base_dropped + 0.15:
+                        continue
                     cand_healthy, cand_reason, cand_score = evaluate_chunk_health(cand_segs, chunk_dur, active_ratio)
                     if (cand_healthy and not healthy) or (cand_healthy == healthy and cand_score > best_score):
                         best_segs = cand_segs
+                        best_dropped = cand_dropped
                         best_score = cand_score
                         healthy = cand_healthy
                         reason = cand_reason
@@ -554,7 +582,7 @@ log = logging.getLogger("sub_worker")
 _HALLUCINATION_RE = re.compile(
     r"^(?:ご視聴ありがとう(?:ございました|います)|チャンネル登録.*|高評価.*|"
     r"字幕(?:制作|提供|作成).*|サブタイトル.*|エンディング.*|"
-    r"おやすみなさい|それではまた|次の動画で.*|見てくれてありがとう.*|"
+    r"おやすみ(?:なさい)?[。、.!！?？…~\s]*|それではまた|次の動画で.*|見てくれてありがとう.*|"
     r"[♪♫★☆・。.、，,!！?？\-―—~〜\s]+)$"
 )
 _KANA_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff]")
@@ -562,8 +590,16 @@ _CHINESE_RE = re.compile(r"[\u4e00-\u9fff]")
 _REPEAT_CHUNK_RE = re.compile(r"(.{2,12}?)\1{4,}")
 _SINGLE_CHAR_REPEAT_RE = re.compile(r"([\u3040-\u30ff\u4e00-\u9fff])\1{3,}")
 _PURE_MOAN_RE = re.compile(
-    r"^[あぁアァんンはハふフうぅウゥいぃイィえぇエェおぉオォっッー〜～…・。、,!！?？\s]+$"
+    r"^[あぁアァんンはハふフうぅウゥいぃイィえぇエェおぉオォっッー〜～―—\-\u2014…・。、,!！?？\s]+$"
 )
+_SHORT_MOAN_RE = re.compile(
+    r"^[あぁアァんンはハふフうぅウゥっッー〜～―—\-\u2014…・。、,!！?？\s]+$"
+)
+_VALID_SHORT_JP = {"うん", "ううん", "はい", "いいえ", "いいよ", "いや", "だめ", "ダメ", "すごい", "やばい"}
+_PERIODIC_SILENCE_HALLUCINATION_RE = re.compile(
+    r"^(?:おやすみ(?:なさい)?|ありがとう(?:ございました|ございます)?|お疲れ様(?:でした)?|またね|バイバイ)$"
+)
+_STRIP_PUNCT_RE = re.compile(r"[\s。、，,!！?？…・\-―—~〜\"'「」『』（）()]+")
 _LINE_PREFIX_RE = re.compile(r"^\s*(?:\[\d+\]|\d+[.)、])\s*")
 
 
@@ -610,6 +646,11 @@ def is_hallucination(text: str) -> bool:
     if _REPEAT_CHUNK_RE.search(s):
         return True
     compact = re.sub(r"\s+", "", s)
+    core_txt = _STRIP_PUNCT_RE.sub("", compact)
+    if core_txt in _VALID_SHORT_JP:
+        return False
+    if compact and _SHORT_MOAN_RE.match(compact):
+        return True
     if len(compact) >= 6 and _PURE_MOAN_RE.match(compact):
         return True
     if len(compact) >= 4 and len(set(compact)) <= 2 and _SINGLE_CHAR_REPEAT_RE.search(compact):
@@ -635,6 +676,42 @@ def cap_segment_durations(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]
     return segments
 
 
+def _remove_periodic_30s_hallucinations(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Remove Whisper ~30s periodic silence-loop hallucinations (e.g. repeated short ending phrases)."""
+    if len(segments) < 2:
+        return segments
+    drop_indices = set()
+    n = len(segments)
+    for i in range(n - 1):
+        if i in drop_indices:
+            continue
+        norm_i = _STRIP_PUNCT_RE.sub("", str(segments[i].get("jp") or ""))
+        if not norm_i or len(norm_i) > 8:
+            continue
+        gap = float(segments[i + 1].get("start", 0.0)) - float(segments[i].get("start", 0.0))
+        if 25.0 <= gap <= 35.0:
+            norm_next = _STRIP_PUNCT_RE.sub("", str(segments[i + 1].get("jp") or ""))
+            if norm_next == norm_i:
+                # Collect the full periodic chain
+                chain = [i, i + 1]
+                j = i + 2
+                while j < n:
+                    g2 = float(segments[j].get("start", 0.0)) - float(segments[chain[-1]].get("start", 0.0))
+                    nj = _STRIP_PUNCT_RE.sub("", str(segments[j].get("jp") or ""))
+                    if 25.0 <= g2 <= 35.0 and nj == norm_i:
+                        chain.append(j)
+                        j += 1
+                    else:
+                        break
+                if _PERIODIC_SILENCE_HALLUCINATION_RE.match(norm_i):
+                    drop_indices.update(chain)
+                else:
+                    drop_indices.update(chain[1:])
+    if not drop_indices:
+        return segments
+    return [seg for idx, seg in enumerate(segments) if idx not in drop_indices]
+
+
 def filter_segments(raw_segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     cleaned: List[Dict[str, Any]] = []
     prev_norm = ""
@@ -649,10 +726,13 @@ def filter_segments(raw_segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             continue
         if is_hallucination(txt):
             continue
-        norm = re.sub(r"\s+", "", txt)
+        norm = _STRIP_PUNCT_RE.sub("", txt)
+        if not norm:
+            continue
+        max_repeat_extra = 1 if len(norm) <= 3 else 2  # allow max 2 consecutive short lines, 3 longer lines
         if norm == prev_norm:
             repeat_cnt += 1
-            if repeat_cnt >= 3:
+            if repeat_cnt > max_repeat_extra:
                 continue
         else:
             prev_norm = norm
@@ -665,6 +745,7 @@ def filter_segments(raw_segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 "zh": "",
             }
         )
+    cleaned = _remove_periodic_30s_hallucinations(cleaned)
     return cap_segment_durations(cleaned)
 
 

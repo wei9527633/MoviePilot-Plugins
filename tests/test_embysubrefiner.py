@@ -431,6 +431,52 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         self.assertFalse(ok_len)
         self.assertTrue(reason_len.startswith("overlong"))
 
+    def test_worker_v131_moan_periodic_and_scoring_regressions(self) -> None:
+        ws_path = REPO_ROOT / "tools" / "emby-sub-worker" / "worker_server.py"
+        ws_spec = importlib.util.spec_from_file_location("sub_worker_v131_mod", str(ws_path))
+        ws = importlib.util.module_from_spec(ws_spec)
+        ws_spec.loader.exec_module(ws)
+
+        # Short pure moans filtered; legitimate single short replies kept
+        for m in ("あ", "あっ", "あー", "ん", "んー", "はぁ", "ふぅ", "うっ", "ん——"):
+            self.assertTrue(ws.is_hallucination(m), f"expected filtered moan: {m}")
+        for ok_txt in ("うん", "うん。", "ううん", "はい", "だめ", "すごい"):
+            self.assertFalse(ws.is_hallucination(ok_txt), f"unexpectedly filtered valid reply: {ok_txt}")
+
+        # Periodic 30s ending hallucination removed completely
+        raw_periodic = [
+            {"start": 100.0, "end": 102.0, "text": "今日は楽しかったね"},
+            {"start": 157.0, "end": 162.0, "text": "おやすみ"},
+            {"start": 187.0, "end": 192.0, "text": "おやすみ"},
+            {"start": 217.0, "end": 222.0, "text": "おやすみ"},
+        ]
+        cleaned_periodic = ws.filter_segments(raw_periodic)
+        self.assertEqual([s["jp"] for s in cleaned_periodic], ["今日は楽しかったね"])
+
+        # Short <=3 char consecutive repeats capped at 2
+        raw_short_rep = [{"start": i * 2.0, "end": i * 2.0 + 1.0, "text": "うん"} for i in range(4)]
+        self.assertEqual(len(ws.filter_segments(raw_short_rep)), 2)
+
+        # High global dup (0.45) WITHOUT consecutive runs and low drop rate must pass health check
+        scattered = []
+        pool = ["気持ちいい", "すごい", "やばい", "もっと", "いいよ", "大好き", "こっち見て", "恥ずかしい", "大丈夫", "ありがとう", "近いよ"]
+        for i in range(20):
+            txt = pool[i % len(pool)]
+            scattered.append({"start": i * 10.0, "end": i * 10.0 + 2.0, "text": txt})
+        ok_scat, reason_scat, _ = ws.evaluate_chunk_health(scattered, 420.0, 0.35)
+        self.assertTrue(ok_scat, reason_scat)
+
+        # Degenerate high-drop retry (raw=308, drop~0.89) must score strictly lower than clean primary (raw=30, drop=0.10)
+        clean_primary = [{"start": i * 10.0, "end": i * 10.0 + 2.5, "text": f"正常な会話です{i}"} for i in range(27)] + [
+            {"start": 280.0 + i * 2.0, "end": 281.0 + i * 2.0, "text": "んー"} for i in range(3)
+        ]
+        bad_retry = [{"start": i * 1.0, "end": i * 1.0 + 0.8, "text": f"普通の文{i}"} for i in range(34)] + [
+            {"start": 50.0 + i * 1.0, "end": 50.8 + i * 1.0, "text": "あー"} for i in range(274)
+        ]
+        _, _, score_clean = ws.evaluate_chunk_health(clean_primary, 420.0, 0.35)
+        _, _, score_bad = ws.evaluate_chunk_health(bad_retry, 420.0, 0.35)
+        self.assertGreater(score_clean, score_bad, f"clean={score_clean:.2f} should beat bad={score_bad:.2f}")
+
 
 if __name__ == "__main__":
     unittest.main()
