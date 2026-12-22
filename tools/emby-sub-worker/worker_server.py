@@ -71,6 +71,10 @@ _HALLUCINATION_RE = re.compile(
 _KANA_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff]")
 _CHINESE_RE = re.compile(r"[\u4e00-\u9fff]")
 _REPEAT_CHUNK_RE = re.compile(r"(.{2,12}?)\1{4,}")
+_SINGLE_CHAR_REPEAT_RE = re.compile(r"([\u3040-\u30ff\u4e00-\u9fff])\1{3,}")
+_PURE_MOAN_RE = re.compile(
+    r"^[あぁアァんンはハふフうぅウゥいぃイィえぇエェおぉオォっッー〜～…・。、,!！?？\s]+$"
+)
 _LINE_PREFIX_RE = re.compile(r"^\s*(?:\[\d+\]|\d+[.)、])\s*")
 
 
@@ -116,6 +120,11 @@ def is_hallucination(text: str) -> bool:
         return True
     if _REPEAT_CHUNK_RE.search(s):
         return True
+    compact = re.sub(r"\s+", "", s)
+    if len(compact) >= 6 and _PURE_MOAN_RE.match(compact):
+        return True
+    if len(compact) >= 4 and len(set(compact)) <= 2 and _SINGLE_CHAR_REPEAT_RE.search(compact):
+        return True
     return False
 
 
@@ -143,6 +152,12 @@ def filter_segments(raw_segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     repeat_cnt = 0
     for seg in raw_segments:
         txt = str(seg.get("text") or "").strip()
+        start = float(seg.get("start", 0.0))
+        end = float(seg.get("end", 0.0))
+        compact_len = len(re.sub(r"\s+", "", txt))
+        # Drop Whisper ultra-short burst hallucinations (e.g. 0.1s span with 6+ chars)
+        if (end - start) < 0.25 and compact_len >= 6:
+            continue
         if is_hallucination(txt):
             continue
         norm = re.sub(r"\s+", "", txt)
@@ -287,7 +302,9 @@ def needs_retry_translation(jp: str, zh: str) -> bool:
 def collapse_repeats(text: str) -> str:
     if not text:
         return text
-    return _REPEAT_CHUNK_RE.sub(lambda m: m.group(1) * 2, text).strip()
+    s = _REPEAT_CHUNK_RE.sub(lambda m: m.group(1) * 2, text)
+    s = _SINGLE_CHAR_REPEAT_RE.sub(r"\1…", s)
+    return s.strip()
 
 
 def clean_model_lines(raw_text: str) -> List[str]:

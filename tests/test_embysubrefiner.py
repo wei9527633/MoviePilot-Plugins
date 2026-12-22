@@ -289,6 +289,18 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         capped = ws.cap_segment_durations([{"start": 100.0, "end": 2200.0, "jp": "テスト", "zh": "测试"}])
         self.assertLessEqual(capped[0]["end"] - capped[0]["start"], 12.0)
 
+        # Anti-hallucination: moan/single-char repeat & ultra-short burst
+        self.assertEqual(ws.collapse_repeats("啊啊啊啊啊啊"), "啊…")
+        self.assertTrue(ws.is_hallucination("ああああああああ"))
+        self.assertEqual(
+            ws.filter_segments([{"start": 1161.77, "end": 1161.87, "text": "ああああああああああああ"}]),
+            [],
+        )
+        self.assertEqual(
+            ws.filter_segments([{"start": 10.0, "end": 10.1, "text": "これは超短い幻覚テキストです"}]),
+            [],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
