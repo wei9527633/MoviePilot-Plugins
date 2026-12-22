@@ -103,7 +103,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "番号刮削助手"
     plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.5.5"
+    plugin_version = "1.5.6"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -333,6 +333,7 @@ class JavOrganizer(_PluginBase):
                 in_place_mkdir = bool(cfg.get("manual_rescrape_in_place_mkdir", False))
                 fill_missing = bool(cfg.get("manual_rescrape_fill_missing", False))
                 sub_only = bool(cfg.get("manual_rescrape_sub_only", False))
+                force_redownload_sub = bool(cfg.get("manual_rescrape_force_redownload_sub", False))
                 cfg["manual_rescrape_run_once"] = False
                 self._config = cfg
                 self.update_config(cfg)
@@ -351,6 +352,7 @@ class JavOrganizer(_PluginBase):
                             "in_place_mkdir": in_place_mkdir,
                             "sub_only": sub_only,
                             "fill_missing": fill_missing,
+                            "force_redownload_sub": force_redownload_sub,
                         },
                         daemon=True,
                     ).start()
@@ -5543,6 +5545,7 @@ class JavOrganizer(_PluginBase):
         in_place_mkdir: bool = False,
         sub_only: bool = False,
         fill_missing: bool = False,
+        force_redownload_sub: bool = False,
     ) -> Dict[str, Any]:
         """Scan specified local or 115 directories and organize/route videos into target library with metadata, artwork & cleanup."""
         if not self._scraper or not self._translator:
@@ -5846,9 +5849,17 @@ class JavOrganizer(_PluginBase):
 
                     # Branch 0A: 仅下载字幕（不重刮封面与 NFO，不移动改名）
                     if sub_only:
-                        if fill_missing and sibling_subs:
+                        if sibling_subs and not force_redownload_sub:
                             self._record_manual_outcome(
-                                results, "跳过", parsed.number, "", video_item.path, video_item.path, src_folder, "fill_missing_sub_skip", "已有同级字幕，补缺跳过"
+                                results,
+                                "跳过",
+                                parsed.number,
+                                "",
+                                video_item.path,
+                                video_item.path,
+                                src_folder,
+                                "fill_missing_sub_skip",
+                                "已有同级字幕，跳过（如需重刷请开启「强制重下覆盖已有字幕」）",
                             )
                             continue
                         sub_finder = getattr(self, "_sub_finder", None)
@@ -5872,8 +5883,9 @@ class JavOrganizer(_PluginBase):
                                 parsed=parsed,
                                 out_dir=Path(sub_tmp),
                                 stem=old_stem,
-                                source_video=local_video_p,
+                                source_video=None if force_redownload_sub else local_video_p,
                                 expected_duration_sec=exp_dur,
+                                skip_online_if_subbed=False if force_redownload_sub else None,
                                 meta=cached_meta,
                             )
                             if not sub_res or not sub_res.local_path or not Path(sub_res.local_path).exists():
@@ -5884,6 +5896,14 @@ class JavOrganizer(_PluginBase):
                             sub_file_p = Path(sub_res.local_path)
                             dest_sub_abs = f"{src_folder.rstrip('/')}/{sub_file_p.name}"
                             if is_local_source:
+                                if force_redownload_sub:
+                                    for old_s in sibling_subs or []:
+                                        try:
+                                            old_sp = Path(old_s.path if hasattr(old_s, "path") else str(old_s))
+                                            if old_sp.is_file() and old_sp.suffix.lower() in {".srt", ".ass", ".ssa", ".vtt"}:
+                                                old_sp.unlink()
+                                        except Exception:
+                                            pass
                                 shutil.copy2(sub_file_p, Path(src_folder) / sub_file_p.name)
                             else:
                                 if sc is None:
@@ -5896,8 +5916,27 @@ class JavOrganizer(_PluginBase):
                                             results, "失败", parsed.number, "", video_item.path, dest_sub_abs, src_folder, "upload_sub_failed", "115 未配置或无法定位目录"
                                         )
                                         continue
+                                    if force_redownload_sub and sibling_subs:
+                                        for old_s in sibling_subs:
+                                            try:
+                                                if hasattr(old_s, "fileid") or hasattr(old_s, "path"):
+                                                    u115_oper.delete(old_s)
+                                            except Exception as de:
+                                                logger.warn(f"[JavOrganizer] 删除 115 旧字幕失败 ({getattr(old_s, 'name', '')}): {de}")
                                     u115_oper.upload(target_dir, sub_file_p, sub_file_p.name)
-                            logger.info(f"[JavOrganizer] 仅下载字幕完成 ({parsed.number}): {dest_sub_abs} (source={sub_res.source})")
+                                if bool(self._config.get("mirror_local_media", True)) and src_folder.startswith("/媒体库"):
+                                    try:
+                                        mirror_p = Path(src_folder)
+                                        if mirror_p.is_dir():
+                                            if force_redownload_sub:
+                                                for mf in list(mirror_p.iterdir()):
+                                                    if mf.is_file() and mf.suffix.lower() in {".srt", ".ass", ".ssa", ".vtt"} and mf.name.startswith(old_stem):
+                                                        mf.unlink()
+                                            shutil.copy2(sub_file_p, mirror_p / sub_file_p.name)
+                                    except Exception as me:
+                                        logger.warn(f"[JavOrganizer] 本地镜像写入字幕失败 ({src_folder}): {me}")
+                            action_tag = "重下覆盖" if (force_redownload_sub and sibling_subs) else "下载"
+                            logger.info(f"[JavOrganizer] 仅{action_tag}字幕完成 ({parsed.number}): {dest_sub_abs} (source={sub_res.source})")
                             results.append({
                                 "dir": src_folder,
                                 "src": video_item.path,
@@ -6336,6 +6375,7 @@ class JavOrganizer(_PluginBase):
                                                     "in_place_mkdir": in_place_mkdir,
                                                     "sub_only": sub_only,
                                                     "fill_missing": fill_missing,
+                                                    "force_redownload_sub": force_redownload_sub,
                                                 },
                                             }
                                             (self._data_dir / "manual_rescrape_resume.json").write_text(
@@ -8845,6 +8885,15 @@ class JavOrganizer(_PluginBase):
                                 _switch("manual_rescrape_in_place_mkdir", "原地按部建子目录", md=6, tip="就地一部一文件夹：在当前目录下以视频文件名新建子文件夹并移入同部文件"),
                                 _switch("manual_rescrape_sub_only", "仅下载字幕", md=6, tip="仅补下中文字幕，不重刮封面与 NFO，不移动或重命名视频"),
                             ),
+                            _row(
+                                _switch(
+                                    "manual_rescrape_force_redownload_sub",
+                                    "强制重下覆盖已有字幕",
+                                    md=6,
+                                    tip="配合「仅下载字幕」使用：关闭时已有同级字幕则跳过补缺；开启后忽略已有字幕并先删旧再重下覆盖（适合用新规则重刷错片字幕）",
+                                    color="warning",
+                                ),
+                            ),
                             {"component": "VDivider", "props": {"class": "my-3"}},
                             {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "任务控制与补传"},
                             _row(
@@ -9418,6 +9467,7 @@ class JavOrganizer(_PluginBase):
             "manual_rescrape_in_place_mkdir": False,
             "manual_rescrape_fill_missing": False,
             "manual_rescrape_sub_only": False,
+            "manual_rescrape_force_redownload_sub": False,
             "manual_retry_pending_uploads": False,
             "manual_rescrape_resume_now": False,
             "manual_rescrape_stop_now": False,
