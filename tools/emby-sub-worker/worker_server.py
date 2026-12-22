@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import base64
 import gc
+import ipaddress
 import json
 import logging
 import os
+import random
 import re
 import signal
 import socketserver
@@ -29,6 +31,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 BASE_DIR = Path(__file__).resolve().parent
 TMP_DIR = BASE_DIR / "tmp"
@@ -161,11 +164,37 @@ def filter_segments(raw_segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return cap_segment_durations(cleaned)
 
 
+def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, n))
+
+
+def is_lan_url(url: str) -> bool:
+    """Return True if URL targets localhost, .local, or a private RFC1918/loopback IP."""
+    try:
+        host = (urlparse(str(url or "").strip()).hostname or "").strip().lower()
+    except Exception:
+        return False
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".local") or host.endswith(".lan"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_private or ip.is_loopback or ip.is_link_local
+    except ValueError:
+        return False
+
+
 def _http_json(
     url: str,
     method: str = "GET",
     payload: Optional[Dict[str, Any]] = None,
     api_key: str = "",
+    proxy_url: str = "",
     timeout: float = 120.0,
 ) -> Dict[str, Any]:
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
@@ -175,7 +204,11 @@ def _http_json(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    if is_lan_url(url) or not proxy_url:
+        handler = urllib.request.ProxyHandler({})
+    else:
+        handler = urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+    opener = urllib.request.build_opener(handler)
     with opener.open(req, timeout=timeout) as resp:
         raw = resp.read().decode("utf-8", errors="replace")
         return json.loads(raw) if raw.strip() else {}
@@ -341,6 +374,46 @@ class ManagedLLMManager:
             return self._started_by_worker
 
 
+def build_translation_prompts(
+    lines: List[str],
+    prev_zh: List[str],
+    next_src: List[str],
+    glossary_entries: List[Tuple[str, str, str]],
+    source_lang: str = "ja",
+    context_window: int = CONTEXT_LINES,
+) -> Tuple[str, str]:
+    """Build system & user prompts with bidirectional sliding context and glossary."""
+    lang = (source_lang or "ja").strip().lower()
+    if lang == "ja":
+        sys_prompt = (
+            "你是一个专业的日译中字幕翻译模型，能够结合上下文将日文口语流畅自然地翻译成简体中文，"
+            "正确使用人称代词，不擅自添加原文中没有的内容。"
+            "请严格保持输出行数与输入行数一致，每行对应翻译，不要添加序号或多余解释。"
+        )
+        task_label = "将下面的日文文本翻译成中文："
+    else:
+        sys_prompt = (
+            "你是一个专业的多语种字幕翻译模型，能够结合上下文将台词流畅自然地翻译成简体中文，"
+            "保持人物称谓、专业术语和情感语气连贯。"
+            "请严格保持输出行数与输入行数一致，每行对应翻译，不要添加序号或多余解释。"
+        )
+        task_label = "将下面的字幕文本翻译成简体中文："
+
+    user_parts: List[str] = []
+    gloss_str = format_glossary(glossary_entries)
+    if gloss_str:
+        user_parts.append(f"根据以下术语表（可以为空）：\n{gloss_str}\n")
+    if context_window > 0 and prev_zh:
+        ctx_prev = "\n".join(prev_zh[-context_window:])
+        user_parts.append(f"前文参考（不要输出前文）：\n{ctx_prev}\n")
+    if context_window > 0 and next_src:
+        ctx_next = "\n".join(next_src[:context_window])
+        user_parts.append(f"后文参考（不要输出后文）：\n{ctx_next}\n")
+    jp_block = "\n".join(lines)
+    user_parts.append(f"{task_label}\n{jp_block}")
+    return sys_prompt, "\n".join(user_parts)
+
+
 def translate_chat_call(
     endpoint_url: str,
     model_name: str,
@@ -348,40 +421,63 @@ def translate_chat_call(
     lines: List[str],
     prev_zh: List[str],
     glossary_entries: List[Tuple[str, str, str]],
+    next_src: Optional[List[str]] = None,
+    source_lang: str = "ja",
+    context_window: int = CONTEXT_LINES,
+    max_retries: int = 3,
+    proxy_url: str = "",
     temperature: float = 0.3,
     frequency_penalty: float = 0.05,
 ) -> str:
-    sys_prompt = (
-        "你是一个专业的日译中字幕翻译模型，能够结合上下文将日文口语流畅自然地翻译成简体中文，"
-        "正确使用人称代词，不擅自添加原文中没有的内容。"
-        "请严格保持输出行数与输入行数一致，每行对应翻译，不要添加序号或多余解释。"
+    sys_prompt, user_prompt = build_translation_prompts(
+        lines=lines,
+        prev_zh=prev_zh,
+        next_src=list(next_src or []),
+        glossary_entries=glossary_entries,
+        source_lang=source_lang,
+        context_window=context_window,
     )
-    user_parts: List[str] = []
-    gloss_str = format_glossary(glossary_entries)
-    if gloss_str:
-        user_parts.append(f"根据以下术语表（可以为空）：\n{gloss_str}\n")
-    if prev_zh:
-        ctx_text = "\n".join(prev_zh[-CONTEXT_LINES:])
-        user_parts.append(f"前文参考（不要输出前文）：\n{ctx_text}\n")
     jp_block = "\n".join(lines)
-    user_parts.append(f"将下面的日文文本翻译成中文：\n{jp_block}")
-
     payload = {
         "model": model_name,
         "messages": [
             {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": "\n".join(user_parts)},
+            {"role": "user", "content": user_prompt},
         ],
         "temperature": temperature,
         "top_p": 0.8,
         "frequency_penalty": frequency_penalty,
-        "max_tokens": min(1536, max(192, len(jp_block) * 3 + 128)),
+        "max_tokens": min(2048, max(192, len(jp_block) * 3 + 128)),
     }
-    resp = _http_json(endpoint_url, method="POST", payload=payload, api_key=api_key, timeout=120.0)
-    choices = resp.get("choices") or []
-    if not choices:
-        raise RuntimeError("Empty LLM response choices")
-    return str((choices[0].get("message") or {}).get("content") or "").strip()
+    retries = max(0, min(10, int(max_retries)))
+    last_exc: Optional[Exception] = None
+    for attempt in range(retries + 1):
+        try:
+            resp = _http_json(
+                endpoint_url,
+                method="POST",
+                payload=payload,
+                api_key=api_key,
+                proxy_url=proxy_url,
+                timeout=120.0,
+            )
+            choices = resp.get("choices") or []
+            if not choices:
+                raise RuntimeError("Empty LLM response choices")
+            return str((choices[0].get("message") or {}).get("content") or "").strip()
+        except Exception as exc:
+            last_exc = exc
+            if attempt < retries:
+                delay = (2 ** attempt) + random.uniform(0.1, 0.9)
+                log.warning(
+                    "LLM request failed (attempt %d/%d): %s; retrying in %.1fs...",
+                    attempt + 1,
+                    retries + 1,
+                    exc,
+                    delay,
+                )
+                time.sleep(delay)
+    raise last_exc if last_exc else RuntimeError("LLM request failed")
 
 
 def translate_batch_aligned(
@@ -391,11 +487,29 @@ def translate_batch_aligned(
     lines: List[str],
     prev_zh: List[str],
     glossary: List[Tuple[str, str, str]],
+    next_src: Optional[List[str]] = None,
+    source_lang: str = "ja",
+    context_window: int = CONTEXT_LINES,
+    max_retries: int = 3,
+    proxy_url: str = "",
 ) -> List[str]:
     if not lines:
         return []
+    next_ctx = list(next_src or [])
     matched = match_batch_glossary(lines, glossary)
-    raw = translate_chat_call(endpoint_url, model_name, api_key, lines, prev_zh, matched)
+    raw = translate_chat_call(
+        endpoint_url,
+        model_name,
+        api_key,
+        lines,
+        prev_zh,
+        matched,
+        next_src=next_ctx,
+        source_lang=source_lang,
+        context_window=context_window,
+        max_retries=max_retries,
+        proxy_url=proxy_url,
+    )
     out = clean_model_lines(raw)
 
     if len(out) != len(lines):
@@ -403,23 +517,54 @@ def translate_batch_aligned(
             out = [out[0] if out else lines[0]]
         else:
             mid = len(lines) // 2
-            left = translate_batch_aligned(endpoint_url, model_name, api_key, lines[:mid], prev_zh, glossary)
-            right = translate_batch_aligned(endpoint_url, model_name, api_key, lines[mid:], prev_zh + left, glossary)
+            left = translate_batch_aligned(
+                endpoint_url,
+                model_name,
+                api_key,
+                lines[:mid],
+                prev_zh,
+                glossary,
+                next_src=lines[mid:] + next_ctx,
+                source_lang=source_lang,
+                context_window=context_window,
+                max_retries=max_retries,
+                proxy_url=proxy_url,
+            )
+            right = translate_batch_aligned(
+                endpoint_url,
+                model_name,
+                api_key,
+                lines[mid:],
+                prev_zh + left,
+                glossary,
+                next_src=next_ctx,
+                source_lang=source_lang,
+                context_window=context_window,
+                max_retries=max_retries,
+                proxy_url=proxy_url,
+            )
             return left + right
 
     final: List[str] = []
-    for jp, zh in zip(lines, out):
+    for idx, (jp, zh) in enumerate(zip(lines, out)):
         zh_clean = collapse_repeats(zh)
-        if needs_retry_translation(jp, zh_clean):
+        if source_lang == "ja" and needs_retry_translation(jp, zh_clean):
             try:
                 single_gloss = match_batch_glossary([jp], glossary, limit=8)
+                single_prev = (prev_zh + final)[-context_window:] if context_window > 0 else []
+                single_next = (lines[idx + 1:] + next_ctx)[:context_window] if context_window > 0 else []
                 retry_raw = translate_chat_call(
                     endpoint_url,
                     model_name,
                     api_key,
                     [jp],
-                    (prev_zh + final)[-CONTEXT_LINES:],
+                    single_prev,
                     single_gloss,
+                    next_src=single_next,
+                    source_lang=source_lang,
+                    context_window=context_window,
+                    max_retries=min(2, max_retries),
+                    proxy_url=proxy_url,
                     temperature=0.2,
                     frequency_penalty=0.25,
                 )
@@ -448,15 +593,22 @@ class WorkerState:
 
     def enqueue(self, job_id: str, audio_path: Path, meta: Dict[str, Any]) -> Dict[str, Any]:
         whisper_model = str(meta.get("whisper_model") or "small").strip() or "small"
+        source_language = str(meta.get("source_language") or "ja").strip().lower() or "ja"
         job = {
             "job_id": job_id,
             "status": "queued",
             "stage": "排队等待中",
             "progress": 0,
             "whisper_model": whisper_model,
+            "source_language": source_language,
+            "detected_language": "",
             "translate_api_url": str(meta.get("translate_api_url") or "").strip(),
             "translate_api_key": str(meta.get("translate_api_key") or "").strip(),
             "translate_model": str(meta.get("translate_model") or "").strip(),
+            "translate_proxy": str(meta.get("translate_proxy") or "").strip(),
+            "batch_size": _clamp_int(meta.get("batch_size"), BATCH_SIZE, 1, 50),
+            "context_window": _clamp_int(meta.get("context_window"), CONTEXT_LINES, 0, 10),
+            "max_retries": _clamp_int(meta.get("max_retries"), 3, 0, 10),
             "number": str(meta.get("number") or ""),
             "title_zh": str(meta.get("title_zh") or ""),
             "actors": list(meta.get("actors") or []),
@@ -502,6 +654,8 @@ class WorkerState:
                 "stage": j["stage"],
                 "progress": int(j["progress"]),
                 "whisper_model": j["whisper_model"],
+                "source_language": j.get("source_language", "ja"),
+                "detected_language": j.get("detected_language", ""),
                 "translate_model": j["translate_model"] or DEFAULT_TRANSLATE_MODEL,
                 "number": j["number"],
                 "title_zh": j["title_zh"],
@@ -587,19 +741,28 @@ class WorkerState:
                 return
             audio_path = job["audio_path"]
             whisper_model = job["whisper_model"]
+            source_language = job.get("source_language", "ja")
             custom_api_url = job["translate_api_url"]
             custom_api_key = job["translate_api_key"]
             custom_model = job["translate_model"]
+            translate_proxy = job.get("translate_proxy", "")
+            batch_size = int(job.get("batch_size", BATCH_SIZE))
+            context_window = int(job.get("context_window", CONTEXT_LINES))
+            max_retries = int(job.get("max_retries", 3))
             glossary = list(job["glossary"])
             number = job["number"]
             self.current_job_id = job_id
 
         log.info(
-            "[%s] Starting job %s (whisper=%s, custom_llm=%s, glossary=%d)",
+            "[%s] Starting job %s (whisper=%s, lang=%s, custom_llm=%s, batch=%d, ctx=%d, retries=%d, glossary=%d)",
             job_id,
             number,
             whisper_model,
+            source_language,
             bool(custom_api_url),
+            batch_size,
+            context_window,
+            max_retries,
             len(glossary),
         )
         try:
@@ -615,11 +778,13 @@ class WorkerState:
             if WHISPER_DEVICE == "cpu":
                 kwargs["cpu_threads"] = CPU_THREADS
             model = WhisperModel(whisper_model, **kwargs)
+            whisper_lang_arg: Optional[str] = None if source_language in ("", "auto") else source_language
+            lang_label = "自动检测" if whisper_lang_arg is None else whisper_lang_arg
             try:
-                self.update(job_id, stage=f"Whisper ({whisper_model}) 听写日文字幕中...", progress=5)
+                self.update(job_id, stage=f"Whisper ({whisper_model}/{lang_label}) 听写字幕中...", progress=5)
                 seg_iter, info = model.transcribe(
                     audio_path,
-                    language="ja",
+                    language=whisper_lang_arg,
                     beam_size=5,
                     vad_filter=True,
                     vad_parameters={
@@ -630,6 +795,8 @@ class WorkerState:
                     condition_on_previous_text=False,
                     no_speech_threshold=0.65,
                 )
+                detected_lang = str(getattr(info, "language", "") or whisper_lang_arg or "ja").lower()
+                self.update(job_id, detected_language=detected_lang)
                 duration = max(1.0, float(getattr(info, "duration", 1.0) or 1.0))
                 raw_segments: List[Dict[str, Any]] = []
                 for seg in seg_iter:
@@ -671,20 +838,37 @@ class WorkerState:
 
             total = len(segments)
             prev_zh: List[str] = []
-            for start_idx in range(0, total, BATCH_SIZE):
+            for start_idx in range(0, total, batch_size):
                 if cancel_ev and cancel_ev.is_set():
                     raise RuntimeError("cancelled")
-                end_idx = min(total, start_idx + BATCH_SIZE)
-                batch_jp = [segments[i]["jp"] for i in range(start_idx, end_idx)]
+                end_idx = min(total, start_idx + batch_size)
+                batch_src = [segments[i]["jp"] for i in range(start_idx, end_idx)]
+                next_src = (
+                    [segments[i]["jp"] for i in range(end_idx, min(total, end_idx + context_window))]
+                    if context_window > 0
+                    else []
+                )
                 self.update(
                     job_id,
-                    stage=f"{model_name} 精翻中 ({start_idx + 1}-{end_idx}/{total})",
+                    stage=f"{model_name} 精翻中 ({start_idx + 1}-{end_idx}/{total}, 语言={detected_lang})",
                     progress=50 + int((start_idx / total) * 47),
                 )
-                batch_zh = translate_batch_aligned(endpoint_url, model_name, api_key, batch_jp, prev_zh, glossary)
+                batch_zh = translate_batch_aligned(
+                    endpoint_url,
+                    model_name,
+                    api_key,
+                    batch_src,
+                    prev_zh,
+                    glossary,
+                    next_src=next_src,
+                    source_lang=detected_lang,
+                    context_window=context_window,
+                    max_retries=max_retries,
+                    proxy_url=translate_proxy,
+                )
                 for offset, zh_txt in enumerate(batch_zh):
                     segments[start_idx + offset]["zh"] = zh_txt
-                prev_zh = (prev_zh + batch_zh)[-CONTEXT_LINES:]
+                prev_zh = (prev_zh + batch_zh)[-context_window:] if context_window > 0 else []
 
             translate_sec = time.time() - t1
             zh_srt = build_srt(segments, text_key="zh")

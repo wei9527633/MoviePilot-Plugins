@@ -13,6 +13,81 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 SUPPORTED_WHISPER_MODELS: List[str] = ["small", "large-v3-turbo", "medium", "large-v3"]
+SUPPORTED_SOURCE_LANGUAGES: List[str] = ["ja", "auto", "en", "ko"]
+_MEDIA_VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".wmv", ".mov", ".ts", ".m2ts", ".flv", ".iso"}
+
+
+def clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
+    """Safely convert val to int and clamp between [lo, hi]."""
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, n))
+
+
+def normalize_source_language(raw: Any, default: str = "ja") -> str:
+    """Normalize ASR source language code (`ja` default, or `auto`, `en`, `ko`, etc.)."""
+    s = str(raw or "").strip().lower()
+    return s if s else default
+
+
+def scan_manual_media_paths(
+    raw_paths: Any,
+    max_depth: int = 3,
+    min_video_bytes: int = 10 * 1024 * 1024,
+) -> List[Path]:
+    """Expand user-supplied file/directory paths into unique local media files.
+
+    Prefers `.strm` over raw video files when scanning a directory containing both.
+    """
+    if not raw_paths:
+        return []
+    if isinstance(raw_paths, (list, tuple, set)):
+        entries = [str(x).strip() for x in raw_paths if str(x).strip()]
+    else:
+        entries = [ln.strip() for ln in re.split(r"[\r\n;]+", str(raw_paths)) if ln.strip()]
+
+    found: List[Path] = []
+    seen: Set[str] = set()
+
+    def _add(p: Path) -> None:
+        key = str(p)
+        if key not in seen:
+            seen.add(key)
+            found.append(p)
+
+    def _walk(dir_path: Path, depth: int) -> None:
+        if depth > max_depth or not dir_path.is_dir():
+            return
+        try:
+            children = sorted(dir_path.iterdir(), key=lambda x: x.name)
+        except OSError:
+            return
+        strms = [c for c in children if c.is_file() and c.suffix.lower() == ".strm"]
+        if strms:
+            for s in strms:
+                _add(s)
+        else:
+            for c in children:
+                if c.is_file() and c.suffix.lower() in _MEDIA_VIDEO_EXTS:
+                    try:
+                        if c.stat().st_size >= min_video_bytes:
+                            _add(c)
+                    except OSError:
+                        continue
+        for c in children:
+            if c.is_dir() and not c.name.startswith(".") and c.name.lower() not in ("extrafanart", "@eadir"):
+                _walk(c, depth + 1)
+
+    for raw in entries:
+        p = Path(raw)
+        if p.is_file():
+            if p.suffix.lower() == ".strm" or p.suffix.lower() in _MEDIA_VIDEO_EXTS:
+                _add(p)
+        elif p.is_dir():
+            _walk(p, 0)
+    return found
 
 _CHINESE_SUB_SUFFIX_RE = re.compile(r"(?:^|[-_\s.])(?:c|uc|ch|chs|cht|zh|sub)(?:[-_\s.]|$)", re.IGNORECASE)
 _CRACK_MODEL_NAMES = ("LTX", "TECO", "TGP", "LADEN", "DCP", "JP", "AI")

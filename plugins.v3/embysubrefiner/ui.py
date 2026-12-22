@@ -69,6 +69,13 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
         {"title": "large-v3（最高精度，适合 GPU 算力机）", "value": "large-v3"},
     ]
 
+    lang_items = [
+        {"title": "日语（默认 · 适合日剧 / 岛国 AV / 动漫）", "value": "ja"},
+        {"title": "自动检测语言（适合美剧 / 韩剧 / 混合库）", "value": "auto"},
+        {"title": "英语（en）", "value": "en"},
+        {"title": "韩语（ko）", "value": "ko"},
+    ]
+
     basic_section = _section(
         "基础与 Emby 收藏轮询",
         "监听 Emby 收藏（❤️）影片并自动入队精翻；不改动 Emby 插件本体。",
@@ -192,6 +199,62 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
                 ),
                 md=12,
             ),
+            _col(
+                _node(
+                    "VSelect",
+                    model="source_language",
+                    label="音轨源语言",
+                    items=lang_items,
+                    hint="日文库推荐固定「日语」最准；混合影视库选「自动检测语言」",
+                    persistentHint=True,
+                ),
+                md=6,
+            ),
+            _col(
+                _node(
+                    "VTextField",
+                    model="translate_proxy",
+                    label="外部翻译 API 代理（可选）",
+                    placeholder="例如：http://127.0.0.1:7890",
+                    hint="仅访问外网 API（如 OpenAI / DeepSeek）时生效；局域网地址永远直连",
+                    persistentHint=True,
+                    clearable=True,
+                ),
+                md=6,
+            ),
+            _col(
+                _node(
+                    "VTextField",
+                    model="batch_size",
+                    label="每批翻译行数",
+                    type="number",
+                    hint="默认 12，显存小或易串行可调至 6–8",
+                    persistentHint=True,
+                ),
+                md=4,
+            ),
+            _col(
+                _node(
+                    "VTextField",
+                    model="context_window",
+                    label="双向滑动上下文行数",
+                    type="number",
+                    hint="同时参考前 N 句与后 N 句，默认 3（0 为关闭）",
+                    persistentHint=True,
+                ),
+                md=4,
+            ),
+            _col(
+                _node(
+                    "VTextField",
+                    model="max_retries",
+                    label="LLM 失败重试次数",
+                    type="number",
+                    hint="指数退避重试，默认 3 次",
+                    persistentHint=True,
+                ),
+                md=4,
+            ),
             _col(_switch("use_glossary", "启用术语表与词典（推荐）", "自动复用 JavOrganizer 内置词典与离线女优库，按台词动态注入"), md=12),
             _col(
                 _node(
@@ -266,10 +329,33 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
         ],
     )
 
+    manual_section = _section(
+        "手动指定路径精翻（可选）",
+        "无需在 Emby 点收藏，直接填入 MP 容器内的影片文件或文件夹路径即可入队精翻。",
+        [
+            _col(
+                _node(
+                    "VTextarea",
+                    model="manual_paths",
+                    label="媒体文件或目录路径（每行一个）",
+                    placeholder="/media/movies/MovieA/MovieA.strm\n/media/movies/FolderB",
+                    rows=3,
+                    hint="支持 .strm 或常规视频文件/目录（最多递归 3 层，同目录有 .strm 时优先使用）",
+                    persistentHint=True,
+                ),
+                md=12,
+            ),
+            _col(
+                _switch("manual_run_once", "保存后立即将上述路径加入精翻队列", "触发一次后会自动复位关闭"),
+                md=12,
+            ),
+        ],
+    )
+
     return [
         {
             "component": "VForm",
-            "content": [basic_section, worker_section, storage_section],
+            "content": [basic_section, worker_section, storage_section, manual_section],
         }
     ]
 
@@ -379,6 +465,19 @@ def build_page(plugin: Any) -> List[dict]:
                 events={
                     "click": {
                         "api": "plugin/EmbySubRefiner/scan_now",
+                        "method": "post",
+                    }
+                },
+            ),
+            _node(
+                "VBtn",
+                text="手动路径入队",
+                color="success",
+                variant="tonal",
+                size="small",
+                events={
+                    "click": {
+                        "api": "plugin/EmbySubRefiner/run_manual",
                         "method": "post",
                     }
                 },

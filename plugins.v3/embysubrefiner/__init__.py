@@ -74,7 +74,7 @@ class EmbySubRefiner(_PluginBase):
     plugin_name = "收藏精翻字幕助手"
     plugin_desc = "监听 Emby 收藏影片，调用局域网 Whisper + Sakura 词典精翻 .chs.srt、补打中字角标、整目录迁移并刷新 Emby。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png"
-    plugin_version = "1.0.1"
+    plugin_version = "1.2.0"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "embysubrefiner_"
@@ -93,9 +93,15 @@ class EmbySubRefiner(_PluginBase):
         self._notify_enabled = True
         self._worker_url = ""
         self.whisper_model = "small"
+        self._source_language = "ja"
         self._translate_api_url = ""
         self._translate_api_key = ""
         self._translate_model = ""
+        self._translate_proxy = ""
+        self._batch_size = 12
+        self._context_window = 3
+        self._max_retries = 3
+        self._manual_paths = ""
         self._use_glossary = True
         self._custom_glossary = ""
         self._add_sub_badge = True
@@ -121,9 +127,15 @@ class EmbySubRefiner(_PluginBase):
             self._notify_enabled = bool(config.get("notify_enabled", True))
             self._worker_url = str(config.get("worker_url") or "").strip().rstrip("/")
             self.whisper_model = core.normalize_whisper_model(config.get("whisper_model"), default="small")
+            self._source_language = core.normalize_source_language(config.get("source_language"), default="ja")
             self._translate_api_url = str(config.get("translate_api_url") or "").strip().rstrip("/")
             self._translate_api_key = str(config.get("translate_api_key") or "").strip()
             self._translate_model = str(config.get("translate_model") or "").strip()
+            self._translate_proxy = str(config.get("translate_proxy") or "").strip()
+            self._batch_size = core.clamp_int(config.get("batch_size"), 12, 1, 50)
+            self._context_window = core.clamp_int(config.get("context_window"), 3, 0, 10)
+            self._max_retries = core.clamp_int(config.get("max_retries"), 3, 0, 10)
+            self._manual_paths = str(config.get("manual_paths") or "")
             self._use_glossary = bool(config.get("use_glossary", True))
             self._custom_glossary = str(config.get("custom_glossary") or "")
             self._add_sub_badge = bool(config.get("add_sub_badge", True))
@@ -133,6 +145,17 @@ class EmbySubRefiner(_PluginBase):
             self._cloud115_path_prefix = str(config.get("cloud115_path_prefix") or "/媒体库").strip() or "/媒体库"
             self._move_target_dir = str(config.get("move_target_dir") or "").strip()
             self._backup_old_sub = bool(config.get("backup_old_sub", True))
+
+        if self._enabled and config.get("manual_run_once"):
+            saved_cfg = dict(config)
+            saved_cfg["manual_run_once"] = False
+            try:
+                self.update_config(saved_cfg)
+            except Exception:
+                pass
+            added = self._enqueue_manual_paths(self._manual_paths)
+            if added and not _RUN_LOCK.locked():
+                threading.Thread(target=self.poll_and_process, daemon=True).start()
 
     def get_state(self) -> bool:
         return self._enabled
@@ -163,6 +186,12 @@ class EmbySubRefiner(_PluginBase):
                 "summary": "立即扫描 Emby 收藏并处理队列",
             },
             {
+                "path": "/run_manual",
+                "endpoint": self.api_run_manual,
+                "methods": ["POST"],
+                "summary": "将手动路径加入精翻队列并立即执行",
+            },
+            {
                 "path": "/ping_worker",
                 "endpoint": self.api_ping_worker,
                 "methods": ["GET"],
@@ -189,6 +218,16 @@ class EmbySubRefiner(_PluginBase):
             return {"success": False, "message": "已有精翻任务正在执行中"}
         threading.Thread(target=self.poll_and_process, daemon=True).start()
         return {"success": True, "message": "已开始扫描 Emby 收藏"}
+
+    def api_run_manual(self) -> Dict[str, Any]:
+        if not self._enabled:
+            return {"success": False, "message": "插件未启用"}
+        added = self._enqueue_manual_paths(self._manual_paths)
+        if not added:
+            return {"success": False, "message": "未在手动路径中找到可处理的影片文件"}
+        if not _RUN_LOCK.locked():
+            threading.Thread(target=self.poll_and_process, daemon=True).start()
+        return {"success": True, "message": f"已将 {added} 部手动指定影片加入精翻队列"}
 
     def api_ping_worker(self) -> Dict[str, Any]:
         h = self.ping_worker_quick(timeout=3.0)
@@ -221,9 +260,14 @@ class EmbySubRefiner(_PluginBase):
             "notify_enabled": True,
             "worker_url": "",
             "whisper_model": "small",
+            "source_language": "ja",
             "translate_api_url": "",
             "translate_api_key": "",
             "translate_model": "",
+            "translate_proxy": "",
+            "batch_size": 12,
+            "context_window": 3,
+            "max_retries": 3,
             "use_glossary": True,
             "custom_glossary": "",
             "add_sub_badge": True,
@@ -233,6 +277,8 @@ class EmbySubRefiner(_PluginBase):
             "cloud115_path_prefix": "/媒体库",
             "move_target_dir": "",
             "backup_old_sub": True,
+            "manual_paths": "",
+            "manual_run_once": False,
         }
         return ui.build_form(self._server_options()), defaults
 
@@ -356,6 +402,39 @@ class EmbySubRefiner(_PluginBase):
             logger.debug(f"【EmbySubRefiner】发送通知失败: {e}")
 
     # --- Polling & Queueing ---
+    def _enqueue_manual_paths(self, raw_paths: str) -> int:
+        media_files = core.scan_manual_media_paths(raw_paths)
+        if not media_files:
+            return 0
+        queue = self.get_queue_snapshot()
+        queued_paths = {str(q.get("emby_path") or "") for q in queue}
+        first_srv = next(iter(self._server_services().keys()), "")
+        added = 0
+        for mf in media_files:
+            emby_p = core.map_local_to_emby(str(mf), self._local_path_prefix, self._emby_path_prefix)
+            if emby_p in queued_paths:
+                continue
+            nfo_meta = core.parse_nfo_metadata(mf.parent / f"{mf.stem}.nfo")
+            queue.append(
+                {
+                    "server_name": first_srv,
+                    "user_id": "",
+                    "user_name": "手动指定",
+                    "item_id": "",
+                    "title": nfo_meta.get("title") or mf.stem,
+                    "original_title": nfo_meta.get("original_title") or "",
+                    "emby_path": emby_p,
+                    "status": "queued",
+                    "enqueued_at": _now_str(),
+                }
+            )
+            queued_paths.add(emby_p)
+            added += 1
+        if added:
+            self.save_data("queue", queue)
+            logger.info(f"【EmbySubRefiner】手动入队 {added} 部影片")
+        return added
+
     def _poll_emby_favorites(self) -> int:
         services = self._server_services()
         if not services:
@@ -641,9 +720,14 @@ class EmbySubRefiner(_PluginBase):
                 meta_payload = {
                     "job_id": job_id,
                     "whisper_model": whisper_model,
+                    "source_language": self._source_language,
                     "translate_api_url": self._translate_api_url,
                     "translate_api_key": self._translate_api_key,
                     "translate_model": self._translate_model,
+                    "translate_proxy": self._translate_proxy,
+                    "batch_size": self._batch_size,
+                    "context_window": self._context_window,
+                    "max_retries": self._max_retries,
                     "number": nfo_meta.get("number", ""),
                     "title_zh": title,
                     "actors": nfo_meta.get("actors", []),
@@ -793,8 +877,8 @@ class EmbySubRefiner(_PluginBase):
 
             # 7. Refresh Emby
             if emby_inst:
+                old_emby_dir = str(PurePosixPath(emby_path).parent)
                 if moved_new_emby_dir:
-                    old_emby_dir = str(PurePosixPath(emby_path).parent)
                     self._emby_post(
                         emby_inst,
                         "Library/Media/Updated",
@@ -805,20 +889,27 @@ class EmbySubRefiner(_PluginBase):
                             ]
                         },
                     )
-                else:
+                elif item_id:
                     self._emby_post(
                         emby_inst,
                         f"Items/{item_id}/Refresh?Recursive=true&MetadataRefreshMode=FullRefresh"
                         "&ImageRefreshMode=FullRefresh&ReplaceAllMetadata=true&ReplaceAllImages=true",
                     )
+                else:
+                    self._emby_post(
+                        emby_inst,
+                        "Library/Media/Updated",
+                        {"Updates": [{"Path": old_emby_dir, "UpdateType": "Modified"}]},
+                    )
 
-                if self._unfavorite_after_done and user_id:
+                if self._unfavorite_after_done and user_id and item_id:
                     self._emby_delete(emby_inst, f"Users/{user_id}/FavoriteItems/{item_id}")
 
             # 8. Record processed & history
-            processed = self.get_processed_set()
-            processed.add(item_id)
-            self.save_data("processed", sorted(processed))
+            if item_id:
+                processed = self.get_processed_set()
+                processed.add(item_id)
+                self.save_data("processed", sorted(processed))
 
             elapsed = round(time.time() - t_start, 1)
             self._append_history(

@@ -105,7 +105,7 @@
     "name": "收藏精翻字幕助手",
     "description": "监听 Emby 收藏影片，调用局域网 Whisper + Sakura / 自定义 OpenAI 兼容模型精翻 .chs.srt、补打中字角标、整目录迁移并刷新 Emby。",
     "labels": "媒体库,字幕,AI,Emby,115",
-    "version": "1.0.1",
+    "version": "1.2.0",
     "icon": "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png",
     "author": "wei9527633",
     "level": 1,
@@ -113,6 +113,7 @@
     "v3": true,
     "system_version": ">=3.0.0,<4",
     "history": {
+      "v1.2.0": "借鉴 AutoSubv2 全面合入 5 项实用增强：1) LLM 请求指数退避重试 + 外部 API 可选代理（局域网地址永远直连）；2) 双向滑动上下文（同时参考前 N 句中文译文 + 后 N 句原文台词，显著提升代词与语气连贯度）；3) 新增音轨源语言选择（日语默认 / 自动检测 / 英语 / 韩语），支持美剧、韩剧与混合影视库；4) 新增「手动指定路径精翻」配置与看板「手动路径入队」按钮（支持 .strm 与常规视频文件/目录，无需先在 Emby 点收藏）；5) 开放每批翻译行数、上下文行数、失败重试次数 3 项高级调优参数。",
       "v1.0.1": "1) 支持自定义 Whisper 模型（VCombobox 预设 small / large-v3-turbo / medium / large-v3 或任意 faster-whisper 模型 ID）；2) 新增自定义 OpenAI 兼容翻译 API / 模型名 / API Key（留空用 Worker 默认本地 Sakura，填了直连 Ollama / vLLM / DeepSeek / OpenAI 等且不拉起本地模型）；3) 修复 JavOrganizer 内置术语表变量名读取（SAKURA_BUILTIN_GLOSSARY），并优先读取 overrides.json 纠偏词条；4) 新增脱敏独立算力端工具包 tools/emby-sub-worker/（支持 CPU/CUDA 及可选脚本托管启停），方便其他用户直接部署。",
       "v1.0.0": "初始版本：1) 轮询 Emby 收藏（❤️）影片（监听账号/路径前缀/自动取消收藏均可选）；2) 调用容器 ffmpeg 从 .strm 直链流式抽取 16kHz 音频并提交至局域网算力 Worker（支持 small / large-v3-turbo / medium 下拉切换），分时调度 Whisper 听写与 Sakura-14B 精翻（离线自动排队）；3) 自动复用 JavOrganizer 内置词典与离线女优库，支持自定义补充术语表；4) 自动补打「中字」角标（优先基于 fanart 重绘无重叠）；5) 回传 115 与本地目录，支持可选整目录迁移（视频/字幕/NFO/封面/剧照同步迁移不改变 pickcode）并刷新 Emby。"
     }

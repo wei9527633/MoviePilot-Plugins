@@ -209,6 +209,86 @@ class TestEmbySubRefinerCore(unittest.TestCase):
                 else:
                     sys.modules[k] = prev
 
+    def test_v120_helpers_and_manual_scan(self) -> None:
+        self.assertEqual(core.clamp_int("15", 12, 1, 50), 15)
+        self.assertEqual(core.clamp_int("999", 12, 1, 50), 50)
+        self.assertEqual(core.clamp_int("bad", 3, 0, 10), 3)
+        self.assertEqual(core.normalize_source_language("AUTO"), "auto")
+        self.assertEqual(core.normalize_source_language("   "), "ja")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            d1 = root / "MovieA"
+            d1.mkdir()
+            strm = d1 / "MovieA.strm"
+            strm.write_text("http://127.0.0.1:18003/?pickcode=x", encoding="utf-8")
+            vid = d1 / "MovieA.mp4"
+            vid.write_bytes(b"0" * 1024)
+            ef = d1 / "extrafanart"
+            ef.mkdir()
+            (ef / "fanart1.jpg").write_bytes(b"img")
+
+            found = core.scan_manual_media_paths(str(root))
+            self.assertEqual(found, [strm])
+
+    def test_worker_bidirectional_context_retry_and_cap(self) -> None:
+        from unittest import mock
+
+        ws_path = REPO_ROOT / "tools" / "emby-sub-worker" / "worker_server.py"
+        ws_spec = importlib.util.spec_from_file_location("emby_sub_worker_server", str(ws_path))
+        ws = importlib.util.module_from_spec(ws_spec)
+        ws_spec.loader.exec_module(ws)
+
+        sys_p, user_p = ws.build_translation_prompts(
+            lines=["大丈夫？"],
+            prev_zh=["别担心"],
+            next_src=["うん、平気だよ"],
+            glossary_entries=[("平気", "没事", "")],
+            source_lang="ja",
+            context_window=2,
+        )
+        self.assertIn("前文参考", user_p)
+        self.assertIn("别担心", user_p)
+        self.assertIn("后文参考", user_p)
+        self.assertIn("うん、平気だよ", user_p)
+        self.assertIn("日文", sys_p)
+
+        sys_en, _ = ws.build_translation_prompts(
+            lines=["How are you?"],
+            prev_zh=[],
+            next_src=["I am fine."],
+            glossary_entries=[],
+            source_lang="en",
+            context_window=2,
+        )
+        self.assertIn("多语种", sys_en)
+
+        # Exponential backoff retry: fail twice, succeed on 3rd attempt
+        calls = []
+
+        def fake_http(*_a, **_kw):
+            calls.append(1)
+            if len(calls) < 3:
+                raise RuntimeError("transient 429")
+            return {"choices": [{"message": {"content": "没关系"}}]}
+
+        with mock.patch.object(ws, "_http_json", side_effect=fake_http), mock.patch.object(ws.time, "sleep"):
+            out = ws.translate_chat_call(
+                endpoint_url="https://api.example.com/v1/chat/completions",
+                model_name="demo",
+                api_key="k",
+                lines=["大丈夫"],
+                prev_zh=[],
+                glossary_entries=[],
+                max_retries=3,
+            )
+        self.assertEqual(out, "没关系")
+        self.assertEqual(len(calls), 3)
+
+        # Duration cap still prevents long hanging spans
+        capped = ws.cap_segment_durations([{"start": 100.0, "end": 2200.0, "jp": "テスト", "zh": "测试"}])
+        self.assertLessEqual(capped[0]["end"] - capped[0]["start"], 12.0)
+
 
 if __name__ == "__main__":
     unittest.main()
