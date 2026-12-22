@@ -921,6 +921,43 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         self.assertIn("片子/视频", sys_p)
         self.assertIn("拉丁字母噪音碎片", sys_p)
 
+        # 6) v1.5.2: NH glossary, 5-8 char repeat collapse, overlong split, and relaxed run>=25 threshold
+        self.assertEqual(gloss.get("ニューハーフ"), "伪娘")
+        self.assertEqual(gloss.get("ペニクリ"), "伪娘肉棒")
+        self.assertEqual(ws.collapse_repeats("我拔出来了我拔出来了我拔出来了"), "我拔出来了我拔出来了")
+        self.assertEqual(
+            ws.collapse_repeats("不过可能已经够了不过可能已经够了不过可能已经够了"),
+            "不过可能已经够了不过可能已经够了",
+        )
+        long_seg = [
+            {
+                "start": 10.0,
+                "end": 22.0,
+                "jp": "long",
+                "zh": "好了，爸爸我得去上班了，好了啦，别再耍废了。好了，你等一下也要吃饭哦。真是的，好了啦，快去坐好。真是的，你到底在干嘛呢？",
+            }
+        ]
+        split_out = ws._split_overlong_zh_segments(long_seg, max_chars=32)
+        self.assertGreaterEqual(len(split_out), 2)
+        for i in range(len(split_out) - 1):
+            self.assertLessEqual(split_out[i]["end"], split_out[i + 1]["start"] + 1e-6)
+        self.assertAlmostEqual(split_out[0]["start"], 10.0, places=2)
+        self.assertAlmostEqual(split_out[-1]["end"], 22.0, places=2)
+
+        run20 = (
+            [{"start": i * 3.0, "end": i * 3.0 + 2.0, "text": f"普通の台詞です{i}"} for i in range(40)]
+            + [{"start": 130.0 + i * 2.0, "end": 131.5 + i * 2.0, "text": "すごく気持ちいい"} for i in range(20)]
+        )
+        ok_r20, msg_r20, _ = ws.evaluate_chunk_health(run20, 300.0, 0.40)
+        self.assertTrue(ok_r20, msg_r20)
+        run26 = (
+            [{"start": i * 3.0, "end": i * 3.0 + 2.0, "text": f"普通の台詞です{i}"} for i in range(60)]
+            + [{"start": 200.0 + i * 2.0, "end": 201.5 + i * 2.0, "text": "すごく気持ちいい"} for i in range(26)]
+        )
+        ok_r26, msg_r26, _ = ws.evaluate_chunk_health(run26, 300.0, 0.40)
+        self.assertFalse(ok_r26)
+        self.assertTrue(msg_r26.startswith("high_repeat"))
+
 
 if __name__ == "__main__":
     unittest.main()

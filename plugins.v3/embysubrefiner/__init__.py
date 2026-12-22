@@ -53,6 +53,7 @@ except ImportError:
 from . import core, ui
 
 _RUN_LOCK = threading.Lock()
+_POLL_LOCK = threading.Lock()
 _U115_LOCK = threading.Lock()
 _STOP_EVENT = threading.Event()
 _VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".wmv", ".mov", ".ts", ".m2ts", ".flv", ".iso"}
@@ -99,7 +100,7 @@ class EmbySubRefiner(_PluginBase):
     plugin_name = "精翻字幕助手"
     plugin_desc = "监听 Emby 收藏影片，自动 AI 听写精翻中字、补打角标、迁移目录并刷新 Emby。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png"
-    plugin_version = "1.5.1"
+    plugin_version = "1.5.2"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "embysubrefiner_"
@@ -519,33 +520,34 @@ class EmbySubRefiner(_PluginBase):
         media_files = core.scan_manual_media_paths(raw_paths)
         if not media_files:
             return 0
-        queue = self.get_queue_snapshot()
-        queued_paths = {str(q.get("emby_path") or "") for q in queue}
-        first_srv = next(iter(self._server_services().keys()), "")
-        added = 0
-        for mf in media_files:
-            emby_p = core.map_local_to_emby(str(mf), self._local_path_prefix, self._emby_path_prefix)
-            if emby_p in queued_paths:
-                continue
-            nfo_meta = core.parse_nfo_metadata(mf.parent / f"{mf.stem}.nfo")
-            queue.append(
-                {
-                    "server_name": first_srv,
-                    "user_id": "",
-                    "user_name": "手动指定",
-                    "item_id": "",
-                    "title": nfo_meta.get("title") or mf.stem,
-                    "original_title": nfo_meta.get("original_title") or "",
-                    "emby_path": emby_p,
-                    "status": "queued",
-                    "enqueued_at": _now_str(),
-                }
-            )
-            queued_paths.add(emby_p)
-            added += 1
-        if added:
-            self.save_data("queue", queue)
-            logger.info(f"【EmbySubRefiner】手动入队 {added} 部影片")
+        with _POLL_LOCK:
+            queue = self.get_queue_snapshot()
+            queued_paths = {str(q.get("emby_path") or "") for q in queue}
+            first_srv = next(iter(self._server_services().keys()), "")
+            added = 0
+            for mf in media_files:
+                emby_p = core.map_local_to_emby(str(mf), self._local_path_prefix, self._emby_path_prefix)
+                if emby_p in queued_paths:
+                    continue
+                nfo_meta = core.parse_nfo_metadata(mf.parent / f"{mf.stem}.nfo")
+                queue.append(
+                    {
+                        "server_name": first_srv,
+                        "user_id": "",
+                        "user_name": "手动指定",
+                        "item_id": "",
+                        "title": nfo_meta.get("title") or mf.stem,
+                        "original_title": nfo_meta.get("original_title") or "",
+                        "emby_path": emby_p,
+                        "status": "queued",
+                        "enqueued_at": _now_str(),
+                    }
+                )
+                queued_paths.add(emby_p)
+                added += 1
+            if added:
+                self.save_data("queue", queue)
+                logger.info(f"【EmbySubRefiner】手动入队 {added} 部影片")
         return added
 
     def _poll_emby_favorites(self) -> int:
@@ -554,64 +556,70 @@ class EmbySubRefiner(_PluginBase):
             return 0
         allowed_users = {u.lower() for u in core.parse_csv_or_lines(self._watch_users)}
         path_prefixes = core.parse_csv_or_lines(self._path_prefix_filter)
-        processed = self.get_processed_set()
-        queue = self.get_queue_snapshot()
-        queued_ids = {str(q.get("item_id")) for q in queue if q.get("item_id")}
-        added = 0
+        with _POLL_LOCK:
+            processed = self.get_processed_set()
+            queue = self.get_queue_snapshot()
+            queued_ids = {str(q.get("item_id")) for q in queue if q.get("item_id")}
+            added = 0
 
-        for srv_name, srv in services.items():
-            inst = getattr(srv, "instance", None)
-            if not inst:
-                continue
-            try:
-                users = self._emby_get_json(inst, "Users") or []
-            except Exception as e:
-                logger.warning(f"【EmbySubRefiner】读取 Emby 用户失败 ({srv_name}): {e}")
-                continue
-            for u in users:
-                uid = str(u.get("Id") or "").strip()
-                uname = str(u.get("Name") or "").strip()
-                if not uid:
-                    continue
-                if allowed_users and uname.lower() not in allowed_users:
+            for srv_name, srv in services.items():
+                inst = getattr(srv, "instance", None)
+                if not inst:
                     continue
                 try:
-                    data = self._emby_get_json(
-                        inst,
-                        f"Users/{uid}/Items?Recursive=true&Filters=IsFavorite&IncludeItemTypes=Movie&Fields=Path,MediaSources,OriginalTitle",
-                    ) or {}
+                    users = self._emby_get_json(inst, "Users") or []
                 except Exception as e:
-                    logger.warning(f"【EmbySubRefiner】读取收藏失败 ({srv_name}/{uname}): {e}")
+                    logger.warning(f"【EmbySubRefiner】读取 Emby 用户失败 ({srv_name}): {e}")
                     continue
-                for item in data.get("Items") or []:
-                    if not core.should_process_favorite(item, path_prefixes, processed, queued_ids):
+                for u in users:
+                    uid = str(u.get("Id") or "").strip()
+                    uname = str(u.get("Name") or "").strip()
+                    if not uid:
                         continue
-                    item_id = str(item.get("Id") or "")
-                    queue.append(
-                        {
-                            "server_name": srv_name,
-                            "user_id": uid,
-                            "user_name": uname,
-                            "item_id": item_id,
-                            "title": str(item.get("Name") or "").strip(),
-                            "original_title": str(item.get("OriginalTitle") or "").strip(),
-                            "emby_path": str(item.get("Path") or "").strip(),
-                            "status": "queued",
-                            "enqueued_at": _now_str(),
-                        }
-                    )
-                    queued_ids.add(item_id)
-                    added += 1
+                    if allowed_users and uname.lower() not in allowed_users:
+                        continue
+                    try:
+                        data = self._emby_get_json(
+                            inst,
+                            f"Users/{uid}/Items?Recursive=true&Filters=IsFavorite&IncludeItemTypes=Movie&Fields=Path,MediaSources,OriginalTitle",
+                        ) or {}
+                    except Exception as e:
+                        logger.warning(f"【EmbySubRefiner】读取收藏失败 ({srv_name}/{uname}): {e}")
+                        continue
+                    for item in data.get("Items") or []:
+                        if not core.should_process_favorite(item, path_prefixes, processed, queued_ids):
+                            continue
+                        item_id = str(item.get("Id") or "")
+                        queue.append(
+                            {
+                                "server_name": srv_name,
+                                "user_id": uid,
+                                "user_name": uname,
+                                "item_id": item_id,
+                                "title": str(item.get("Name") or "").strip(),
+                                "original_title": str(item.get("OriginalTitle") or "").strip(),
+                                "emby_path": str(item.get("Path") or "").strip(),
+                                "status": "queued",
+                                "enqueued_at": _now_str(),
+                            }
+                        )
+                        queued_ids.add(item_id)
+                        added += 1
 
-        if added:
-            self.save_data("queue", queue)
-            logger.info(f"【EmbySubRefiner】新增 {added} 部 Emby 收藏影片至精翻队列")
+            if added:
+                self.save_data("queue", queue)
+                logger.info(f"【EmbySubRefiner】新增 {added} 部 Emby 收藏影片至精翻队列")
         return added
 
     def poll_and_process(self) -> None:
         if not self._enabled or _STOP_EVENT.is_set():
             return
         if not _RUN_LOCK.acquire(blocking=False):
+            # Still poll Emby favorites so newly starred movies appear in the queue immediately
+            try:
+                self._poll_emby_favorites()
+            except Exception as exc:
+                logger.warning(f"【EmbySubRefiner】运行中实时扫描收藏异常: {exc}")
             return
         try:
             self._poll_emby_favorites()
@@ -683,8 +691,22 @@ class EmbySubRefiner(_PluginBase):
                         if prefetched_tmpdir:
                             shutil.rmtree(prefetched_tmpdir, ignore_errors=True)
 
-                    queue.pop(0)
-                    self.save_data("queue", queue)
+                    done_id = str(job.get("item_id") or "")
+                    done_path = str(job.get("emby_path") or "").strip()
+                    with _POLL_LOCK:
+                        latest_q = self.get_queue_snapshot()
+                        rem_q = []
+                        removed = False
+                        for q_item in latest_q:
+                            if not removed and (
+                                (done_id and str(q_item.get("item_id") or "") == done_id)
+                                or (done_path and str(q_item.get("emby_path") or "").strip() == done_path)
+                            ):
+                                removed = True
+                                continue
+                            rem_q.append(q_item)
+                        self.save_data("queue", rem_q)
+                        queue = rem_q
                     if self._enabled and not _STOP_EVENT.is_set():
                         self._poll_emby_favorites()
                         queue = self.get_queue_snapshot()

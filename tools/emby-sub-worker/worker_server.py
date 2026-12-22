@@ -379,7 +379,7 @@ def evaluate_chunk_health(
     min_expected = max(2, int(chunk_duration / 180.0))
     if chunk_duration >= 120.0 and active_energy_ratio >= 0.15 and clean_count < min_expected:
         return False, f"low_yield({clean_count}<{min_expected},energy={active_energy_ratio:.2f})", score
-    if raw_count >= 10 and (dropped_ratio >= 0.72 or consecutive_dup_ratio >= 0.55 or max_substantive_run >= 15):
+    if raw_count >= 10 and (dropped_ratio >= 0.72 or consecutive_dup_ratio >= 0.65 or max_substantive_run >= 25):
         return (
             False,
             f"high_repeat(drop={dropped_ratio:.2f},cdup={consecutive_dup_ratio:.2f},run={max_substantive_run})",
@@ -720,7 +720,7 @@ _HALLUCINATION_RE = re.compile(
 _KANA_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff]")
 _CHINESE_RE = re.compile(r"[\u4e00-\u9fff]")
 _REPEAT_CHUNK_RE = re.compile(r"(.{2,12}?)\1{4,}")
-_REPEAT_ZH_SHORT_RE = re.compile(r"([\u4e00-\u9fff]{2,4})\1{2,}")
+_REPEAT_ZH_SHORT_RE = re.compile(r"([\u4e00-\u9fff]{2,8})\1{2,}")
 _ACCENTED_LATIN_RE = re.compile(r"[\u00c0-\u024f]")
 _LATIN_WORD_RE = re.compile(r"[A-Za-z\u00c0-\u024f]+(?:'[A-Za-z]+)?")
 _ALLOWED_LATIN_WORDS = {
@@ -787,6 +787,12 @@ BUILTIN_SPOKEN_GLOSSARY: List[Tuple[str, str, str]] = [
     ("中1", "初一", "日本中学一年级即中国初一"),
     ("sex", "做爱", "口语场景自然中文化"),
     ("仮説の部分", "理论层面", "口语中指理论/假设部分"),
+    ("ニューハーフ", "伪娘", "跨性别/伪娘语境统一译法"),
+    ("ペニクリ", "伪娘肉棒", "伪娘/扶他语境专有词"),
+    ("チンクリ", "伪娘肉棒", "伪娘/扶他语境专有词"),
+    ("男の娘", "伪娘", ""),
+    ("おとこの娘", "伪娘", ""),
+    ("ケツマンコ", "屁眼", "肛交语境"),
 ]
 
 
@@ -1052,6 +1058,60 @@ def translate_segments_with_cache(
     return segments, cache_hits
 
 
+_ZH_SENT_SPLIT_RE = re.compile(r"(?<=[。！？!?])")
+
+
+def _split_overlong_zh_segments(
+    segments: List[Dict[str, Any]],
+    max_chars: int = 32,
+) -> List[Dict[str, Any]]:
+    """Split overlong translated subtitles (>max_chars) on sentence-end punctuation with proportional timing."""
+    out: List[Dict[str, Any]] = []
+    for seg in segments:
+        zh = str(seg.get("zh") or "").strip()
+        if len(zh) <= max_chars or not re.search(r"[。！？!?]", zh):
+            out.append(seg)
+            continue
+        raw_parts = [p.strip() for p in _ZH_SENT_SPLIT_RE.split(zh) if p.strip()]
+        if len(raw_parts) < 2:
+            out.append(seg)
+            continue
+        # Greedily group short adjacent sentences so each chunk stays <= max_chars where possible
+        chunks: List[str] = []
+        for p in raw_parts:
+            if not chunks:
+                chunks.append(p)
+            elif len(chunks[-1]) + len(p) <= max_chars:
+                chunks[-1] = chunks[-1] + p
+            else:
+                chunks.append(p)
+        if len(chunks) < 2:
+            out.append(seg)
+            continue
+        start = float(seg.get("start", 0.0))
+        end = max(start + 0.4 * len(chunks), float(seg.get("end", start)))
+        total_dur = max(0.4 * len(chunks), end - start)
+        weights = [max(1, len(c)) for c in chunks]
+        total_w = float(sum(weights))
+        cur_t = start
+        for idx, (txt, w) in enumerate(zip(chunks, weights)):
+            if idx == len(chunks) - 1:
+                next_t = max(cur_t + 0.4, end)
+            else:
+                share = max(0.4, total_dur * (w / total_w))
+                rem_min = 0.4 * (len(chunks) - 1 - idx)
+                next_t = min(end - rem_min, cur_t + share)
+                if next_t <= cur_t:
+                    next_t = cur_t + 0.4
+            item = dict(seg)
+            item["start"] = cur_t
+            item["end"] = next_t
+            item["zh"] = txt
+            out.append(item)
+            cur_t = next_t
+    return out
+
+
 def postprocess_zh_segments(
     segments: List[Dict[str, Any]],
     min_display_sec: float = 0.85,
@@ -1115,6 +1175,9 @@ def postprocess_zh_segments(
                         drop_idx.update(chain[1:])
         if drop_idx:
             cleaned = [s for idx, s in enumerate(cleaned) if idx not in drop_idx]
+
+    # Split overlong merged subtitles (>32 chars) on sentence-end punctuation
+    cleaned = _split_overlong_zh_segments(cleaned, max_chars=32)
 
     # Smooth ultra-short flashes without colliding with the following subtitle
     min_dur = max(0.3, float(min_display_sec))
