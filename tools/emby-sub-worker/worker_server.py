@@ -62,10 +62,7 @@ WHISPER_BACKEND = os.environ.get("WHISPER_BACKEND", "auto").strip().lower() or "
 WHISPER_CPP_MODELS_DIR = os.environ.get("WHISPER_CPP_MODELS_DIR", "").strip() or str(
     Path.home() / ".cache" / "whisper.cpp"
 )
-DEFAULT_JA_INITIAL_PROMPT = os.environ.get(
-    "WHISPER_JA_INITIAL_PROMPT",
-    "こんにちは。今日はよろしくお願いします。えっ、本当に？そうなんですね。",
-).strip()
+DEFAULT_JA_INITIAL_PROMPT = os.environ.get("WHISPER_JA_INITIAL_PROMPT", "").strip()
 PRESET_WHISPER_MODELS = ["small", "large-v3-turbo", "medium", "large-v3"]
 _WHISPERCPP_PRESET_MODELS = {
     "tiny",
@@ -757,7 +754,7 @@ BUILTIN_SPOKEN_GLOSSARY: List[Tuple[str, str, str]] = [
     ("レッツゴー", "走起", ""),
     ("響いてる", "有回音", "房间声音回响"),
     ("響く", "有回音", "房间声音回响"),
-    ("スピード強", "飙车党", "开车极快"),
+    ("スピード強", "超爱开快车", "开车极快"),
 ]
 
 
