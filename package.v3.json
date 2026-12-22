@@ -106,7 +106,7 @@
     "name": "精翻字幕助手",
     "description": "监听 Emby 收藏影片，自动 AI 听写精翻中字、补打角标、迁移目录并刷新 Emby。",
     "labels": "媒体库,字幕,AI,Emby,115",
-    "version": "1.2.5",
+    "version": "1.2.6",
     "icon": "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png",
     "author": "wei9527633",
     "level": 1,
@@ -114,6 +114,7 @@
     "v3": true,
     "system_version": ">=3.0.0,<4",
     "history": {
+      "v1.2.6": "配套算力端 Worker 新增 Apple Silicon 原生 Metal GPU 加速（pywhispercpp / whisper.cpp）并采用独立子进程运行以即时释放全部统一内存（M2 实测 large-v3-turbo 较 CPU 提速约 2.65 倍）；vad_threshold > 0 或自定义 HuggingFace 模型自动无感回退 faster-whisper；同步精简插件卡片说明文案。",
       "v1.2.5": "修复 Whisper 个别音频片段偶发单个 U+FFFD 替换符导致整部字幕被误拒的问题：插件端新增 sanitize_srt_text（当 U+FFFD <= 5 且 < 3% 条目时自动剔除该异常字符/空块并重排编号；大面积乱码仍严格拒收），Worker 端同步在 collapse_repeats 中清理孤立 U+FFFD。",
       "v1.2.4": "参考 JavOrganizer 全面移植 115 防风控流控体系：1) 新增进程级 115 互斥锁与 5 分钟目录缓存（减少重复查询）；2) 调整为「先整目录原子迁移、后一次性 list_files 查重并上传」，大幅压低 API 请求数；3) 新增可调「115 文件上传间隔」（默认 1.0 秒）与删旧后 1.5 秒冷却；4) 新增 403 / AccessDenied / 风控熔断保护，自动停止后续重试并将未上传文件写入持久化「待补传队列」，支持看板一键补传（/retry_pending_115）与定时低速自动重试。",
       "v1.2.3": "修复 115 整目录迁移失效问题并强化上传重试与告警：1) 修复 MoviePilot v3 StorageChain 无 move_file 属性导致误建空目录、未真正移动 115 文件夹的 Bug，改为通过 storage_oper（兜底 U115Pan）直接调用 115 原子 oper.move 整目录迁移（迁移前自动清理目标空占位目录，不改变 pickcode）；2) 115 上传增加重试与 oper.upload 兜底，并将上传/迁移失败写入通知与历史告警（partial 状态），避免静默失败。",

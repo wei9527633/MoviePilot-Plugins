@@ -27,7 +27,7 @@ https://github.com/wei9527633/MoviePilot-Plugins/
 | **番号刮削助手** | `JavOrganizer` | `V1.5.6` | 成人影片自动识别、多源聚合刮削、AI 翻译、封面角标、字幕同步、本地 / 115 双存储分流与 Emby 联动 | [`安装与配置说明.md`](./安装与配置说明.md) |
 | **站点自动签到** | `CustomSiteLogin` | `V2.0.0` | 色花堂 & 颠影 MADREEL 多账号管理、Chiphell 奖励核验、站点快速切换看板、一键立即执行与卡片式汇总通知 | 见下方简介 |
 | **媒体库元数据刷新** | `MetaRefresh` | `V1.2.0` | Emby / Jellyfin / Plex 补缺直刷、单集占位标题自动更新、大库游标巡检、入库事件增量与冷却防重 | 见下方简介 |
-| **精翻字幕助手** | `EmbySubRefiner` | `V1.2.5` | Emby 收藏 / 手动路径触发、人声增益与多语种 Whisper、双向滑动上下文精翻、词典纠偏、115 防风控流控与整目录迁移 | 见下方简介 |
+| **精翻字幕助手** | `EmbySubRefiner` | `V1.2.6` | Emby 收藏 / 手动路径触发、人声增益与多语种 Whisper、双向滑动上下文精翻、词典纠偏、115 防风控流控与整目录迁移 | 见下方简介 |
 
 ---
 
@@ -55,12 +55,12 @@ https://github.com/wei9527633/MoviePilot-Plugins/
 - **冷却防重与一键清空**：对刷过仍缺失的条目记录冷却期（默认 7 天），避免冷门条目反复无效请求；看板提供「清空冷却与游标」按钮，支持随时重置。
 - **大库游标巡检与事件增量**：新增 `missing_scan` 全库轻量缺项游标巡检（分批拉取、不触发全库扫盘），并监听 `TransferComplete` 入库事件延迟精准匹配刷新新入库条目，摆脱 `DateCreated` 时间戳不准的问题。
 
-### 4. 精翻字幕助手（`V1.2.5`）
+### 4. 精翻字幕助手（`V1.2.6`）
 
 - **Emby 收藏 + 手动路径双入口**：轮询 Emby `IsFavorite` 影片（监听账号、路径前缀、完成后自动取消收藏均可选），也支持在设置页直接填写本地 `.strm` / 视频文件或目录手动入队精翻。
 - **多语种 Whisper 与自定义翻译 API**：支持日语（默认）/ 自动检测 / 英语 / 韩语，预设 `small` / `large-v3-turbo` / `medium` / `large-v3` 或任意 `faster-whisper` 模型 ID；支持自定义 OpenAI 兼容翻译 API（Ollama / vLLM / DeepSeek / OpenAI 等）及外网 API 可选代理（局域网永远直连）。
 - **双向滑动上下文 + 指数退避重试**：同时向翻译模型注入前 N 句译文与后 N 句原文，并开放批量行数 / 上下文行数 / 重试次数 3 项参数；遇限流或超时自动指数退避重试。
-- **动态词典、纠偏、角标与独立算力端**：自动复用 `JavOrganizer` 内置术语表（`SAKURA_BUILTIN_GLOSSARY`）、`overrides.json` 纠偏词条、离线女优库与角标样式字体，仓库附带脱敏版 [`tools/emby-sub-worker/`](./tools/emby-sub-worker/) 部署包（支持 CPU / NVIDIA CUDA 及可选托管启停本地模型）。
+- **动态词典、纠偏、角标与独立算力端**：自动复用 `JavOrganizer` 内置术语表（`SAKURA_BUILTIN_GLOSSARY`）、`overrides.json` 纠偏词条、离线女优库与角标样式字体，仓库附带脱敏版 [`tools/emby-sub-worker/`](./tools/emby-sub-worker/) 部署包（支持 CPU / Apple Silicon Metal GPU / NVIDIA CUDA 及可选托管启停本地模型）。
 
 ---
 
