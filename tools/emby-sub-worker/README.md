@@ -1,6 +1,6 @@
 # EmbySubRefiner 局域网算力 Worker 部署说明
 
-配合 MoviePilot v3 插件 **`EmbySubRefiner`（收藏精翻字幕助手）** 使用，支持部署在 **macOS / Linux / Windows**（CPU 或 NVIDIA GPU 均可）。
+配合 MoviePilot v3 插件 **`EmbySubRefiner`（精翻字幕助手）** 使用，支持部署在 **macOS / Linux / Windows**（CPU 或 NVIDIA GPU 均可）。
 
 ## 1. 安装依赖
 
