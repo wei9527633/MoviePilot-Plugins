@@ -690,3 +690,55 @@ def should_process_favorite(
         ):
             return False
     return True
+
+
+def pending_115_key(entry: Dict[str, Any]) -> Tuple[str, str]:
+    """Return canonical dedup key `(cloud_dir, file_name)` for a pending 115 upload entry."""
+    cdir = str(entry.get("cloud_dir") or "").replace("\\", "/").rstrip("/")
+    local_p = str(entry.get("local_path") or "")
+    fname = str(entry.get("file_name") or (Path(local_p).name if local_p else "")).strip()
+    return cdir, fname
+
+
+def merge_pending_115_entries(
+    existing: List[Dict[str, Any]],
+    new_entries: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Merge new pending 115 upload entries into existing list, deduplicating by (cloud_dir, file_name)."""
+    merged: List[Dict[str, Any]] = []
+    index_by_key: Dict[Tuple[str, str], int] = {}
+    for item in list(existing or []) + list(new_entries or []):
+        if not isinstance(item, dict):
+            continue
+        k = pending_115_key(item)
+        if not k[0] or not k[1]:
+            continue
+        if k in index_by_key:
+            merged[index_by_key[k]] = dict(item)
+        else:
+            index_by_key[k] = len(merged)
+            merged.append(dict(item))
+    return merged
+
+
+def prune_pending_115_entries(
+    existing: List[Dict[str, Any]],
+    succeeded_keys: Set[Tuple[str, str]],
+) -> List[Dict[str, Any]]:
+    """Remove entries whose `(cloud_dir, file_name)` key succeeded upload."""
+    if not succeeded_keys:
+        return [dict(x) for x in (existing or []) if isinstance(x, dict)]
+    return [
+        dict(x)
+        for x in (existing or [])
+        if isinstance(x, dict) and pending_115_key(x) not in succeeded_keys
+    ]
+
+
+def is_115_risk_error(err_text: str) -> bool:
+    """Return True if an exception message indicates 115 rate-limit or OSS 403 block."""
+    low = str(err_text or "").lower()
+    return any(
+        tok in low
+        for tok in ("403", "accessdenied", "access denied", "风控", "冷却", "too many", "rate limit", "bucket policy")
+    )

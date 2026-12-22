@@ -52,8 +52,32 @@ except ImportError:
 from . import core, ui
 
 _RUN_LOCK = threading.Lock()
+_U115_LOCK = threading.Lock()
 _STOP_EVENT = threading.Event()
 _VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".wmv", ".mov", ".ts", ".m2ts", ".flv", ".iso"}
+_FOLDER_CACHE: Dict[Tuple[str, str], Tuple[float, Any]] = {}
+_FOLDER_CACHE_TTL = 300.0
+_115_CIRCUIT_UNTIL: float = 0.0
+_115_LAST_RETRY_TS: float = 0.0
+
+
+def _cache_get_folder(storage_name: str, path_str: str) -> Optional[Any]:
+    entry = _FOLDER_CACHE.get((storage_name, path_str))
+    if not entry:
+        return None
+    ts, item = entry
+    if (time.time() - ts) > _FOLDER_CACHE_TTL:
+        _FOLDER_CACHE.pop((storage_name, path_str), None)
+        return None
+    return item
+
+
+def _cache_set_folder(storage_name: str, path_str: str, item: Any) -> None:
+    if not item:
+        return
+    if len(_FOLDER_CACHE) >= 2000:
+        _FOLDER_CACHE.clear()
+    _FOLDER_CACHE[(storage_name, path_str)] = (time.time(), item)
 
 
 def _now_str() -> str:
@@ -74,7 +98,7 @@ class EmbySubRefiner(_PluginBase):
     plugin_name = "精翻字幕助手"
     plugin_desc = "监听 Emby 收藏影片，调用局域网 Whisper + Sakura 词典精翻 .chs.srt、补打中字角标、整目录迁移并刷新 Emby。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png"
-    plugin_version = "1.2.3"
+    plugin_version = "1.2.4"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "embysubrefiner_"
@@ -113,6 +137,8 @@ class EmbySubRefiner(_PluginBase):
         self._cloud115_path_prefix = "/媒体库"
         self._move_target_dir = ""
         self._backup_old_sub = True
+        self._cloud115_upload_delay = 1.0
+        self._cloud115_retry_cooldown_min = 30
         self._current_job: Optional[Dict[str, Any]] = None
 
     def init_plugin(self, config: Optional[dict] = None) -> None:
@@ -150,6 +176,14 @@ class EmbySubRefiner(_PluginBase):
             self._cloud115_path_prefix = str(config.get("cloud115_path_prefix") or "/媒体库").strip() or "/媒体库"
             self._move_target_dir = str(config.get("move_target_dir") or "").strip()
             self._backup_old_sub = bool(config.get("backup_old_sub", True))
+            raw_up_delay = config.get("cloud115_upload_delay")
+            self._cloud115_upload_delay = (
+                1.0 if raw_up_delay in (None, "") else core.clamp_float(raw_up_delay, 1.0, 0.0, 30.0)
+            )
+            raw_retry_min = config.get("cloud115_retry_cooldown_min")
+            self._cloud115_retry_cooldown_min = (
+                30 if raw_retry_min in (None, "") else core.clamp_int(raw_retry_min, 30, 0, 1440)
+            )
 
         if self._enabled and config.get("manual_run_once"):
             saved_cfg = dict(config)
@@ -209,6 +243,12 @@ class EmbySubRefiner(_PluginBase):
                 "summary": "清空精翻历史记录",
             },
             {
+                "path": "/retry_pending_115",
+                "endpoint": self.api_retry_pending_115,
+                "methods": ["POST"],
+                "summary": "一键补传 115 失败文件",
+            },
+            {
                 "path": "/status",
                 "endpoint": self.api_status,
                 "methods": ["GET"],
@@ -244,13 +284,34 @@ class EmbySubRefiner(_PluginBase):
             self.save_data("processed", [])
         return {"success": True, "message": "已清空历史记录"}
 
+    def api_retry_pending_115(self) -> Dict[str, Any]:
+        pending = self.get_pending_115_snapshot()
+        if not pending:
+            return {"success": True, "message": "暂无待补传的 115 文件"}
+        if _RUN_LOCK.locked():
+            return {"success": False, "message": "已有任务正在执行中，请稍候再补传"}
+        threading.Thread(target=self._run_pending_115_bg, daemon=True).start()
+        return {"success": True, "message": f"已启动后台补传，共 {len(pending)} 个文件"}
+
+    def _run_pending_115_bg(self) -> None:
+        if not _RUN_LOCK.acquire(blocking=False):
+            return
+        try:
+            self._process_pending_115(force=True)
+        finally:
+            _RUN_LOCK.release()
+
     def api_status(self) -> Dict[str, Any]:
+        pending = self.get_pending_115_snapshot()
         return {
             "enabled": self._enabled,
             "whisper_model": self.whisper_model,
             "worker": self.ping_worker_quick(timeout=2.0),
             "current_job": self.get_current_job_snapshot(),
             "queue": self.get_queue_snapshot(),
+            "pending_115_count": len(pending),
+            "pending_115": pending[:30],
+            "circuit_remaining_sec": max(0, int(_115_CIRCUIT_UNTIL - time.time())),
             "history": self.get_history_snapshot()[:30],
         }
 
@@ -284,6 +345,8 @@ class EmbySubRefiner(_PluginBase):
             "cloud115_path_prefix": "/媒体库",
             "move_target_dir": "",
             "backup_old_sub": True,
+            "cloud115_upload_delay": 1.0,
+            "cloud115_retry_cooldown_min": 30,
             "manual_paths": "",
             "manual_run_once": False,
         }
@@ -307,6 +370,23 @@ class EmbySubRefiner(_PluginBase):
     def get_processed_set(self) -> Set[str]:
         data = self.get_data("processed")
         return {str(x) for x in data} if isinstance(data, list) else set()
+
+    def get_pending_115_snapshot(self) -> List[Dict[str, Any]]:
+        data = self.get_data("pending_115")
+        return [dict(x) for x in data if isinstance(x, dict)] if isinstance(data, list) else []
+
+    def _enqueue_pending_115(self, entries: List[Dict[str, Any]]) -> None:
+        if not entries:
+            return
+        cur = self.get_pending_115_snapshot()
+        merged = core.merge_pending_115_entries(cur, entries)
+        self.save_data("pending_115", merged)
+
+    def _trip_115_circuit(self, reason: str = "") -> None:
+        global _115_CIRCUIT_UNTIL
+        cooldown_sec = max(600, int(self._cloud115_retry_cooldown_min or 30) * 60)
+        _115_CIRCUIT_UNTIL = time.time() + cooldown_sec
+        logger.warning(f"【EmbySubRefiner】触发 115 防风控熔断，冷却 {cooldown_sec // 60} 分钟后再补传（{reason}）")
 
     def get_current_job_snapshot(self) -> Optional[Dict[str, Any]]:
         with self._lock:
@@ -511,10 +591,12 @@ class EmbySubRefiner(_PluginBase):
             self._poll_emby_favorites()
             queue = self.get_queue_snapshot()
             if not queue:
+                self._process_pending_115(force=False)
                 return
             health = self.ping_worker_quick(timeout=3.0)
             if not health.get("ok"):
                 logger.info(f"【EmbySubRefiner】Mac Worker 暂不在线 ({health.get('error')})，{len(queue)} 部任务继续排队等待")
+                self._process_pending_115(force=False)
                 return
 
             while queue and self._enabled and not _STOP_EVENT.is_set():
@@ -568,19 +650,35 @@ class EmbySubRefiner(_PluginBase):
             err = (res.stderr or "").strip()[:300]
             raise RuntimeError(f"ffmpeg 抽音轨失败 (rc={res.returncode}): {err}")
 
-    # --- 115 Storage helpers ---
+    # --- 115 Storage helpers (with 5-min folder cache, throttling, circuit breaker) ---
     def _ensure_115_dir(self, sc: Any, folder_path: str, storage_name: str) -> Optional[Any]:
         clean = "/" + folder_path.strip().strip("/")
         if clean == "/":
             return FileItem(storage=storage_name, path="/", fileid="0", type="dir")
+        cached_target = _cache_get_folder(storage_name, clean)
+        if cached_target:
+            return cached_target
+
         parts = [p for p in clean.split("/") if p]
         cur_path = "/"
         cur_item = FileItem(storage=storage_name, path="/", fileid="0", type="dir")
-        for part in parts:
+        start_idx = 0
+        for i in range(len(parts) - 1, 0, -1):
+            anc_path = "/" + "/".join(parts[:i])
+            anc_item = _cache_get_folder(storage_name, anc_path)
+            if anc_item:
+                cur_item = anc_item
+                cur_path = anc_path
+                start_idx = i
+                break
+
+        for part in parts[start_idx:]:
             next_path = f"{cur_path.rstrip('/')}/{part}"
-            found = sc.get_item(FileItem(storage=storage_name, path=next_path + "/")) or sc.get_item(
-                FileItem(storage=storage_name, path=next_path)
-            )
+            found = _cache_get_folder(storage_name, next_path)
+            if not found:
+                found = sc.get_item(FileItem(storage=storage_name, path=next_path + "/")) or sc.get_item(
+                    FileItem(storage=storage_name, path=next_path)
+                )
             if not found:
                 found = sc.create_folder(cur_item, part)
                 if not found:
@@ -589,6 +687,7 @@ class EmbySubRefiner(_PluginBase):
                     )
             if not found:
                 return None
+            _cache_set_folder(storage_name, next_path, found)
             cur_item = found
             cur_path = next_path
         return cur_item
@@ -617,41 +716,135 @@ class EmbySubRefiner(_PluginBase):
             logger.warning(f"【EmbySubRefiner】获取 115 操作器失败: {e}")
             return None
 
-    def _upload_115_replace(
+    def _upload_115_batch(
         self,
         sc: Any,
-        dir_item: Any,
         cloud_dir: str,
-        local_file: Path,
+        local_files: List[Path],
         storage_name: str,
-    ) -> bool:
-        target_path = f"{cloud_dir.rstrip('/')}/{local_file.name}"
-        existing = sc.get_item(FileItem(storage=storage_name, path=target_path))
-        if existing:
-            try:
-                sc.delete_file(existing)
-                time.sleep(0.2)
-            except Exception as e:
-                logger.warning(f"【EmbySubRefiner】删除 115 旧文件失败 ({target_path}): {e}")
+    ) -> Tuple[List[Path], List[Dict[str, Any]]]:
+        """Upload files gently to 115 (1x list_files lookup, upload delay, 1.5s delete cooldown, 403 breaker).
 
-        oper = self._get_115_oper(sc, storage_name)
-        for attempt in range(2):
+        Returns `(succeeded_paths, failed_pending_entries)`.
+        """
+        succeeded: List[Path] = []
+        failed_entries: List[Dict[str, Any]] = []
+        valid_files = [Path(fp) for fp in local_files if Path(fp).is_file()]
+        if not valid_files:
+            return succeeded, failed_entries
+
+        clean_dir = "/" + cloud_dir.strip().strip("/")
+        now = time.time()
+        if now < _115_CIRCUIT_UNTIL:
+            rem = int(_115_CIRCUIT_UNTIL - now)
+            logger.info(f"【EmbySubRefiner】115 熔断冷却中（剩余 {rem}s），{len(valid_files)} 个文件直接入待补传队列: {clean_dir}")
+            for fp in valid_files:
+                failed_entries.append(
+                    {"cloud_dir": clean_dir, "local_path": str(fp), "file_name": fp.name, "reason": f"熔断冷却中 ({rem}s)", "ts": _now_str()}
+                )
+            return succeeded, failed_entries
+
+        with _U115_LOCK:
+            dir_item = self._ensure_115_dir(sc, clean_dir, storage_name)
+            if not dir_item:
+                for fp in valid_files:
+                    failed_entries.append(
+                        {"cloud_dir": clean_dir, "local_path": str(fp), "file_name": fp.name, "reason": "115 目录不可达", "ts": _now_str()}
+                    )
+                return succeeded, failed_entries
+
+            oper = self._get_115_oper(sc, storage_name)
+            existing_map: Dict[str, Any] = {}
             try:
-                uploaded = sc.upload_file(dir_item, local_file, local_file.name)
-                if uploaded or sc.get_item(FileItem(storage=storage_name, path=target_path)):
-                    return True
+                for it in sc.list_files(dir_item, recursion=False) or []:
+                    nm = str(getattr(it, "name", "") or "")
+                    if nm and str(getattr(it, "type", "")).lower() == "file":
+                        existing_map[nm] = it
             except Exception as e:
-                logger.warning(f"【EmbySubRefiner】sc.upload_file 失败 ({target_path}, 第{attempt + 1}次): {e}")
-            if oper and hasattr(oper, "upload"):
+                logger.warning(f"【EmbySubRefiner】读取 115 目录列表失败 ({clean_dir}): {e}")
+
+            delay = max(0.0, float(self._cloud115_upload_delay))
+            circuit_tripped = False
+            for idx, fp in enumerate(valid_files):
+                if circuit_tripped:
+                    failed_entries.append(
+                        {"cloud_dir": clean_dir, "local_path": str(fp), "file_name": fp.name, "reason": "熔断保护跳过", "ts": _now_str()}
+                    )
+                    continue
+                if idx > 0 and delay > 0:
+                    time.sleep(delay)
                 try:
-                    up2 = oper.upload(dir_item, local_file, local_file.name)
-                    if up2 or sc.get_item(FileItem(storage=storage_name, path=target_path)):
-                        return True
-                except Exception as e:
-                    logger.warning(f"【EmbySubRefiner】oper.upload 失败 ({target_path}, 第{attempt + 1}次): {e}")
-            if attempt == 0:
-                time.sleep(3.0)
-        return False
+                    if fp.name in existing_map:
+                        old_it = existing_map[fp.name]
+                        if oper and hasattr(oper, "delete"):
+                            oper.delete(old_it)
+                        else:
+                            sc.delete_file(old_it)
+                        time.sleep(1.5)
+                    up = sc.upload_file(dir_item, fp, fp.name)
+                    if up:
+                        succeeded.append(fp)
+                    else:
+                        circuit_tripped = True
+                        self._trip_115_circuit(f"上传返回空 ({fp.name})")
+                        failed_entries.append(
+                            {"cloud_dir": clean_dir, "local_path": str(fp), "file_name": fp.name, "reason": "上传返回空(疑似风控)", "ts": _now_str()}
+                        )
+                except Exception as ue:
+                    err_s = str(ue)[:160]
+                    if core.is_115_risk_error(err_s):
+                        circuit_tripped = True
+                        self._trip_115_circuit(err_s[:80])
+                    failed_entries.append(
+                        {"cloud_dir": clean_dir, "local_path": str(fp), "file_name": fp.name, "reason": err_s, "ts": _now_str()}
+                    )
+                    logger.warning(f"【EmbySubRefiner】上传 115 失败 ({clean_dir}/{fp.name}): {err_s}")
+        return succeeded, failed_entries
+
+    def _process_pending_115(self, force: bool = False) -> None:
+        global _115_LAST_RETRY_TS
+        pending = self.get_pending_115_snapshot()
+        if not pending or _STOP_EVENT.is_set():
+            return
+        now = time.time()
+        if now < _115_CIRCUIT_UNTIL:
+            return
+        if not force:
+            if self._cloud115_retry_cooldown_min <= 0:
+                return
+            if (now - _115_LAST_RETRY_TS) < self._cloud115_retry_cooldown_min * 60:
+                return
+        sc = StorageChain() if StorageChain else None
+        if not (sc and FileItem):
+            return
+        _115_LAST_RETRY_TS = now
+        logger.info(f"【EmbySubRefiner】开始温和补传 115 待补传队列（共 {len(pending)} 个文件）")
+
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for entry in pending:
+            cdir, _ = core.pending_115_key(entry)
+            if cdir:
+                grouped.setdefault(cdir, []).append(entry)
+
+        succeeded_keys: Set[Tuple[str, str]] = set()
+        for cdir, items in grouped.items():
+            if time.time() < _115_CIRCUIT_UNTIL or _STOP_EVENT.is_set():
+                break
+            fps = [Path(it["local_path"]) for it in items if it.get("local_path") and Path(it["local_path"]).is_file()]
+            for it in items:
+                lp = it.get("local_path") or ""
+                if not lp or not Path(lp).is_file():
+                    succeeded_keys.add(core.pending_115_key(it))
+            if not fps:
+                continue
+            ok_fps, _fail = self._upload_115_batch(sc, cdir, fps, self._u115_storage_name)
+            for fp in ok_fps:
+                succeeded_keys.add((cdir.rstrip("/"), fp.name))
+
+        if succeeded_keys:
+            rem = core.prune_pending_115_entries(pending, succeeded_keys)
+            self.save_data("pending_115", rem)
+            logger.info(f"【EmbySubRefiner】115 补传完成: 成功 {len(succeeded_keys)} 个，剩余 {len(rem)} 个")
 
     def _move_115_folder(self, sc: Any, src_dir_path: str, dst_dir_path: str, storage_name: str) -> bool:
         src_clean = "/" + src_dir_path.strip().strip("/")
@@ -903,7 +1096,7 @@ class EmbySubRefiner(_PluginBase):
                 if core.ensure_nfo_sub_tag(nfo_path):
                     updated_files.append(nfo_path)
 
-            # 5. Upload updated files to 115
+            # 5. Optional full-folder migration FIRST (115 + local) so final upload hits 1 directory only
             cloud_warnings: List[str] = []
             old_cloud_dir = core.map_emby_to_115(
                 str(PurePosixPath(emby_path).parent),
@@ -911,22 +1104,10 @@ class EmbySubRefiner(_PluginBase):
                 self._cloud115_path_prefix,
             )
             sc = StorageChain() if StorageChain else None
-            if sc and FileItem:
-                cloud_dir_item = self._ensure_115_dir(sc, old_cloud_dir, self._u115_storage_name)
-                if cloud_dir_item:
-                    for fp in updated_files:
-                        if not self._upload_115_replace(sc, cloud_dir_item, old_cloud_dir, fp, self._u115_storage_name):
-                            msg = f"上传失败: {fp.name}"
-                            cloud_warnings.append(msg)
-                            logger.warning(f"【EmbySubRefiner】上传 115 失败: {old_cloud_dir}/{fp.name}")
-                else:
-                    msg = f"未找到 115 目录: {old_cloud_dir}"
-                    cloud_warnings.append(msg)
-                    logger.warning(f"【EmbySubRefiner】未找到 115 目录，跳过云端回传: {old_cloud_dir}")
-
-            # 6. Optional full-folder migration (115 + local)
             dest_display = "原地入库"
             moved_new_emby_dir = ""
+            final_cloud_dir = old_cloud_dir
+            final_local_dir = movie_dir
             target_cloud_dir = core.compute_migration_target(old_cloud_dir, self._move_target_dir)
             if target_cloud_dir:
                 self._set_current_job(
@@ -934,7 +1115,7 @@ class EmbySubRefiner(_PluginBase):
                         "item_id": item_id,
                         "title": title,
                         "stage": "整目录迁移至目标目录...",
-                        "progress": 95,
+                        "progress": 93,
                         "whisper_model": whisper_model,
                     }
                 )
@@ -942,12 +1123,16 @@ class EmbySubRefiner(_PluginBase):
                     core.map_emby_to_local(target_cloud_dir, self._cloud115_path_prefix, self._local_path_prefix)
                 )
                 if sc and FileItem:
-                    if not self._move_115_folder(sc, old_cloud_dir, target_cloud_dir, self._u115_storage_name):
+                    with _U115_LOCK:
+                        moved_115 = self._move_115_folder(sc, old_cloud_dir, target_cloud_dir, self._u115_storage_name)
+                    if not moved_115:
                         cloud_warnings.append(f"115 目录迁移失败: {old_cloud_dir} -> {target_cloud_dir}")
                         logger.warning(f"【EmbySubRefiner】115 目录迁移失败: {old_cloud_dir} -> {target_cloud_dir}")
+                    else:
+                        final_cloud_dir = target_cloud_dir
+                        _FOLDER_CACHE.pop((self._u115_storage_name, old_cloud_dir.rstrip("/")), None)
                 target_local_dir.parent.mkdir(parents=True, exist_ok=True)
                 if target_local_dir.exists():
-                    # Merge files safely if destination folder already exists
                     for item_fp in list(movie_dir.iterdir()):
                         dst_fp = target_local_dir / item_fp.name
                         if dst_fp.exists():
@@ -962,10 +1147,28 @@ class EmbySubRefiner(_PluginBase):
                         pass
                 else:
                     shutil.move(str(movie_dir), str(target_local_dir))
+                final_local_dir = target_local_dir
                 dest_display = target_cloud_dir
                 moved_new_emby_dir = core.map_local_to_emby(
                     str(target_local_dir), self._local_path_prefix, self._emby_path_prefix
                 )
+
+            # 6. Gently upload updated files to final 115 dir (1x list_files + delay + 1.5s delete cooldown + 403 breaker)
+            final_upload_files = [final_local_dir / fp.name for fp in updated_files if (final_local_dir / fp.name).is_file()]
+            if sc and FileItem and final_upload_files:
+                self._set_current_job(
+                    {
+                        "item_id": item_id,
+                        "title": title,
+                        "stage": "按防风控节奏回传 115...",
+                        "progress": 96,
+                        "whisper_model": whisper_model,
+                    }
+                )
+                _, fail_entries = self._upload_115_batch(sc, final_cloud_dir, final_upload_files, self._u115_storage_name)
+                if fail_entries:
+                    self._enqueue_pending_115(fail_entries)
+                    cloud_warnings.append(f"{len(fail_entries)} 个文件已入 115 待补传队列")
 
             # 7. Refresh Emby
             if emby_inst:

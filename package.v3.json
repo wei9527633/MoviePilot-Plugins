@@ -106,7 +106,7 @@
     "name": "精翻字幕助手",
     "description": "监听 Emby 收藏影片，调用局域网 Whisper + Sakura / 自定义 OpenAI 兼容模型精翻 .chs.srt、补打中字角标、整目录迁移并刷新 Emby。",
     "labels": "媒体库,字幕,AI,Emby,115",
-    "version": "1.2.3",
+    "version": "1.2.4",
     "icon": "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png",
     "author": "wei9527633",
     "level": 1,
@@ -114,6 +114,7 @@
     "v3": true,
     "system_version": ">=3.0.0,<4",
     "history": {
+      "v1.2.4": "参考 JavOrganizer 全面移植 115 防风控流控体系：1) 新增进程级 115 互斥锁与 5 分钟目录缓存（减少重复查询）；2) 调整为「先整目录原子迁移、后一次性 list_files 查重并上传」，大幅压低 API 请求数；3) 新增可调「115 文件上传间隔」（默认 1.0 秒）与删旧后 1.5 秒冷却；4) 新增 403 / AccessDenied / 风控熔断保护，自动停止后续重试并将未上传文件写入持久化「待补传队列」，支持看板一键补传（/retry_pending_115）与定时低速自动重试。",
       "v1.2.3": "修复 115 整目录迁移失效问题并强化上传重试与告警：1) 修复 MoviePilot v3 StorageChain 无 move_file 属性导致误建空目录、未真正移动 115 文件夹的 Bug，改为通过 storage_oper（兜底 U115Pan）直接调用 115 原子 oper.move 整目录迁移（迁移前自动清理目标空占位目录，不改变 pickcode）；2) 115 上传增加重试与 oper.upload 兜底，并将上传/迁移失败写入通知与历史告警（partial 状态），避免静默失败。",
       "v1.2.2": "针对轻声/耳语对白场景优化漏词问题：1) ffmpeg 抽音轨新增「人声动态增益归一化」（highpass=f=80,dynaudnorm=f=150:g=15:p=0.9，默认开启），拉齐轻声台词音量；2) 新增可调「VAD 静音过滤阈值」（默认 0.20，填 0 可关闭 VAD）并透传至算力端 Worker。",
       "v1.2.1": "插件显示名称简化为「精翻字幕助手」（底层插件 ID 保持 EmbySubRefiner 无损兼容）；同步纳入 Worker 端喘息/单字复读与超短突发幻觉过滤、柔和 VAD 及字幕显示时长封顶优化。",

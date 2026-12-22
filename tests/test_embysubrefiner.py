@@ -305,6 +305,23 @@ class TestEmbySubRefinerCore(unittest.TestCase):
             [],
         )
 
+    def test_pending_115_queue_and_risk_detection(self) -> None:
+        e1 = {"cloud_dir": "/lib/av/ABC-123", "local_path": "/lib/av/ABC-123/a.srt", "file_name": "a.srt", "reason": "403"}
+        e2 = {"cloud_dir": "/lib/av/ABC-123/", "local_path": "/lib/av/ABC-123/a.srt", "file_name": "a.srt", "reason": "retry"}
+        e3 = {"cloud_dir": "/lib/av/ABC-123", "local_path": "/lib/av/ABC-123/b.jpg", "file_name": "b.jpg", "reason": "403"}
+        merged = core.merge_pending_115_entries([e1], [e2, e3])
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0]["reason"], "retry")
+
+        pruned = core.prune_pending_115_entries(merged, {("/lib/av/ABC-123", "a.srt")})
+        self.assertEqual(len(pruned), 1)
+        self.assertEqual(pruned[0]["file_name"], "b.jpg")
+
+        self.assertTrue(core.is_115_risk_error("AccessDenied by bucket policy"))
+        self.assertTrue(core.is_115_risk_error("HTTP 403 forbidden"))
+        self.assertTrue(core.is_115_risk_error("触发风控冷却中"))
+        self.assertFalse(core.is_115_risk_error("connection reset by peer"))
+
 
 if __name__ == "__main__":
     unittest.main()

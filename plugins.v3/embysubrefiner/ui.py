@@ -303,6 +303,29 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
             _col(
                 _node(
                     "VTextField",
+                    model="cloud115_upload_delay",
+                    label="115 文件上传间隔（秒）",
+                    type="number",
+                    step="0.5",
+                    hint="参考 JavOrganizer 防风控策略，同部影片多文件上传间隔（默认 1.0 秒，删旧后自动冷却 1.5 秒）",
+                    persistentHint=True,
+                ),
+                md=6,
+            ),
+            _col(
+                _node(
+                    "VTextField",
+                    model="cloud115_retry_cooldown_min",
+                    label="115 失败待补传自动重试间隔（分钟）",
+                    type="number",
+                    hint="遇 403 / 风控拦截自动熔断并入待补传队列；设 0 表示仅手动补传",
+                    persistentHint=True,
+                ),
+                md=6,
+            ),
+            _col(
+                _node(
+                    "VTextField",
                     model="emby_path_prefix",
                     label="Emby 路径前缀",
                     placeholder="/media",
@@ -383,6 +406,9 @@ def build_page(plugin: Any) -> List[dict]:
 
     queue_items: List[Dict[str, Any]] = plugin.get_queue_snapshot()
     history_items: List[Dict[str, Any]] = plugin.get_history_snapshot()
+    pending_115: List[Dict[str, Any]] = (
+        plugin.get_pending_115_snapshot() if hasattr(plugin, "get_pending_115_snapshot") else []
+    )
     cur_job = plugin.get_current_job_snapshot()
 
     done_count = sum(1 for h in history_items if h.get("status") == "success")
@@ -510,6 +536,19 @@ def build_page(plugin: Any) -> List[dict]:
             ),
             _node(
                 "VBtn",
+                text=f"补传 115 失败文件 ({len(pending_115)})",
+                color="warning",
+                variant="tonal",
+                size="small",
+                events={
+                    "click": {
+                        "api": "plugin/EmbySubRefiner/retry_pending_115",
+                        "method": "post",
+                    }
+                },
+            ),
+            _node(
+                "VBtn",
                 text="清空历史记录",
                 color="secondary",
                 variant="outlined",
@@ -525,6 +564,17 @@ def build_page(plugin: Any) -> List[dict]:
     )
 
     children: List[dict] = [stat_cards, actions]
+
+    if pending_115:
+        children.append(
+            _node(
+                "VAlert",
+                type="warning",
+                variant="tonal",
+                style="margin-bottom:14px;",
+                text=f"当前有 {len(pending_115)} 个 115 云端文件待补传（本地已生效不影响 Emby 播放），冷却结束后会自动低速补传，也可点击上方按钮手动触发。",
+            )
+        )
 
     if cur_job:
         prog = int(cur_job.get("progress") or 0)
