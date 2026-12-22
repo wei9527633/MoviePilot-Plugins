@@ -98,7 +98,7 @@ class EmbySubRefiner(_PluginBase):
     plugin_name = "精翻字幕助手"
     plugin_desc = "监听 Emby 收藏影片，自动 AI 听写精翻中字、补打角标、迁移目录并刷新 Emby。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png"
-    plugin_version = "1.2.6"
+    plugin_version = "1.3.0"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "embysubrefiner_"
@@ -126,7 +126,7 @@ class EmbySubRefiner(_PluginBase):
         self._context_window = 3
         self._max_retries = 3
         self._audio_normalize = True
-        self._vad_threshold = 0.2
+        self._vad_threshold = 0.0
         self._manual_paths = ""
         self._use_glossary = True
         self._custom_glossary = ""
@@ -165,7 +165,7 @@ class EmbySubRefiner(_PluginBase):
             self._max_retries = core.clamp_int(config.get("max_retries"), 3, 0, 10)
             self._audio_normalize = bool(config.get("audio_normalize", True))
             raw_vad = config.get("vad_threshold")
-            self._vad_threshold = 0.2 if raw_vad in (None, "") else core.clamp_float(raw_vad, 0.2, 0.0, 0.9)
+            self._vad_threshold = 0.0 if raw_vad in (None, "") else core.clamp_float(raw_vad, 0.0, 0.0, 0.9)
             self._manual_paths = str(config.get("manual_paths") or "")
             self._use_glossary = bool(config.get("use_glossary", True))
             self._custom_glossary = str(config.get("custom_glossary") or "")
@@ -335,7 +335,7 @@ class EmbySubRefiner(_PluginBase):
             "context_window": 3,
             "max_retries": 3,
             "audio_normalize": True,
-            "vad_threshold": 0.2,
+            "vad_threshold": 0.0,
             "use_glossary": True,
             "custom_glossary": "",
             "add_sub_badge": True,
@@ -622,8 +622,17 @@ class EmbySubRefiner(_PluginBase):
                 return cand
         return shutil.which("ffmpeg") or "ffmpeg"
 
-    def _extract_audio_wav(self, src_url_or_path: str, out_wav: Path, timeout_sec: int = 1200) -> None:
+    def _extract_audio_wav(
+        self,
+        src_url_or_path: str,
+        out_wav: Path,
+        timeout_sec: int = 1200,
+        stall_timeout_sec: int = 90,
+    ) -> None:
         ffmpeg = self._find_ffmpeg()
+        af_parts = ["aresample=async=1:first_pts=0"]
+        if self._audio_normalize:
+            af_parts.append("highpass=f=80,dynaudnorm=f=150:g=15:p=0.9")
         cmd = [
             ffmpeg,
             "-y",
@@ -633,10 +642,8 @@ class EmbySubRefiner(_PluginBase):
             "-i",
             src_url_or_path,
             "-vn",
-        ]
-        if self._audio_normalize:
-            cmd.extend(["-af", "highpass=f=80,dynaudnorm=f=150:g=15:p=0.9"])
-        cmd.extend([
+            "-af",
+            ",".join(af_parts),
             "-ac",
             "1",
             "-ar",
@@ -644,11 +651,60 @@ class EmbySubRefiner(_PluginBase):
             "-c:a",
             "pcm_s16le",
             str(out_wav),
-        ])
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
-        if res.returncode != 0 or not out_wav.is_file() or out_wav.stat().st_size < 1024:
-            err = (res.stderr or "").strip()[:300]
-            raise RuntimeError(f"ffmpeg 抽音轨失败 (rc={res.returncode}): {err}")
+        ]
+        stderr_chunks: List[str] = []
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+
+        def _drain_stderr() -> None:
+            if not proc.stderr:
+                return
+            for line in proc.stderr:
+                if len(stderr_chunks) < 40:
+                    stderr_chunks.append(line.rstrip())
+
+        err_t = threading.Thread(target=_drain_stderr, daemon=True)
+        err_t.start()
+        start_ts = time.time()
+        last_growth_ts = start_ts
+        last_size = 0
+        grace_sec = 30.0
+        try:
+            while proc.poll() is None:
+                if _STOP_EVENT.is_set():
+                    proc.terminate()
+                    raise RuntimeError("任务已中止，停止抽音轨")
+                time.sleep(2.0)
+                now = time.time()
+                cur_size = out_wav.stat().st_size if out_wav.is_file() else 0
+                if cur_size > last_size:
+                    last_size = cur_size
+                    last_growth_ts = now
+                elapsed = now - start_ts
+                if elapsed > timeout_sec:
+                    proc.terminate()
+                    raise RuntimeError(f"ffmpeg 抽音轨超过总超时 {timeout_sec}s")
+                if elapsed > grace_sec and (now - last_growth_ts) > stall_timeout_sec:
+                    proc.terminate()
+                    raise RuntimeError(f"ffmpeg 抽音轨连续 {stall_timeout_sec}s 无进度，已主动中止")
+            rc = proc.wait()
+            err_t.join(timeout=2.0)
+            if rc != 0 or not out_wav.is_file() or out_wav.stat().st_size < 1024:
+                err = " | ".join(stderr_chunks).strip()[:300]
+                raise RuntimeError(f"ffmpeg 抽音轨失败 (rc={rc}): {err}")
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5.0)
+                except Exception:
+                    proc.kill()
 
     # --- 115 Storage helpers (with 5-min folder cache, throttling, circuit breaker) ---
     def _ensure_115_dir(self, sc: Any, folder_path: str, storage_name: str) -> Optional[Any]:

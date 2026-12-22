@@ -12,7 +12,7 @@ pip install -r requirements.txt
 
 **Apple Silicon（M1/M2/M3/M4）可选 Metal GPU 加速**：
 
-安装 `pywhispercpp` 后，`WHISPER_BACKEND=auto` 会自动启用原生 Metal GPU 听写（独立子进程运行，结束后立即释放全部统一内存；`vad_threshold > 0` 或自定义 HuggingFace 模型时自动回退至 `faster-whisper`）：
+安装 `pywhispercpp` 后，`WHISPER_BACKEND=auto` 会自动启用原生 Metal GPU 听写：独立子进程**单次加载模型**并按 **6～8 分钟静音谷**切片（2.5s 重叠去重拼接），启用全套防幻觉解码参数与块级体检多级自动降级重试，结束后子进程退出立即释放全部统一内存；`vad_threshold > 0` 或自定义 HuggingFace 模型时自动回退至 `faster-whisper`：
 
 ```bash
 pip install pywhispercpp

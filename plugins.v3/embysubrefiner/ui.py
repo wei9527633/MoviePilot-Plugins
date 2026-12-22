@@ -255,7 +255,7 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
                 ),
                 md=4,
             ),
-            _col(_switch("audio_normalize", "人声动态增益归一化（推荐）", "ffmpeg 提取音轨时自动拉平轻声/耳语对白音量，大幅减少 VAD 漏切"), md=6),
+            _col(_switch("audio_normalize", "人声动态增益归一化（推荐）", "提取音轨时默认执行 aresample 时间轴对齐，开启后叠加 highpass + dynaudnorm 拉平轻声/耳语对白音量"), md=6),
             _col(
                 _node(
                     "VTextField",
@@ -263,7 +263,7 @@ def build_form(server_options: List[Dict[str, str]]) -> List[dict]:
                     label="VAD 静音过滤阈值（0.0–0.9）",
                     type="number",
                     step="0.05",
-                    hint="默认 0.20（越低越不易漏轻声台词，填 0 表示关闭 VAD）",
+                    hint="默认 0（推荐关闭，防止轻声/耳语台词被误切）；仅普通影视剧建议填 0.15–0.35",
                     persistentHint=True,
                 ),
                 md=6,

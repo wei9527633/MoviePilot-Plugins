@@ -341,6 +341,96 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         ok_bad, _, _ = core.validate_srt_text(cleaned_bad)
         self.assertFalse(ok_bad)
 
+    def test_worker_silence_valley_chunking(self) -> None:
+        ws_path = REPO_ROOT / "tools" / "emby-sub-worker" / "worker_server.py"
+        ws_spec = importlib.util.spec_from_file_location("sub_worker_chunk_mod", str(ws_path))
+        ws = importlib.util.module_from_spec(ws_spec)
+        ws_spec.loader.exec_module(ws)
+
+        sr = 1000  # lightweight synthetic sample rate for fast unit test
+        # Short audio -> single chunk
+        short_audio = [0.1] * (400 * sr)
+        self.assertEqual(
+            ws.plan_silence_valley_chunks(short_audio, sr=sr, target_sec=420.0, min_tail_sec=60.0),
+            [(0, len(short_audio))],
+        )
+
+        # 20 min audio with planted silence valleys near 400s and 830s
+        total_sec = 1200
+        audio = [0.15] * (total_sec * sr)
+        for v_start, v_end in ((398, 402), (828, 832)):
+            for i in range(v_start * sr, v_end * sr):
+                audio[i] = 0.0
+
+        chunks = ws.plan_silence_valley_chunks(
+            audio, sr=sr, target_sec=420.0, search_window_sec=45.0, overlap_sec=2.5, min_tail_sec=60.0
+        )
+        self.assertEqual(len(chunks), 3)
+        self.assertEqual(chunks[0][0], 0)
+        self.assertEqual(chunks[-1][1], len(audio))
+        # First boundary midpoint should sit right inside the planted [398s, 402s] valley
+        mid1 = ((chunks[0][1] + chunks[1][0]) / 2.0) / sr
+        self.assertTrue(398.0 <= mid1 <= 402.0, f"expected cut inside 398..402s, got {mid1:.2f}s")
+        # Overlap between consecutive chunks should be ~2.5s
+        ov1 = (chunks[0][1] - chunks[1][0]) / sr
+        self.assertAlmostEqual(ov1, 2.5, delta=0.1)
+
+        # Second boundary should land near planted [828s, 832s] valley
+        mid2 = ((chunks[1][1] + chunks[2][0]) / 2.0) / sr
+        self.assertTrue(828.0 <= mid2 <= 832.0, f"expected cut inside 828..832s, got {mid2:.2f}s")
+        self.assertGreater(chunks[1][1], chunks[2][0])
+
+    def test_worker_merge_chunk_segments(self) -> None:
+        ws_path = REPO_ROOT / "tools" / "emby-sub-worker" / "worker_server.py"
+        ws_spec = importlib.util.spec_from_file_location("sub_worker_merge_mod", str(ws_path))
+        ws = importlib.util.module_from_spec(ws_spec)
+        ws_spec.loader.exec_module(ws)
+
+        existing = [
+            {"start": 415.0, "end": 418.0, "text": "今日はいい天気ですね。"},
+            {"start": 418.5, "end": 421.0, "text": "もう少し近くに来て"},
+        ]
+        incoming = [
+            {"start": 418.6, "end": 421.4, "text": "もう少し近くに来てもいいですよ。"},
+            {"start": 422.0, "end": 424.5, "text": "大丈夫、誰も見ていません。"},
+        ]
+        merged = ws.merge_chunk_segments(existing, incoming, overlap_sec=3.0)
+        self.assertEqual(len(merged), 3)
+        self.assertEqual(merged[1]["text"], "もう少し近くに来てもいいですよ。")
+        self.assertEqual(merged[2]["text"], "大丈夫、誰も見ていません。")
+
+    def test_worker_evaluate_chunk_health(self) -> None:
+        ws_path = REPO_ROOT / "tools" / "emby-sub-worker" / "worker_server.py"
+        ws_spec = importlib.util.spec_from_file_location("sub_worker_health_mod", str(ws_path))
+        ws = importlib.util.module_from_spec(ws_spec)
+        ws_spec.loader.exec_module(ws)
+
+        # Healthy chunk
+        normal = [{"start": i * 10.0, "end": i * 10.0 + 3.0, "text": f"これは正常な台詞です{i}"} for i in range(12)]
+        ok, reason, _ = ws.evaluate_chunk_health(normal, 420.0, 0.35)
+        self.assertTrue(ok, reason)
+
+        # High energy but empty/low yield
+        ok_low, reason_low, _ = ws.evaluate_chunk_health([], 420.0, 0.35)
+        self.assertFalse(ok_low)
+        self.assertTrue(reason_low.startswith("low_yield"))
+
+        # High repetition / hallucinations
+        repeated = [{"start": i * 5.0, "end": i * 5.0 + 2.0, "text": "同じ台詞"} for i in range(10)]
+        ok_rep, reason_rep, _ = ws.evaluate_chunk_health(repeated, 300.0, 0.30)
+        self.assertFalse(ok_rep)
+        self.assertTrue(reason_rep.startswith("high_repeat"))
+
+        # Overlong segment (>35s)
+        overlong = [
+            {"start": 0.0, "end": 42.0, "text": "とても長い一つのセグメントです"},
+            {"start": 45.0, "end": 48.0, "text": "次の普通の台詞です"},
+            {"start": 50.0, "end": 53.0, "text": "さらに別の台詞です"},
+        ]
+        ok_len, reason_len, _ = ws.evaluate_chunk_health(overlong, 300.0, 0.25)
+        self.assertFalse(ok_len)
+        self.assertTrue(reason_len.startswith("overlong"))
+
 
 if __name__ == "__main__":
     unittest.main()

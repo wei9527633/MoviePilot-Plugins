@@ -13,6 +13,7 @@ Designed to run on a LAN PC / Mac / Linux GPU host paired with the MoviePilot v3
 from __future__ import annotations
 
 import base64
+import difflib
 import gc
 import ipaddress
 import json
@@ -121,60 +122,424 @@ def _can_use_whispercpp(model_name: str, vad_threshold: float) -> bool:
     return False
 
 
-_WHISPERCPP_SUBPROCESS_SCRIPT = r"""
-import json, os, sys
-import av, numpy as np
-from pywhispercpp.model import Model
+def _compute_rms_frames(audio: Any, sr: int = 16000, frame_ms: int = 50) -> List[float]:
+    """Compute per-frame RMS energy without requiring a specific caller array type."""
+    frame_len = max(1, int(sr * frame_ms / 1000))
+    n = len(audio)
+    if n <= 0:
+        return []
+    n_frames = n // frame_len
+    if n_frames <= 0:
+        try:
+            import numpy as np
 
-audio_path = sys.argv[1]
-model_name = sys.argv[2]
-models_dir = sys.argv[3]
-lang = sys.argv[4] or None
+            arr = np.asarray(audio, dtype=np.float32)
+            return [float(np.sqrt(np.mean(arr * arr)))]
+        except Exception:
+            return [0.0]
+    try:
+        import numpy as np
 
-container = av.open(audio_path)
-resampler = av.audio.resampler.AudioResampler(format="fltp", layout="mono", rate=16000)
-chunks = []
-for frame in container.decode(audio=0):
-    for r in resampler.resample(frame):
-        chunks.append(r.to_ndarray()[0])
-container.close()
-if not chunks:
-    print(json.dumps({"type": "meta", "duration": 0.0, "language": lang or "auto"}), flush=True)
-    sys.exit(0)
-audio = np.concatenate(chunks).astype(np.float32)
-duration = len(audio) / 16000.0
-print(json.dumps({"type": "meta", "duration": round(duration, 3), "language": lang or "auto"}), flush=True)
+        arr = np.asarray(audio[: n_frames * frame_len], dtype=np.float32).reshape(n_frames, frame_len)
+        return [float(x) for x in np.sqrt(np.mean(arr * arr, axis=1))]
+    except Exception:
+        import math
 
-os.makedirs(models_dir, exist_ok=True)
-model = Model(
-    model_name,
-    models_dir=models_dir,
-    redirect_whispercpp_logs_to=os.devnull,
-    no_context=True,
-    no_speech_thold=0.65,
-    print_progress=False,
-    print_realtime=False,
-)
+        rms: List[float] = []
+        for i in range(n_frames):
+            seg = audio[i * frame_len : (i + 1) * frame_len]
+            rms.append(math.sqrt(sum(float(x) * float(x) for x in seg) / frame_len))
+        return rms
 
-def _on_seg(seg):
-    msg = {
-        "type": "seg",
-        "start": float(seg.t0) / 100.0,
-        "end": float(seg.t1) / 100.0,
-        "text": str(seg.text or "").strip(),
+
+def compute_active_energy_ratio(audio: Any, sr: int = 16000, rms_threshold: float = 0.015) -> float:
+    """Return fraction of 50ms frames whose RMS energy exceeds rms_threshold."""
+    rms = _compute_rms_frames(audio, sr=sr, frame_ms=50)
+    if not rms:
+        return 0.0
+    active = sum(1 for v in rms if v > rms_threshold)
+    return active / len(rms)
+
+
+def plan_silence_valley_chunks(
+    audio: Any,
+    sr: int = 16000,
+    target_sec: float = 420.0,
+    search_window_sec: float = 45.0,
+    overlap_sec: float = 2.5,
+    min_tail_sec: float = 60.0,
+) -> List[Tuple[int, int]]:
+    """Split long 16kHz mono PCM audio at lowest-energy silence valleys with overlap.
+
+    Returns a list of (start_sample, end_sample) ranges covering the entire audio.
+    """
+    total = len(audio)
+    if total <= 0:
+        return []
+    target_samples = max(1, int(round(target_sec * sr)))
+    min_tail_samples = max(0, int(round(min_tail_sec * sr)))
+    if total <= target_samples + min_tail_samples:
+        return [(0, total)]
+
+    frame_ms = 50
+    frame_len = max(1, int(sr * frame_ms / 1000))
+    rms = _compute_rms_frames(audio, sr=sr, frame_ms=frame_ms)
+    n_frames = len(rms)
+
+    # 5-frame moving average to prefer genuine quiet pauses over single-sample dips
+    if n_frames >= 5:
+        smooth: List[float] = []
+        acc = sum(rms[:5])
+        smooth.append(acc / 5.0)
+        for i in range(5, n_frames):
+            acc += rms[i] - rms[i - 5]
+            smooth.append(acc / 5.0)
+    else:
+        smooth = list(rms)
+
+    search_samples = max(0, int(round(search_window_sec * sr)))
+    half_overlap = max(0, int(round(overlap_sec * sr / 2.0)))
+
+    cut_points: List[int] = [0]
+    pos = target_samples
+    while pos < total - min_tail_samples:
+        win_start = max(cut_points[-1] + max(frame_len, sr), pos - search_samples)
+        win_end = min(total - max(frame_len, min_tail_samples), pos + search_samples)
+        if win_end <= win_start or not smooth:
+            best_cut = min(total, pos)
+        else:
+            f_start = max(0, min(len(smooth) - 1, win_start // frame_len))
+            f_end = max(f_start + 1, min(len(smooth), (win_end + frame_len - 1) // frame_len))
+            best_idx = f_start
+            best_val = smooth[f_start]
+            for idx in range(f_start + 1, f_end):
+                val = smooth[idx]
+                if val < best_val:
+                    best_val = val
+                    best_idx = idx
+            # Center of the 5-frame moving window (offset +2 frames)
+            center_frame = min(n_frames - 1, best_idx + (2 if n_frames >= 5 else 0))
+            best_cut = min(total, max(0, center_frame * frame_len + frame_len // 2))
+        if best_cut <= cut_points[-1] or (total - best_cut) < min_tail_samples:
+            break
+        cut_points.append(best_cut)
+        pos = best_cut + target_samples
+
+    cut_points.append(total)
+    chunks: List[Tuple[int, int]] = []
+    for i in range(len(cut_points) - 1):
+        base_s, base_e = cut_points[i], cut_points[i + 1]
+        s = 0 if i == 0 else max(0, base_s - half_overlap)
+        e = total if i == len(cut_points) - 2 else min(total, base_e + half_overlap)
+        chunks.append((s, e))
+    return chunks
+
+
+def _norm_seg_text(text: str) -> str:
+    return re.sub(r"[\s。、，,!！?？…・\-―—~〜\"'「」『』（）()]+", "", str(text or "")).lower()
+
+
+def _text_similarity(a: str, b: str) -> float:
+    na, nb = _norm_seg_text(a), _norm_seg_text(b)
+    if not na or not nb:
+        return 0.0
+    if na == nb:
+        return 1.0
+    if na in nb or nb in na:
+        short_len = min(len(na), len(nb))
+        long_len = max(len(na), len(nb))
+        if short_len >= 2 and (short_len / long_len) >= 0.45:
+            return max(0.8, short_len / long_len)
+        return short_len / long_len
+    return difflib.SequenceMatcher(None, na, nb).ratio()
+
+
+def merge_chunk_segments(
+    existing: List[Dict[str, Any]],
+    incoming: List[Dict[str, Any]],
+    overlap_sec: float = 3.0,
+) -> List[Dict[str, Any]]:
+    """Merge segments from consecutive overlapping chunks, deduplicating boundary repeats."""
+    if not existing:
+        return [dict(s) for s in incoming]
+    if not incoming:
+        return [dict(s) for s in existing]
+
+    merged = [dict(s) for s in existing]
+    boundary_end = max(float(s.get("end", 0.0)) for s in merged)
+    window_start = boundary_end - max(1.0, overlap_sec + 1.0)
+
+    tail_indices = [i for i, s in enumerate(merged) if float(s.get("end", 0.0)) >= window_start]
+    for seg in incoming:
+        s_start = float(seg.get("start", 0.0))
+        s_end = float(seg.get("end", s_start))
+        s_txt = str(seg.get("text") or "").strip()
+        if not s_txt:
+            continue
+
+        matched_idx: Optional[int] = None
+        if s_start <= boundary_end + 1.5:
+            best_sim = 0.0
+            for idx in tail_indices:
+                prev = merged[idx]
+                p_start = float(prev.get("start", 0.0))
+                p_end = float(prev.get("end", p_start))
+                overlaps_time = (min(p_end, s_end) - max(p_start, s_start)) >= -0.3
+                close_start = abs(s_start - p_start) <= 1.5
+                if not (overlaps_time or close_start):
+                    continue
+                sim = _text_similarity(str(prev.get("text") or ""), s_txt)
+                if sim >= 0.55 and sim > best_sim:
+                    best_sim = sim
+                    matched_idx = idx
+
+        if matched_idx is not None:
+            prev = merged[matched_idx]
+            prev_len = len(_norm_seg_text(str(prev.get("text") or "")))
+            cur_len = len(_norm_seg_text(s_txt))
+            if cur_len > prev_len:
+                merged[matched_idx] = dict(seg)
+            continue
+
+        new_idx = len(merged)
+        merged.append(dict(seg))
+        if s_end >= window_start:
+            tail_indices.append(new_idx)
+
+    merged.sort(key=lambda x: (float(x.get("start", 0.0)), float(x.get("end", 0.0))))
+    return merged
+
+
+def evaluate_chunk_health(
+    raw_segs: List[Dict[str, Any]],
+    chunk_duration: float,
+    active_energy_ratio: float,
+) -> Tuple[bool, str, float]:
+    """Evaluate a chunk's transcription quality and return (is_healthy, reason, score)."""
+    raw_count = len(raw_segs)
+    clean_segs = filter_segments(raw_segs)
+    clean_count = len(clean_segs)
+
+    # Repetition ratio on raw non-empty texts
+    norm_texts = [_norm_seg_text(str(s.get("text") or "")) for s in raw_segs if _norm_seg_text(str(s.get("text") or ""))]
+    unique_count = len(set(norm_texts))
+    dup_ratio = (len(norm_texts) - unique_count) / len(norm_texts) if norm_texts else 0.0
+    dropped_ratio = (raw_count - clean_count) / raw_count if raw_count > 0 else 0.0
+
+    over_25_cnt = sum(1 for s in raw_segs if (float(s.get("end", 0.0)) - float(s.get("start", 0.0))) > 25.0)
+    over_35_cnt = sum(1 for s in raw_segs if (float(s.get("end", 0.0)) - float(s.get("start", 0.0))) > 35.0)
+
+    # Composite quality score (higher is better)
+    score = (
+        clean_count * 1.0
+        + unique_count * 0.5
+        - dup_ratio * 25.0
+        - dropped_ratio * 15.0
+        - over_25_cnt * 8.0
+        - over_35_cnt * 20.0
+    )
+
+    min_expected = max(2, int(chunk_duration / 180.0))
+    if chunk_duration >= 120.0 and active_energy_ratio >= 0.15 and clean_count < min_expected:
+        return False, f"low_yield({clean_count}<{min_expected},energy={active_energy_ratio:.2f})", score
+    if raw_count >= 6 and (dropped_ratio >= 0.45 or dup_ratio >= 0.40):
+        return False, f"high_repeat(drop={dropped_ratio:.2f},dup={dup_ratio:.2f})", score
+    if over_25_cnt >= 2 or over_35_cnt >= 1:
+        return False, f"overlong(gt25={over_25_cnt},gt35={over_35_cnt})", score
+    return True, "ok", score
+
+
+def _whispercpp_chunk_emit(obj: Dict[str, Any]) -> None:
+    print(json.dumps(obj, ensure_ascii=False), flush=True)
+
+
+def run_whispercpp_worker(
+    audio_path: str,
+    model_name: str,
+    models_dir: str,
+    lang: Optional[str] = None,
+) -> int:
+    """Subprocess entry point: single Metal model load + silence-valley chunking + auto-retry."""
+    import av
+    import numpy as np
+    from pywhispercpp.model import Model
+
+    container = av.open(audio_path)
+    resampler = av.audio.resampler.AudioResampler(format="fltp", layout="mono", rate=16000)
+    chunks_pcm = []
+    for frame in container.decode(audio=0):
+        for r in resampler.resample(frame):
+            chunks_pcm.append(r.to_ndarray()[0])
+    container.close()
+    if not chunks_pcm:
+        _whispercpp_chunk_emit({"type": "meta", "duration": 0.0, "language": lang or "auto", "chunks": 0})
+        return 0
+
+    audio = np.concatenate(chunks_pcm).astype(np.float32)
+    sr = 16000
+    duration = len(audio) / float(sr)
+
+    target_sec = _clamp_float(os.environ.get("WHISPERCPP_CHUNK_TARGET_SEC"), 420.0, 15.0, 1800.0)
+    search_win_sec = _clamp_float(os.environ.get("WHISPERCPP_CHUNK_WINDOW_SEC"), 45.0, 0.0, 180.0)
+    overlap_sec = _clamp_float(os.environ.get("WHISPERCPP_CHUNK_OVERLAP_SEC"), 2.5, 0.0, 10.0)
+    min_tail_sec = _clamp_float(os.environ.get("WHISPERCPP_CHUNK_MIN_TAIL_SEC"), 60.0, 5.0, 300.0)
+
+    chunk_ranges = plan_silence_valley_chunks(
+        audio,
+        sr=sr,
+        target_sec=target_sec,
+        search_window_sec=search_win_sec,
+        overlap_sec=overlap_sec,
+        min_tail_sec=min_tail_sec,
+    )
+    _whispercpp_chunk_emit(
+        {
+            "type": "meta",
+            "duration": round(duration, 3),
+            "language": lang or "auto",
+            "chunks": len(chunk_ranges),
+        }
+    )
+
+    os.makedirs(models_dir, exist_ok=True)
+    model = Model(
+        model_name,
+        models_dir=models_dir,
+        redirect_whispercpp_logs_to=os.devnull,
+        no_context=True,
+        no_speech_thold=0.65,
+        print_progress=False,
+        print_realtime=False,
+    )
+
+    base_params: Dict[str, Any] = {
+        "no_context": True,
+        "entropy_thold": 2.4,
+        "logprob_thold": -1.0,
+        "no_speech_thold": 0.65,
+        "temperature": 0.0,
+        "temperature_inc": 0.2,
+        "suppress_non_speech_tokens": True,
+        "beam_search": {"beam_size": 5, "patience": -1.0},
     }
-    print(json.dumps(msg, ensure_ascii=False), flush=True)
+    if lang:
+        base_params["language"] = lang
 
-tx_kwargs = {
-    "no_context": True,
-    "no_speech_thold": 0.65,
-    "beam_search": {"beam_size": 5, "patience": -1.0},
-    "new_segment_callback": _on_seg,
-}
-if lang:
-    tx_kwargs["language"] = lang
-model.transcribe(audio, **tx_kwargs)
-"""
+    def _run_once(chunk_audio: Any, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+        collected: List[Dict[str, Any]] = []
+
+        def _on_seg(seg: Any) -> None:
+            collected.append(
+                {
+                    "start": float(seg.t0) / 100.0,
+                    "end": float(seg.t1) / 100.0,
+                    "text": str(seg.text or "").strip(),
+                }
+            )
+
+        res_segs = model.transcribe(chunk_audio, new_segment_callback=_on_seg, **params)
+        if not collected and res_segs:
+            for seg in res_segs:
+                collected.append(
+                    {
+                        "start": float(seg.t0) / 100.0,
+                        "end": float(seg.t1) / 100.0,
+                        "text": str(seg.text or "").strip(),
+                    }
+                )
+        return collected
+
+    merged_all: List[Dict[str, Any]] = []
+    for idx, (s_idx, e_idx) in enumerate(chunk_ranges):
+        offset_sec = s_idx / float(sr)
+        chunk_audio = audio[s_idx:e_idx]
+        chunk_dur = len(chunk_audio) / float(sr)
+        active_ratio = compute_active_energy_ratio(chunk_audio, sr=sr)
+        _whispercpp_chunk_emit(
+            {
+                "type": "chunk_start",
+                "index": idx + 1,
+                "total": len(chunk_ranges),
+                "start": round(offset_sec, 3),
+                "end": round(e_idx / float(sr), 3),
+                "energy_ratio": round(active_ratio, 3),
+            }
+        )
+
+        best_segs = _run_once(chunk_audio, base_params)
+        healthy, reason, best_score = evaluate_chunk_health(best_segs, chunk_dur, active_ratio)
+        chosen_mode = "primary"
+
+        if not healthy:
+            retries: List[Tuple[str, Dict[str, Any]]] = []
+            if reason.startswith("low_yield"):
+                low_p = dict(base_params)
+                low_p["no_speech_thold"] = 0.85
+                low_p["logprob_thold"] = -1.5
+                retries.append(("relax_no_speech", low_p))
+            else:
+                rep_p = dict(base_params)
+                rep_p.pop("beam_search", None)
+                rep_p["greedy"] = {"best_of": 5}
+                rep_p["entropy_thold"] = 2.2
+                rep_p["temperature"] = 0.2
+                rep_p["temperature_inc"] = 0.2
+                retries.append(("anti_repeat_greedy", rep_p))
+
+            for mode_name, retry_params in retries:
+                _whispercpp_chunk_emit(
+                    {
+                        "type": "retry",
+                        "index": idx + 1,
+                        "total": len(chunk_ranges),
+                        "reason": reason,
+                        "mode": mode_name,
+                    }
+                )
+                try:
+                    cand_segs = _run_once(chunk_audio, retry_params)
+                    cand_healthy, cand_reason, cand_score = evaluate_chunk_health(cand_segs, chunk_dur, active_ratio)
+                    if (cand_healthy and not healthy) or (cand_healthy == healthy and cand_score > best_score):
+                        best_segs = cand_segs
+                        best_score = cand_score
+                        healthy = cand_healthy
+                        reason = cand_reason
+                        chosen_mode = mode_name
+                except Exception as exc:
+                    _whispercpp_chunk_emit(
+                        {
+                            "type": "warn",
+                            "index": idx + 1,
+                            "message": f"retry {mode_name} failed: {exc}",
+                        }
+                    )
+
+        shifted = [
+            {
+                "start": round(offset_sec + float(sg["start"]), 3),
+                "end": round(offset_sec + float(sg["end"]), 3),
+                "text": str(sg["text"] or "").strip(),
+            }
+            for sg in best_segs
+            if str(sg["text"] or "").strip()
+        ]
+        merged_all = merge_chunk_segments(merged_all, shifted, overlap_sec=max(1.0, overlap_sec + 0.5))
+        _whispercpp_chunk_emit(
+            {
+                "type": "chunk_done",
+                "index": idx + 1,
+                "total": len(chunk_ranges),
+                "end": round(e_idx / float(sr), 3),
+                "raw_segs": len(shifted),
+                "merged_segs": len(merged_all),
+                "mode": chosen_mode,
+                "health": reason,
+            }
+        )
+
+    for sg in merged_all:
+        _whispercpp_chunk_emit({"type": "seg", **sg})
+    return 0
 BATCH_SIZE = 12
 CONTEXT_LINES = 3
 MAX_GLOSSARY_PER_BATCH = 20
@@ -765,7 +1130,7 @@ class WorkerState:
             "batch_size": _clamp_int(meta.get("batch_size"), BATCH_SIZE, 1, 50),
             "context_window": _clamp_int(meta.get("context_window"), CONTEXT_LINES, 0, 10),
             "max_retries": _clamp_int(meta.get("max_retries"), 3, 0, 10),
-            "vad_threshold": _clamp_float(meta.get("vad_threshold"), 0.20, 0.0, 0.9),
+            "vad_threshold": _clamp_float(meta.get("vad_threshold"), 0.0, 0.0, 0.9),
             "number": str(meta.get("number") or ""),
             "title_zh": str(meta.get("title_zh") or ""),
             "actors": list(meta.get("actors") or []),
@@ -903,8 +1268,8 @@ class WorkerState:
         self.update(job_id, stage=f"Whisper ({whisper_model}/{lang_label}, Metal GPU) 听写字幕中...", progress=5)
         cmd = [
             sys.executable,
-            "-c",
-            _WHISPERCPP_SUBPROCESS_SCRIPT,
+            str(Path(__file__).resolve()),
+            "--whispercpp-worker",
             str(audio_path),
             str(whisper_model),
             str(WHISPER_CPP_MODELS_DIR),
@@ -952,7 +1317,49 @@ class WorkerState:
                 if etype == "meta":
                     duration = max(1.0, float(ev.get("duration") or 1.0))
                     detected_lang = str(ev.get("language") or detected_lang).lower()
+                    total_chunks = int(ev.get("chunks") or 0)
+                    log.info("[%s] whispercpp plan: duration=%.1fs, chunks=%d", job_id, duration, total_chunks)
                     self.update(job_id, detected_language=detected_lang)
+                elif etype == "chunk_start":
+                    idx = int(ev.get("index") or 1)
+                    tot = int(ev.get("total") or 1)
+                    self.update(
+                        job_id,
+                        stage=f"Whisper ({whisper_model}/{lang_label}, Metal GPU) 分块 {idx}/{tot} 听写中...",
+                    )
+                elif etype == "retry":
+                    idx = int(ev.get("index") or 1)
+                    tot = int(ev.get("total") or 1)
+                    log.warning(
+                        "[%s] chunk %d/%d health retry: reason=%s, mode=%s",
+                        job_id,
+                        idx,
+                        tot,
+                        ev.get("reason"),
+                        ev.get("mode"),
+                    )
+                    self.update(
+                        job_id,
+                        stage=f"Whisper ({whisper_model}, Metal GPU) 分块 {idx}/{tot} 自动降级重试中...",
+                    )
+                elif etype == "warn":
+                    log.warning("[%s] whispercpp chunk %s warn: %s", job_id, ev.get("index"), ev.get("message"))
+                elif etype == "chunk_done":
+                    idx = int(ev.get("index") or 1)
+                    tot = int(ev.get("total") or 1)
+                    end_sec = float(ev.get("end") or 0.0)
+                    pct = 5 + int(min(1.0, end_sec / duration) * 43)
+                    log.info(
+                        "[%s] chunk %d/%d done: mode=%s, health=%s, raw=%s, merged=%s",
+                        job_id,
+                        idx,
+                        tot,
+                        ev.get("mode"),
+                        ev.get("health"),
+                        ev.get("raw_segs"),
+                        ev.get("merged_segs"),
+                    )
+                    self.update(job_id, progress=pct, segments=int(ev.get("merged_segs") or 0))
                 elif etype == "seg":
                     raw_segments.append(
                         {
@@ -961,8 +1368,6 @@ class WorkerState:
                             "text": str(ev.get("text") or "").strip(),
                         }
                     )
-                    pct = 5 + int(min(1.0, float(ev.get("end", 0.0)) / duration) * 43)
-                    self.update(job_id, progress=pct, segments=len(raw_segments))
             rc = proc.wait()
             err_thread.join(timeout=2.0)
             if rc != 0:
@@ -1004,6 +1409,9 @@ class WorkerState:
                 "beam_size": 5,
                 "condition_on_previous_text": False,
                 "no_speech_threshold": 0.65,
+                "compression_ratio_threshold": 2.4,
+                "log_prob_threshold": -1.0,
+                "temperature": [0.0, 0.2, 0.4, 0.6, 0.8, 1.0],
             }
             if vad_threshold <= 0.0:
                 tx_kwargs["vad_filter"] = False
@@ -1049,7 +1457,7 @@ class WorkerState:
             batch_size = int(job.get("batch_size", BATCH_SIZE))
             context_window = int(job.get("context_window", CONTEXT_LINES))
             max_retries = int(job.get("max_retries", 3))
-            vad_threshold = float(job.get("vad_threshold", 0.20))
+            vad_threshold = float(job.get("vad_threshold", 0.0))
             glossary = list(job["glossary"])
             number = job["number"]
             self.current_job_id = job_id
@@ -1329,6 +1737,13 @@ class FastThreadingHTTPServer(ThreadingHTTPServer):
 
 
 def main() -> None:
+    if len(sys.argv) >= 5 and sys.argv[1] == "--whispercpp-worker":
+        audio_path = sys.argv[2]
+        model_name = sys.argv[3]
+        models_dir = sys.argv[4]
+        lang = sys.argv[5] if len(sys.argv) >= 6 and sys.argv[5] else None
+        raise SystemExit(run_whispercpp_worker(audio_path, model_name, models_dir, lang))
+
     worker_thread = threading.Thread(target=STATE.worker_loop, daemon=True)
     worker_thread.start()
 
