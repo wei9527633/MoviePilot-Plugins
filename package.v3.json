@@ -104,7 +104,7 @@
   },
   "EmbySubRefiner": {
     "name": "精翻字幕助手",
-    "description": "监听 Emby 收藏影片，调用局域网 Whisper + Sakura / 自定义 OpenAI 兼容模型精翻 .chs.srt、补打中字角标、整目录迁移并刷新 Emby。",
+    "description": "监听 Emby 收藏影片，自动 AI 听写精翻中字、补打角标、迁移目录并刷新 Emby。",
     "labels": "媒体库,字幕,AI,Emby,115",
     "version": "1.2.5",
     "icon": "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png",

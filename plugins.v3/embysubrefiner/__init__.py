@@ -93,10 +93,10 @@ def _session_for_url(url: str) -> requests.Session:
 
 
 class EmbySubRefiner(_PluginBase):
-    """监听 Emby 收藏影片，自动听写精翻 .chs.srt、补打角标、整目录迁移并刷新 Emby。"""
+    """监听 Emby 收藏影片，自动 AI 听写精翻中字、补打角标、迁移目录并刷新 Emby。"""
 
     plugin_name = "精翻字幕助手"
-    plugin_desc = "监听 Emby 收藏影片，调用局域网 Whisper + Sakura 词典精翻 .chs.srt、补打中字角标、整目录迁移并刷新 Emby。"
+    plugin_desc = "监听 Emby 收藏影片，自动 AI 听写精翻中字、补打角标、迁移目录并刷新 Emby。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png"
     plugin_version = "1.2.5"
     plugin_author = "wei9527633"
