@@ -310,9 +310,16 @@ def needs_retry_translation(jp: str, zh: str) -> bool:
 def collapse_repeats(text: str) -> str:
     if not text:
         return text
-    s = _REPEAT_CHUNK_RE.sub(lambda m: m.group(1) * 2, text)
+    s = str(text).replace("\ufffd", "")
+    s = _REPEAT_CHUNK_RE.sub(lambda m: m.group(1) * 2, s)
     s = _SINGLE_CHAR_REPEAT_RE.sub(r"\1…", s)
-    return s.strip()
+    # Drop stray pure punctuation / lone non-CJK noise left after stripping U+FFFD
+    stripped = s.strip()
+    if stripped and not re.search(r"[\u3040-\u30ff\u4e00-\u9fffA-Za-z0-9]", stripped):
+        return ""
+    if "\ufffd" in str(text) and not re.search(r"[\u4e00-\u9fffA-Za-z0-9]", stripped):
+        return ""
+    return stripped
 
 
 def clean_model_lines(raw_text: str) -> List[str]:

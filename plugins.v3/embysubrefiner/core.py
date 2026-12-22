@@ -636,6 +636,37 @@ def restamp_sub_badge(
     return updated
 
 
+def sanitize_srt_text(srt_text: str) -> str:
+    """Drop rare stray U+FFFD replacement-char blocks (<=5 chars and <3% of blocks) and re-index.
+
+    Leaves heavily corrupted files untouched so validate_srt_text still rejects true mojibake.
+    """
+    text = str(srt_text or "")
+    if "\ufffd" not in text:
+        return text
+    raw_blocks = re.split(r"\r?\n\r?\n", text.strip())
+    if not raw_blocks:
+        return text
+    ufffd_count = text.count("\ufffd")
+    max_allowed = max(1, min(5, int(len(raw_blocks) * 0.03)))
+    if ufffd_count > max_allowed:
+        return text
+
+    clean_blocks: List[str] = []
+    for b in raw_blocks:
+        lines = [ln.strip() for ln in b.splitlines() if ln.strip()]
+        if len(lines) < 3 or "-->" not in lines[1]:
+            continue
+        body = "\n".join(lines[2:])
+        if "\ufffd" in body:
+            stripped = body.replace("\ufffd", "").strip()
+            if not re.search(r"[\u4e00-\u9fffA-Za-z0-9]", stripped):
+                continue
+            body = stripped
+        clean_blocks.append(f"{len(clean_blocks) + 1}\n{lines[1]}\n{body}")
+    return "\n\n".join(clean_blocks) + ("\n" if clean_blocks else "")
+
+
 def validate_srt_text(srt_text: str) -> Tuple[bool, int, str]:
     """Validate generated SRT subtitle content. Returns (ok, segment_count, reason)."""
     text = str(srt_text or "")

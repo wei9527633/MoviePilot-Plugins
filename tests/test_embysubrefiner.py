@@ -322,6 +322,25 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         self.assertTrue(core.is_115_risk_error("触发风控冷却中"))
         self.assertFalse(core.is_115_risk_error("connection reset by peer"))
 
+    def test_sanitize_srt_text_stray_ufffd(self) -> None:
+        # 1 stray U+FFFD block in a 50-block SRT should be cleaned and accepted
+        blocks = [f"{i}\n00:00:{i % 60:02d},000 --> 00:00:{(i % 60) + 1:02d},000\n你好{i}" for i in range(1, 50)]
+        blocks.append("50\n00:01:30,000 --> 00:01:31,000\n\ufffd유…")
+        raw = "\n\n".join(blocks) + "\n"
+        cleaned = core.sanitize_srt_text(raw)
+        ok, cnt, _ = core.validate_srt_text(cleaned)
+        self.assertTrue(ok)
+        self.assertEqual(cnt, 49)
+        self.assertNotIn("\ufffd", cleaned)
+
+        # Heavy mojibake (>5 U+FFFD) must still be rejected
+        bad = "\n\n".join(
+            [f"{i}\n00:00:0{i},000 --> 00:00:0{i},500\n坏\ufffd字" for i in range(1, 8)]
+        )
+        cleaned_bad = core.sanitize_srt_text(bad)
+        ok_bad, _, _ = core.validate_srt_text(cleaned_bad)
+        self.assertFalse(ok_bad)
+
 
 if __name__ == "__main__":
     unittest.main()

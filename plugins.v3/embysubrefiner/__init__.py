@@ -98,7 +98,7 @@ class EmbySubRefiner(_PluginBase):
     plugin_name = "精翻字幕助手"
     plugin_desc = "监听 Emby 收藏影片，调用局域网 Whisper + Sakura 词典精翻 .chs.srt、补打中字角标、整目录迁移并刷新 Emby。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png"
-    plugin_version = "1.2.4"
+    plugin_version = "1.2.5"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "embysubrefiner_"
@@ -1069,7 +1069,7 @@ class EmbySubRefiner(_PluginBase):
             if not worker_result:
                 raise RuntimeError("任务被中止")
 
-            srt_text = str(worker_result.get("srt_text") or "")
+            srt_text = core.sanitize_srt_text(str(worker_result.get("srt_text") or ""))
             ok_srt, seg_count, reason = core.validate_srt_text(srt_text)
             if not ok_srt:
                 raise RuntimeError(f"字幕校验未通过: {reason}")
