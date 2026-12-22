@@ -132,6 +132,7 @@ class EmbySubRefiner(_PluginBase):
         self._enable_checkpoint = True
         self._keep_ja_srt = True
         self._reuse_ja_srt = False
+        self._ja_cache_days = 30
         self._manual_paths = ""
         self._use_glossary = True
         self._custom_glossary = ""
@@ -175,6 +176,8 @@ class EmbySubRefiner(_PluginBase):
             self._enable_checkpoint = bool(config.get("enable_checkpoint", True))
             self._keep_ja_srt = bool(config.get("keep_ja_srt", True))
             self._reuse_ja_srt = bool(config.get("reuse_ja_srt", False))
+            raw_ja_days = config.get("ja_cache_days")
+            self._ja_cache_days = 30 if raw_ja_days in (None, "") else core.clamp_int(raw_ja_days, 30, 0, 3650)
             self._manual_paths = str(config.get("manual_paths") or "")
             self._use_glossary = bool(config.get("use_glossary", True))
             self._custom_glossary = str(config.get("custom_glossary") or "")
@@ -350,6 +353,7 @@ class EmbySubRefiner(_PluginBase):
             "enable_checkpoint": True,
             "keep_ja_srt": True,
             "reuse_ja_srt": False,
+            "ja_cache_days": 30,
             "use_glossary": True,
             "custom_glossary": "",
             "add_sub_badge": True,
@@ -1108,7 +1112,29 @@ class EmbySubRefiner(_PluginBase):
         d.mkdir(parents=True, exist_ok=True)
         return d
 
+    def _prune_ja_cache(self, max_age_days: Optional[int] = None) -> int:
+        days = self._ja_cache_days if max_age_days is None else core.clamp_int(max_age_days, 30, 0, 3650)
+        if days <= 0:
+            return 0
+        cutoff = time.time() - days * 86400
+        removed = 0
+        try:
+            cache_dir = self._ja_cache_dir()
+            for f in cache_dir.glob("*.ja.srt"):
+                try:
+                    if f.is_file() and f.stat().st_mtime < cutoff:
+                        f.unlink()
+                        removed += 1
+                except Exception:
+                    continue
+        except Exception:
+            return removed
+        if removed:
+            logger.info(f"【EmbySubRefiner】已自动清理 {removed} 个超过 {days} 天的 .ja.srt 缓存")
+        return removed
+
     def _find_cached_ja_srt(self, movie_dir: Path, stem: str, number: str = "") -> Optional[Path]:
+        self._prune_ja_cache()
         candidates = [movie_dir / f"{stem}.ja.srt"]
         try:
             cache_dir = self._ja_cache_dir()
@@ -1324,6 +1350,7 @@ class EmbySubRefiner(_PluginBase):
                 try:
                     cache_file = self._ja_cache_dir() / f"{stem}.ja.srt"
                     cache_file.write_text(ja_srt_text + ("\n" if not ja_srt_text.endswith("\n") else ""), encoding="utf-8")
+                    self._prune_ja_cache()
                 except Exception as exc:
                     logger.warning(f"【EmbySubRefiner】保存 .ja.srt 缓存失败: {exc}")
 

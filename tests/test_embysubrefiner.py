@@ -769,6 +769,7 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         form_str = json.dumps(form, ensure_ascii=False)
         self.assertIn("keep_ja_srt", form_str)
         self.assertIn("reuse_ja_srt", form_str)
+        self.assertIn("ja_cache_days", form_str)
 
     def test_v151_parse_srt_and_reuse_ja_cache(self):
         import importlib.util
@@ -798,6 +799,50 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         st.enqueue("job_reuse_1", None, {"input_jp_srt": sample_srt, "source_language": "ja"})
         self.assertEqual(st.jobs["job_reuse_1"]["audio_path"], "")
         self.assertEqual(st.jobs["job_reuse_1"]["input_jp_srt"], sample_srt.strip())
+
+        # Verify plugin _prune_ja_cache removes files older than ja_cache_days and keeps all when 0
+        import ast
+        import os
+        import time
+        from typing import Optional
+
+        init_src = (REPO_ROOT / "plugins.v3" / "embysubrefiner" / "__init__.py").read_text(encoding="utf-8")
+        tree = ast.parse(init_src)
+        prune_node = None
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == "_prune_ja_cache":
+                prune_node = node
+                break
+        self.assertIsNotNone(prune_node)
+        mod_ns = {"time": time, "core": core, "Optional": Optional, "logger": type("L", (), {"info": staticmethod(lambda *a: None)})()}
+        exec(compile(ast.Module(body=[prune_node], type_ignores=[]), "<_prune_ja_cache>", "exec"), mod_ns)
+        prune_fn = mod_ns["_prune_ja_cache"]
+
+        with tempfile.TemporaryDirectory() as td:
+            cdir = Path(td)
+            old_f = cdir / "OLD-001.ja.srt"
+            new_f = cdir / "NEW-001.ja.srt"
+            old_f.write_text("old", encoding="utf-8")
+            new_f.write_text("new", encoding="utf-8")
+            old_ts = time.time() - 35 * 86400
+            os.utime(old_f, (old_ts, old_ts))
+
+            class _Stub:
+                _ja_cache_days = 30
+                def _ja_cache_dir(self):
+                    return cdir
+
+            stub = _Stub()
+            # days=0 must keep everything
+            stub._ja_cache_days = 0
+            self.assertEqual(prune_fn(stub), 0)
+            self.assertTrue(old_f.exists())
+            self.assertTrue(new_f.exists())
+            # days=30 must remove OLD-001 and retain NEW-001
+            stub._ja_cache_days = 30
+            self.assertEqual(prune_fn(stub), 1)
+            self.assertFalse(old_f.exists())
+            self.assertTrue(new_f.exists())
 
 
 if __name__ == "__main__":
