@@ -64,7 +64,7 @@ WHISPER_CPP_MODELS_DIR = os.environ.get("WHISPER_CPP_MODELS_DIR", "").strip() or
 )
 DEFAULT_JA_INITIAL_PROMPT = os.environ.get(
     "WHISPER_JA_INITIAL_PROMPT",
-    "自然な日本語の日常会話の字幕です。句読点を適切につけて文字起こししてください。",
+    "こんにちは。今日はよろしくお願いします。えっ、本当に？そうなんですね。",
 ).strip()
 PRESET_WHISPER_MODELS = ["small", "large-v3-turbo", "medium", "large-v3"]
 _WHISPERCPP_PRESET_MODELS = {
@@ -700,7 +700,7 @@ log = logging.getLogger("sub_worker")
 
 _HALLUCINATION_RE = re.compile(
     r"^(?:ご視聴ありがとう(?:ございました|います)|チャンネル登録.*|高評価.*|"
-    r"字幕(?:制作|提供|作成).*|サブタイトル.*|エンディング.*|"
+    r"字幕(?:制作|提供|作成|を作成).*|サブタイトル.*|エンディング.*|"
     r"おやすみ(?:なさい)?[。、.!！?？…~\s]*|それではまた|次の動画で.*|見てくれてありがとう.*|"
     r"[♪♫★☆・。.、，,!！?？\-―—~〜\s]+)$"
 )
