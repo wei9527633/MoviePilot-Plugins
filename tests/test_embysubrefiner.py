@@ -671,9 +671,9 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         ws = importlib.util.module_from_spec(ws_spec)
         ws_spec.loader.exec_module(ws)
         segs = [
-            {"start": 1.0, "end": 2.0, "jp": "なんか", "zh": ""},
-            {"start": 2.1, "end": 3.2, "jp": "めっちゃスピード強なんです", "zh": ""},
-            {"start": 3.3, "end": 4.0, "jp": "実は。", "zh": ""},
+            {"start": 1.0, "end": 1.8, "jp": "なんか", "zh": ""},
+            {"start": 1.9, "end": 2.9, "jp": "めっちゃいいよ", "zh": ""},
+            {"start": 3.0, "end": 3.6, "jp": "実は。", "zh": ""},
             {"start": 4.2, "end": 5.0, "jp": "次の文です。", "zh": ""},
             {"start": 6.5, "end": 7.5, "jp": "離れた文", "zh": ""},
         ]
@@ -682,9 +682,37 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         self.assertIn("なんか", merged[0]["jp"])
         self.assertIn("実は。", merged[0]["jp"])
         self.assertAlmostEqual(merged[0]["start"], 1.0)
-        self.assertAlmostEqual(merged[0]["end"], 4.0)
+        self.assertAlmostEqual(merged[0]["end"], 3.6)
         self.assertEqual(merged[1]["jp"], "次の文です。")
         self.assertEqual(merged[2]["jp"], "離れた文")
+
+        # Duplicate clause collapsing & length cap enforcement
+        dup_segs = [
+            {"start": 10.0, "end": 11.0, "jp": "中3の冬、中3の冬、中3の冬", "zh": ""},
+            {"start": 11.1, "end": 12.0, "jp": "中3の冬", "zh": ""},
+            {"start": 13.0, "end": 14.0, "jp": "入りたい、入りたい、入りたい", "zh": ""},
+            {"start": 15.0, "end": 16.0, "jp": "中3の冬、はい、中3の冬、はい", "zh": ""},
+        ]
+        dup_merged = ws.merge_fragmented_jp_segments(dup_segs)
+        self.assertEqual(dup_merged[0]["jp"], "中3の冬")
+        self.assertAlmostEqual(dup_merged[0]["end"], 12.0)
+        self.assertEqual(dup_merged[1]["jp"], "入りたい")
+        self.assertEqual(dup_merged[2]["jp"], "中3の冬")
+
+        long_segs = [
+            {"start": 20.0, "end": 21.0, "jp": "あいうえおかきくけこ", "zh": ""},
+            {"start": 21.1, "end": 22.0, "jp": "さしすせそたちつてと", "zh": ""},
+        ]
+        self.assertEqual(len(ws.merge_fragmented_jp_segments(long_segs)), 2)
+
+        # Glossary & prompt checks
+        gloss_map = {jp: zh for jp, zh, _ in ws.BUILTIN_SPOKEN_GLOSSARY}
+        self.assertEqual(gloss_map.get("初代券"), "初体验")
+        self.assertEqual(gloss_map.get("スピード強"), "爱飙车")
+        sys_p, user_p = ws.build_translation_prompts(["こんにちは"], [], [], [], source_lang="ja")
+        self.assertIn("ドライブ大好きです -> 我超喜欢兜风的", sys_p)
+        self.assertIn("不要机械复读", sys_p)
+        self.assertIn("将下面的日文文本翻译成中文：", user_p)
 
     def test_v150_clean_model_lines_and_prompt_leak_retry(self):
         import importlib.util

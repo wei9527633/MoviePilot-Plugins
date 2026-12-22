@@ -741,6 +741,7 @@ _FALLBACK_INTERJECTION_MAP = (
 BUILTIN_SPOKEN_GLOSSARY: List[Tuple[str, str, str]] = [
     ("防護性電気", "静电", "Whisper常见同音听写误差"),
     ("初代研", "初体验", "Whisper常将初体験听写为此同音词"),
+    ("初代券", "初体验", "Whisper常将初体験听写为此同音词"),
     ("招待券", "初体验", "成人对话语境下常为初体験同音误听"),
     ("やりちん", "炮王", "花心/海王，切勿译为处男"),
     ("ヤリチン", "炮王", "花心/海王，切勿译为处男"),
@@ -754,7 +755,7 @@ BUILTIN_SPOKEN_GLOSSARY: List[Tuple[str, str, str]] = [
     ("レッツゴー", "走起", ""),
     ("響いてる", "有回音", "房间声音回响"),
     ("響く", "有回音", "房间声音回响"),
-    ("スピード強", "超爱开快车", "开车极快"),
+    ("スピード強", "爱飙车", "开车极快，否定句译为不爱飙车/开车不猛"),
 ]
 
 
@@ -1133,21 +1134,65 @@ def filter_segments(raw_segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return cap_segment_durations(cleaned)
 
 
+_JP_FILLER_PARTICLES = {"はい", "うん", "ええ", "えー", "あー", "おお"}
+
+
+def _norm_jp_clause_key(clause: str) -> str:
+    s = re.sub(r"[\s。、，,!！?？…\.]+", "", str(clause or ""))
+    # Ignore trailing light filler particle only when comparing duplicates
+    s = re.sub(r"(?:はい|うん)+$", "", s)
+    return s
+
+
+def _dedup_adjacent_jp_clauses(text: str) -> str:
+    """Collapse adjacent duplicate clauses split by Japanese/Chinese commas."""
+    raw = str(text or "").strip()
+    if not raw or ("、" not in raw and "，" not in raw and "," not in raw):
+        return raw
+    parts = [p.strip() for p in re.split(r"[、，,]+", raw) if p.strip()]
+    if len(parts) < 2:
+        return raw
+    kept: List[str] = []
+    last_core_key = ""
+    collapsed = False
+    for p in parts:
+        key = _norm_jp_clause_key(p)
+        if not key:
+            # Pure filler like はい / うん: keep at most once between different clauses, skip trailing echo after dedup
+            if collapsed:
+                continue
+            if kept and _norm_jp_clause_key(kept[-1]) == "":
+                continue
+            kept.append(p)
+            continue
+        if key == last_core_key:
+            # Handle "中3の冬、はい、中3の冬、はい" where a single filler sits between identical phrases
+            if kept and _norm_jp_clause_key(kept[-1]) == "":
+                kept.pop()
+            collapsed = True
+            continue
+        kept.append(p)
+        last_core_key = key
+        collapsed = False
+    return "、".join(kept)
+
+
 def merge_fragmented_jp_segments(
     segments: List[Dict[str, Any]],
-    max_gap_sec: float = 0.55,
-    max_chars: int = 26,
-    max_dur_sec: float = 5.5,
+    max_gap_sec: float = 0.45,
+    max_chars: int = 18,
+    max_dur_sec: float = 3.8,
 ) -> List[Dict[str, Any]]:
-    """Merge short fragmented adjacent Japanese segments before translation."""
-    if len(segments) < 2:
-        return list(segments)
+    """Merge short fragmented adjacent Japanese segments and collapse duplicate clauses before translation."""
+    if not segments:
+        return []
     merged: List[Dict[str, Any]] = []
     for seg in segments:
         cur = dict(seg)
-        cur_jp = str(cur.get("jp") or "").strip()
+        cur_jp = _dedup_adjacent_jp_clauses(str(cur.get("jp") or "").strip())
         if not cur_jp:
             continue
+        cur["jp"] = cur_jp
         if not merged:
             merged.append(cur)
             continue
@@ -1155,6 +1200,13 @@ def merge_fragmented_jp_segments(
         prev_jp = str(prev.get("jp") or "").strip()
         gap = float(cur.get("start", 0.0)) - float(prev.get("end", 0.0))
         total_dur = float(cur.get("end", 0.0)) - float(prev.get("start", 0.0))
+        prev_last_clause = re.split(r"[、，,]+", prev_jp)[-1]
+        prev_last_key = _norm_jp_clause_key(prev_last_clause)
+        cur_key = _norm_jp_clause_key(cur_jp)
+        # If the incoming segment repeats the previous clause verbatim, only extend its end timestamp
+        if gap <= max_gap_sec and cur_key and cur_key == prev_last_key:
+            prev["end"] = max(float(prev.get("end", 0.0)), float(cur.get("end", 0.0)))
+            continue
         compact_len = len(re.sub(r"\s+", "", prev_jp)) + len(re.sub(r"\s+", "", cur_jp))
         can_merge = (
             gap <= max_gap_sec
@@ -1169,9 +1221,12 @@ def merge_fragmented_jp_segments(
                 prev["jp"] = f"{prev_jp}{cur_jp}"
             else:
                 prev["jp"] = f"{prev_jp}、{cur_jp}"
+            prev["jp"] = _dedup_adjacent_jp_clauses(prev["jp"])
             prev["end"] = max(float(prev.get("end", 0.0)), float(cur.get("end", 0.0)))
         else:
             merged.append(cur)
+    for item in merged:
+        item["jp"] = _dedup_adjacent_jp_clauses(str(item.get("jp") or "").strip())
     return merged
 
 
@@ -1456,8 +1511,13 @@ def build_translation_prompts(
         sys_prompt = (
             "你是一个专业的日译中字幕翻译模型，能够结合上下文将日文口语流畅自然地翻译成地道简体中文对话字幕，"
             "正确使用人称代词，避免直接照搬英文单词（如 check in / let's go），"
+            "遇到口语连续重复的短语时自然精简，不要机械复读，"
             "可结合前后文修正明显的语音同音听写误差，但不可违背原意反转词义。"
-            "严格保持输出行数与输入行数一致，每行对应翻译，不要输出序号、提示语或多余解释。"
+            "严格保持输出行数与输入行数一致，每行对应翻译，不要输出序号、提示语或多余解释。\n"
+            "风格参考（切勿输出参考内容）：\n"
+            "ドライブ大好きです -> 我超喜欢兜风的\n"
+            "全くスピード強じゃないですよ -> 我可一点都不爱飙车\n"
+            "もうチェックインできる時間だから -> 已经到可以办入住的时间了"
         )
         task_label = "将下面的日文文本翻译成中文："
     else:
@@ -1495,8 +1555,8 @@ def translate_chat_call(
     context_window: int = CONTEXT_LINES,
     max_retries: int = 3,
     proxy_url: str = "",
-    temperature: float = 0.3,
-    frequency_penalty: float = 0.05,
+    temperature: float = 0.25,
+    frequency_penalty: float = 0.12,
 ) -> str:
     sys_prompt, user_prompt = build_translation_prompts(
         lines=lines,
