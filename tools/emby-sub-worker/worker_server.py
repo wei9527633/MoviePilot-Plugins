@@ -116,6 +116,24 @@ def is_hallucination(text: str) -> bool:
     return False
 
 
+def cap_segment_durations(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Prevent Whisper from stretching a single subtitle across long silent gaps."""
+    for i, seg in enumerate(segments):
+        start = float(seg.get("start", 0.0))
+        orig_end = float(seg.get("end", start + 0.5))
+        jp_text = str(seg.get("jp") or seg.get("text") or "").strip()
+        max_dur = max(3.5, min(12.0, len(jp_text) * 0.45 + 1.5))
+        end = min(orig_end, start + max_dur)
+        if end < start + 0.5:
+            end = start + 0.5
+        if i + 1 < len(segments):
+            next_start = float(segments[i + 1].get("start", end))
+            if next_start > start + 0.3 and end > next_start:
+                end = max(start + 0.3, next_start)
+        seg["end"] = end
+    return segments
+
+
 def filter_segments(raw_segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     cleaned: List[Dict[str, Any]] = []
     prev_norm = ""
@@ -140,7 +158,7 @@ def filter_segments(raw_segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 "zh": "",
             }
         )
-    return cleaned
+    return cap_segment_durations(cleaned)
 
 
 def _http_json(
@@ -604,7 +622,11 @@ class WorkerState:
                     language="ja",
                     beam_size=5,
                     vad_filter=True,
-                    vad_parameters={"min_silence_duration_ms": 500},
+                    vad_parameters={
+                        "threshold": 0.35,
+                        "min_silence_duration_ms": 700,
+                        "speech_pad_ms": 300,
+                    },
                     condition_on_previous_text=False,
                     no_speech_threshold=0.65,
                 )
