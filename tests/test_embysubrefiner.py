@@ -859,6 +859,64 @@ class TestEmbySubRefinerCore(unittest.TestCase):
             self.assertFalse(old_f.exists())
             self.assertTrue(new_f.exists())
 
+    def test_v152_noise_cleanup_overlong_and_cross_line_dedup(self):
+        import importlib.util
+
+        ws_path = REPO_ROOT / "tools" / "emby-sub-worker" / "worker_server.py"
+        ws_spec = importlib.util.spec_from_file_location("worker_server_v152", ws_path)
+        ws = importlib.util.module_from_spec(ws_spec)
+        ws_spec.loader.exec_module(ws)
+
+        # 1) overlong only triggers on >35s, not 26-30s Whisper windows
+        gt25_only = [
+            {"start": 0.0, "end": 28.0, "text": "普通の少し長い台詞です"},
+            {"start": 30.0, "end": 57.0, "text": "もう一つの長い台詞です"},
+            {"start": 60.0, "end": 64.0, "text": "短い台詞です"},
+        ]
+        ok25, r25, _ = ws.evaluate_chunk_health(gt25_only, 300.0, 0.30)
+        self.assertTrue(ok25, r25)
+
+        gt35 = [
+            {"start": 0.0, "end": 42.0, "text": "とても長い異常セグメントです"},
+            {"start": 45.0, "end": 49.0, "text": "普通の台詞です"},
+        ]
+        ok35, r35, _ = ws.evaluate_chunk_health(gt35, 300.0, 0.30)
+        self.assertFalse(ok35)
+        self.assertTrue(r35.startswith("overlong"))
+
+        # 2) Foreign gibberish cleanup while keeping whitelisted acronyms
+        self.assertEqual(ws.sanitize_zh_line("ração，altro，i"), "")
+        self.assertEqual(ws.sanitize_zh_line("dy"), "")
+        self.assertEqual(ws.sanitize_zh_line("Logan Yuuu."), "")
+        self.assertEqual(ws.sanitize_zh_line("去了去了 CAc yo"), "去了去了")
+        self.assertEqual(ws.sanitize_zh_line("不行www"), "不行")
+        self.assertEqual(ws.sanitize_zh_line("流 Muy bien"), "流")
+        self.assertEqual(ws.sanitize_zh_line("没错 hoge…"), "没错…")
+        self.assertEqual(ws.sanitize_zh_line("OK"), "OK")
+        self.assertEqual(ws.sanitize_zh_line("Prestige的"), "Prestige的")
+        self.assertEqual(ws.sanitize_zh_line("跳蚤市场的APP，这个"), "跳蚤市场的APP，这个")
+        self.assertEqual(ws.sanitize_zh_line("是Youtuber对吧。"), "是Youtuber对吧。")
+
+        # 3) Unpunctuated 3-4x short phrase repeat collapse
+        self.assertEqual(ws.collapse_repeats("好热好热好热好热"), "好热好热")
+        self.assertEqual(ws.collapse_repeats("要去了要去了要去了要去了"), "要去了要去了")
+
+        # 4) Cross-line duplicate within 5s capped at 2 total entries
+        dup_lines = [
+            {"start": 10.0 + i * 2.0, "end": 11.5 + i * 2.0, "jp": "中3の冬", "zh": "初三的冬天"}
+            for i in range(5)
+        ]
+        pp = ws.postprocess_zh_segments(dup_lines)
+        self.assertEqual(len(pp), 2)
+
+        # 5) New spoken glossary terms & prompt guidance
+        gloss = {jp: zh for jp, zh, _ in ws.BUILTIN_SPOKEN_GLOSSARY}
+        self.assertEqual(gloss.get("中3"), "初三")
+        self.assertEqual(gloss.get("sex"), "做爱")
+        sys_p, _ = ws.build_translation_prompts(["テスト"], [], [], [], source_lang="ja")
+        self.assertIn("片子/视频", sys_p)
+        self.assertIn("拉丁字母噪音碎片", sys_p)
+
 
 if __name__ == "__main__":
     unittest.main()

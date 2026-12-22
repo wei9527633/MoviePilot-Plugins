@@ -385,7 +385,7 @@ def evaluate_chunk_health(
             f"high_repeat(drop={dropped_ratio:.2f},cdup={consecutive_dup_ratio:.2f},run={max_substantive_run})",
             score,
         )
-    if over_25_cnt >= 2 or over_35_cnt >= 1:
+    if over_35_cnt >= 1:
         return False, f"overlong(gt25={over_25_cnt},gt35={over_35_cnt})", score
     return True, "ok", score
 
@@ -615,8 +615,10 @@ def run_whispercpp_worker(
             retries: List[Tuple[str, Dict[str, Any]]] = []
             if reason.startswith("low_yield"):
                 low_p = dict(base_params)
-                low_p["no_speech_thold"] = 0.85
+                low_p["no_speech_thold"] = 0.90
                 low_p["logprob_thold"] = -1.5
+                low_p["temperature"] = 0.2
+                low_p["temperature_inc"] = 0.2
                 retries.append(("relax_no_speech", low_p))
             else:
                 rep_p = dict(base_params)
@@ -718,6 +720,16 @@ _HALLUCINATION_RE = re.compile(
 _KANA_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff]")
 _CHINESE_RE = re.compile(r"[\u4e00-\u9fff]")
 _REPEAT_CHUNK_RE = re.compile(r"(.{2,12}?)\1{4,}")
+_REPEAT_ZH_SHORT_RE = re.compile(r"([\u4e00-\u9fff]{2,4})\1{2,}")
+_ACCENTED_LATIN_RE = re.compile(r"[\u00c0-\u024f]")
+_LATIN_WORD_RE = re.compile(r"[A-Za-z\u00c0-\u024f]+(?:'[A-Za-z]+)?")
+_ALLOWED_LATIN_WORDS = {
+    "ok", "okay", "av", "app", "vip", "dvd", "bd", "vr", "tv", "cm", "ng",
+    "youtube", "youtuber", "prestige", "line", "twitter", "instagram", "tiktok",
+    "sns", "cos", "cosplay", "sm", "ol", "jk", "jc", "jd", "ntr", "3p", "4k",
+    "hd", "fhd", "uhd", "cd", "mp4", "srt", "hc", "s1", "moodyz", "ideapocket",
+    "kawaii", "sod", "fanza", "dmm", "vr", "ai", "dj", "mc", "mv", "pv", "ed", "op",
+}
 _SINGLE_CHAR_REPEAT_RE = re.compile(r"([\u3040-\u30ff\u4e00-\u9fff])\1{3,}")
 _PURE_MOAN_RE = re.compile(
     r"^[あぁアァんンはハふフうぅウゥいぃイィえぇエェおぉオォっッー〜～―—\-\u2014…・。、,!！?？\s]+$"
@@ -770,6 +782,11 @@ BUILTIN_SPOKEN_GLOSSARY: List[Tuple[str, str, str]] = [
     ("響いてる", "有回音", "房间声音回响"),
     ("響く", "有回音", "房间声音回响"),
     ("スピード強", "爱飙车", "开车极快，否定句译为不爱飙车/开车不猛"),
+    ("中3", "初三", "日本中学三年级即中国初三"),
+    ("中2", "初二", "日本中学二年级即中国初二"),
+    ("中1", "初一", "日本中学一年级即中国初一"),
+    ("sex", "做爱", "口语场景自然中文化"),
+    ("仮説の部分", "理论层面", "口语中指理论/假设部分"),
 ]
 
 
@@ -1042,6 +1059,7 @@ def postprocess_zh_segments(
     """Secondary Chinese-side safety filter and minimum display-duration smoothing."""
     cleaned: List[Dict[str, Any]] = []
     prev_norm = ""
+    prev_start = -999.0
     repeat_cnt = 0
     for seg in segments:
         zh = sanitize_zh_line(str(seg.get("zh") or "").strip())
@@ -1052,7 +1070,9 @@ def postprocess_zh_segments(
         norm = _STRIP_PUNCT_RE.sub("", zh)
         if not norm:
             continue
-        max_extra = 1 if len(norm) <= 3 else 2
+        cur_start = float(seg.get("start", 0.0))
+        near_prev = (cur_start - prev_start) <= 5.0
+        max_extra = 1 if (len(norm) <= 3 or near_prev) else 2
         if norm == prev_norm:
             repeat_cnt += 1
             if repeat_cnt > max_extra:
@@ -1060,6 +1080,7 @@ def postprocess_zh_segments(
         else:
             prev_norm = norm
             repeat_cnt = 0
+        prev_start = cur_start
         item = dict(seg)
         item["zh"] = zh
         cleaned.append(item)
@@ -1414,7 +1435,7 @@ def needs_retry_translation(jp: str, zh: str) -> bool:
 
 
 def sanitize_zh_line(text: str) -> str:
-    """Clean prompt leaks, Japanese prolongation marks (ー), and stray residual kana."""
+    """Clean prompt leaks, Japanese prolongation marks (ー), stray residual kana, and non-whitelisted Latin noise."""
     if not text:
         return ""
     s = str(text).replace("\ufffd", "").strip()
@@ -1435,6 +1456,31 @@ def sanitize_zh_line(text: str) -> str:
         s = re.sub(r"\s{2,}", " ", s)
         s = re.sub(r"([，,、])\s*([。.！!？?])", r"\2", s)
         s = re.sub(r"^[，,、\s]+", "", s)
+
+    # Filter or strip stray Latin/accented foreign noise fragments from panting/hallucinated segments
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff]", s))
+    if not has_cjk:
+        if _ACCENTED_LATIN_RE.search(s):
+            return ""
+        words = _LATIN_WORD_RE.findall(s)
+        if words and any(w.lower() not in _ALLOWED_LATIN_WORDS for w in words):
+            return ""
+    else:
+        def _keep_latin(m: re.Match[str]) -> str:
+            w = m.group(0)
+            wl = w.lower()
+            if _ACCENTED_LATIN_RE.search(w) or wl not in _ALLOWED_LATIN_WORDS:
+                return ""
+            return w
+
+        s_clean = _LATIN_WORD_RE.sub(_keep_latin, s)
+        if s_clean != s:
+            s = re.sub(r"\s{2,}", " ", s_clean)
+            s = re.sub(r"\s+([，,。.！!？?…、])", r"\1", s)
+            s = re.sub(r"([，,、])\s*([。.！!？?…])", r"\2", s)
+            s = re.sub(r"^[，,、\s]+|[，,、\s]+$", "", s)
+            s = re.sub(r"\s*…+\s*$", lambda m: "…" if s.strip() != "…" else "", s)
+
     stripped = s.strip()
     if stripped and not re.search(r"[\u4e00-\u9fffA-Za-z0-9]", stripped):
         return ""
@@ -1446,6 +1492,7 @@ def collapse_repeats(text: str) -> str:
         return text
     s = str(text).replace("\ufffd", "")
     s = _REPEAT_CHUNK_RE.sub(lambda m: m.group(1) * 2, s)
+    s = _REPEAT_ZH_SHORT_RE.sub(lambda m: m.group(1) * 2, s)
     s = _SINGLE_CHAR_REPEAT_RE.sub(r"\1…", s)
     # Drop stray pure punctuation / lone non-CJK noise left after stripping U+FFFD
     stripped = s.strip()
@@ -1562,7 +1609,9 @@ def build_translation_prompts(
         sys_prompt = (
             "你是一个专业的日译中字幕翻译模型，能够结合上下文将日文口语流畅自然地翻译成地道简体中文对话字幕，"
             "正确使用人称代词，避免直接照搬英文单词（如 check in / let's go），"
+            "日常及成人对白中 動画/ビデオ/映画 优先自然译为「片子/视频」而非生硬的「电影」，"
             "遇到口语连续重复的短语时自然精简，不要机械复读，"
+            "自动忽略日文语音中偶发混入的无意义外语或拉丁字母噪音碎片，切勿原样照搬，"
             "可结合前后文修正明显的语音同音听写误差，但不可违背原意反转词义。"
             "严格保持输出行数与输入行数一致，每行对应翻译，不要输出序号、提示语或多余解释。\n"
             "风格参考（切勿输出参考内容）：\n"
@@ -2212,6 +2261,8 @@ class WorkerState:
                     log.warning("[%s] Failed to load Stage A checkpoint: %s", job_id, exc)
 
             if not resumed_stage_a:
+                # Unload any previously started Sakura LLM before running Whisper on unified-memory GPUs
+                self.llm.stop_if_owned()
                 self.update(job_id, status="transcribing", stage=f"Whisper ({whisper_model}) 加载模型中...", progress=3)
                 whisper_lang_arg: Optional[str] = None if source_language in ("", "auto") else source_language
                 effective_backend = resolve_whisper_backend()
