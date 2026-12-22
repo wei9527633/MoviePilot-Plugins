@@ -282,6 +282,22 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
                 ),
                 md=6,
             ),
+            _col(
+                _switch(
+                    "keep_ja_srt",
+                    "保留原文 .ja.srt 缓存（插件本地）",
+                    "精翻完成后将原文听写稿保存到插件缓存目录（不污染 Emby 与 115），方便后续免听写快速重翻",
+                ),
+                md=6,
+            ),
+            _col(
+                _switch(
+                    "reuse_ja_srt",
+                    "仅重翻中文（复用 .ja.srt 缓存）",
+                    "命中同目录或插件缓存的 .ja.srt 时直接跳过抽音与 Whisper 听写，仅用最新词表/提示词重翻；未命中自动回退完整听写",
+                ),
+                md=6,
+            ),
         ],
     )
 

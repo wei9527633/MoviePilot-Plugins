@@ -793,6 +793,43 @@ def build_srt(segments: List[Dict[str, Any]], text_key: str = "text") -> str:
     return "\n\n".join(blocks) + ("\n" if blocks else "")
 
 
+_SRT_TIME_RE = re.compile(
+    r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})"
+)
+
+
+def parse_srt_to_segments(srt_text: str) -> List[Dict[str, Any]]:
+    """Parse standard SRT text into segment dicts with start/end/jp/zh keys."""
+    raw = str(srt_text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not raw:
+        return []
+    out: List[Dict[str, Any]] = []
+    for block in re.split(r"\n\s*\n", raw):
+        lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        ts_idx = -1
+        m = None
+        for i, ln in enumerate(lines[:2]):
+            cand = _SRT_TIME_RE.search(ln)
+            if cand:
+                ts_idx = i
+                m = cand
+                break
+        if m is None or ts_idx < 0:
+            continue
+        text = " ".join(lines[ts_idx + 1 :]).strip()
+        if not text:
+            continue
+        sh, sm, ss, sms, eh, em, es, ems = m.groups()
+        start = int(sh) * 3600 + int(sm) * 60 + int(ss) + int(sms.ljust(3, "0")[:3]) / 1000.0
+        end = int(eh) * 3600 + int(em) * 60 + int(es) + int(ems.ljust(3, "0")[:3]) / 1000.0
+        if end <= start:
+            end = start + 0.5
+        out.append({"start": start, "end": end, "jp": text, "zh": ""})
+    return out
+
+
 def is_hallucination(text: str) -> bool:
     s = (text or "").strip()
     if not s:
@@ -1721,7 +1758,7 @@ class WorkerState:
         self.llm = ManagedLLMManager()
         self.shutdown_event = threading.Event()
 
-    def enqueue(self, job_id: str, audio_path: Path, meta: Dict[str, Any]) -> Dict[str, Any]:
+    def enqueue(self, job_id: str, audio_path: Optional[Path], meta: Dict[str, Any]) -> Dict[str, Any]:
         whisper_model = str(meta.get("whisper_model") or "small").strip() or "small"
         source_language = str(meta.get("source_language") or "ja").strip().lower() or "ja"
         job = {
@@ -1741,11 +1778,12 @@ class WorkerState:
             "max_retries": _clamp_int(meta.get("max_retries"), 3, 0, 10),
             "vad_threshold": _clamp_float(meta.get("vad_threshold"), 0.0, 0.0, 0.9),
             "enable_checkpoint": bool(meta.get("enable_checkpoint", True)),
+            "input_jp_srt": str(meta.get("input_jp_srt") or "").strip(),
             "number": str(meta.get("number") or ""),
             "title_zh": str(meta.get("title_zh") or ""),
             "actors": list(meta.get("actors") or []),
             "glossary": normalize_glossary(meta.get("glossary") or []),
-            "audio_path": str(audio_path),
+            "audio_path": str(audio_path) if audio_path else "",
             "segments": 0,
             "whisper_sec": 0.0,
             "translate_sec": 0.0,
@@ -1851,6 +1889,7 @@ class WorkerState:
             "whisper_models": PRESET_WHISPER_MODELS,
             "whisper_backend": resolve_whisper_backend(),
             "custom_models_supported": True,
+            "retranslate_from_srt_supported": True,
             "default_translate_model": DEFAULT_TRANSLATE_MODEL,
             "uptime_sec": int(time.time() - self.start_time),
         }
@@ -2083,12 +2122,13 @@ class WorkerState:
             max_retries = int(job.get("max_retries", 3))
             vad_threshold = float(job.get("vad_threshold", 0.0))
             enable_checkpoint = bool(job.get("enable_checkpoint", True))
+            input_jp_srt = str(job.get("input_jp_srt") or "").strip()
             glossary = list(job["glossary"])
             number = job["number"]
             self.current_job_id = job_id
 
         ckpt_dir: Optional[Path] = None
-        if enable_checkpoint:
+        if enable_checkpoint and not input_jp_srt and audio_path:
             try:
                 prune_expired_checkpoints(CHECKPOINT_DIR, CHECKPOINT_TTL_SEC)
                 tx_model_key = custom_model or DEFAULT_TRANSLATE_MODEL
@@ -2100,13 +2140,14 @@ class WorkerState:
                 ckpt_dir = None
 
         log.info(
-            "[%s] Starting job %s (whisper=%s, lang=%s, vad=%.2f, ckpt=%s, custom_llm=%s, batch=%d, ctx=%d, retries=%d, glossary=%d)",
+            "[%s] Starting job %s (whisper=%s, lang=%s, vad=%.2f, ckpt=%s, reuse_srt=%s, custom_llm=%s, batch=%d, ctx=%d, retries=%d, glossary=%d)",
             job_id,
             number,
             whisper_model,
             source_language,
             vad_threshold,
             ckpt_dir.name if ckpt_dir else "off",
+            bool(input_jp_srt),
             bool(custom_api_url),
             batch_size,
             context_window,
@@ -2114,14 +2155,34 @@ class WorkerState:
             len(glossary),
         )
         try:
-            # --- Stage A: Whisper Transcription (with checkpoint resume) ---
+            # --- Stage A: Whisper Transcription (with checkpoint / .ja.srt reuse) ---
             stage_a_file = (ckpt_dir / "stage_a.json") if ckpt_dir else None
             segments: List[Dict[str, Any]] = []
             detected_lang = ""
             jp_srt = ""
             t0 = time.time()
             resumed_stage_a = False
-            if stage_a_file is not None and stage_a_file.is_file():
+            if input_jp_srt:
+                parsed_segs = parse_srt_to_segments(input_jp_srt)
+                if not parsed_segs:
+                    raise RuntimeError("传入的原文 .ja.srt 未包含有效台词")
+                detected_lang = source_language if source_language not in ("", "auto") else "ja"
+                if detected_lang == "ja":
+                    parsed_segs = merge_fragmented_jp_segments(parsed_segs)
+                segments = parsed_segs
+                jp_srt = build_srt(segments, text_key="jp")
+                resumed_stage_a = True
+                log.info("[%s] Reused input .ja.srt: %d segments after merge/dedup (skipped Whisper)", job_id, len(segments))
+                self.update(
+                    job_id,
+                    status="transcribing",
+                    stage="复用原文 .ja.srt 缓存，跳过 Whisper 听写...",
+                    detected_language=detected_lang,
+                    whisper_sec=0.0,
+                    segments=len(segments),
+                    progress=49,
+                )
+            elif stage_a_file is not None and stage_a_file.is_file():
                 try:
                     sa = json.loads(stage_a_file.read_text(encoding="utf-8"))
                     saved_segs = sa.get("segments") or []
@@ -2374,7 +2435,7 @@ class SubWorkerHandler(BaseHTTPRequestHandler):
                 return
 
         job_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(meta.get("job_id") or "")) or uuid.uuid4().hex[:12]
-        audio_path = TMP_DIR / f"{job_id}.wav"
+        audio_path: Optional[Path] = TMP_DIR / f"{job_id}.wav"
 
         if "application/json" in content_type:
             raw = self.rfile.read(content_len)
@@ -2383,15 +2444,22 @@ class SubWorkerHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._send_json(400, {"ok": False, "error": f"invalid json: {exc}"})
                 return
-            meta.update({k: v for k, v in body.items() if k not in ("audio_b64", "audio_path")})
-            if body.get("audio_b64"):
+            meta.update({k: v for k, v in body.items() if k not in ("audio_b64", "audio_path", "jp_srt_text")})
+            if body.get("job_id"):
+                job_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(body.get("job_id"))) or job_id
+                audio_path = TMP_DIR / f"{job_id}.wav"
+            jp_srt_in = str(body.get("jp_srt_text") or "").strip()
+            if jp_srt_in:
+                meta["input_jp_srt"] = jp_srt_in
+                audio_path = None
+            elif body.get("audio_b64"):
                 audio_path.write_bytes(base64.b64decode(body["audio_b64"]))
             elif body.get("audio_path") and Path(body["audio_path"]).is_file():
                 import shutil
 
                 shutil.copy2(body["audio_path"], audio_path)
             else:
-                self._send_json(400, {"ok": False, "error": "missing audio_b64 or audio_path"})
+                self._send_json(400, {"ok": False, "error": "missing audio_b64, audio_path, or jp_srt_text"})
                 return
         else:
             remaining = content_len

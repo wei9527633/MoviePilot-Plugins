@@ -99,7 +99,7 @@ class EmbySubRefiner(_PluginBase):
     plugin_name = "精翻字幕助手"
     plugin_desc = "监听 Emby 收藏影片，自动 AI 听写精翻中字、补打角标、迁移目录并刷新 Emby。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png"
-    plugin_version = "1.5.0"
+    plugin_version = "1.5.1"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "embysubrefiner_"
@@ -130,6 +130,8 @@ class EmbySubRefiner(_PluginBase):
         self._vad_threshold = 0.0
         self._prefetch_audio = True
         self._enable_checkpoint = True
+        self._keep_ja_srt = True
+        self._reuse_ja_srt = False
         self._manual_paths = ""
         self._use_glossary = True
         self._custom_glossary = ""
@@ -171,6 +173,8 @@ class EmbySubRefiner(_PluginBase):
             self._vad_threshold = 0.0 if raw_vad in (None, "") else core.clamp_float(raw_vad, 0.0, 0.0, 0.9)
             self._prefetch_audio = bool(config.get("prefetch_audio", True))
             self._enable_checkpoint = bool(config.get("enable_checkpoint", True))
+            self._keep_ja_srt = bool(config.get("keep_ja_srt", True))
+            self._reuse_ja_srt = bool(config.get("reuse_ja_srt", False))
             self._manual_paths = str(config.get("manual_paths") or "")
             self._use_glossary = bool(config.get("use_glossary", True))
             self._custom_glossary = str(config.get("custom_glossary") or "")
@@ -344,6 +348,8 @@ class EmbySubRefiner(_PluginBase):
             "vad_threshold": 0.0,
             "prefetch_audio": True,
             "enable_checkpoint": True,
+            "keep_ja_srt": True,
+            "reuse_ja_srt": False,
             "use_glossary": True,
             "custom_glossary": "",
             "add_sub_badge": True,
@@ -1097,6 +1103,28 @@ class EmbySubRefiner(_PluginBase):
             shutil.rmtree(tmpdir, ignore_errors=True)
             return None
 
+    def _ja_cache_dir(self) -> Path:
+        d = self.get_data_path() / "ja_cache"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _find_cached_ja_srt(self, movie_dir: Path, stem: str, number: str = "") -> Optional[Path]:
+        candidates = [movie_dir / f"{stem}.ja.srt"]
+        try:
+            cache_dir = self._ja_cache_dir()
+            candidates.append(cache_dir / f"{stem}.ja.srt")
+            if number:
+                candidates.append(cache_dir / f"{number}.ja.srt")
+        except Exception:
+            pass
+        for cand in candidates:
+            try:
+                if cand.is_file() and cand.stat().st_size >= 64:
+                    return cand
+            except Exception:
+                continue
+        return None
+
     # --- Main single-job pipeline ---
     def _process_one_job(
         self,
@@ -1130,24 +1158,38 @@ class EmbySubRefiner(_PluginBase):
             nfo_path = movie_dir / f"{stem}.nfo"
             nfo_meta = core.parse_nfo_metadata(nfo_path)
 
-            # 1. Extract 16kHz mono WAV (or reuse prefetched WAV from pipeline)
+            # 1. Reuse cached .ja.srt OR extract 16kHz mono WAV (or reuse prefetched WAV)
+            cached_ja_text = ""
+            if self._reuse_ja_srt:
+                cached_ja_path = self._find_cached_ja_srt(movie_dir, stem, str(nfo_meta.get("number") or ""))
+                if cached_ja_path is not None:
+                    try:
+                        raw_ja = cached_ja_path.read_text(encoding="utf-8", errors="replace").strip()
+                        if raw_ja and "-->" in raw_ja:
+                            cached_ja_text = raw_ja
+                            logger.info(f"【EmbySubRefiner】命中 .ja.srt 缓存，跳过抽音与 Whisper: {cached_ja_path}")
+                    except Exception as exc:
+                        logger.warning(f"【EmbySubRefiner】读取 .ja.srt 缓存失败，将回退完整听写: {exc}")
+
             with tempfile.TemporaryDirectory(prefix="embysub_") as tmpdir:
-                if prefetched_wav is not None and prefetched_wav.is_file() and prefetched_wav.stat().st_size >= 1024:
-                    wav_path = prefetched_wav
-                    logger.info(f"【EmbySubRefiner】命中预抽音轨流水线，跳过抽音轨: {title}")
-                else:
-                    self._set_current_job(
-                        {
-                            "item_id": item_id,
-                            "title": title,
-                            "number": nfo_meta.get("number", ""),
-                            "stage": "ffmpeg 流式抽取音轨中...",
-                            "progress": 5,
-                            "whisper_model": whisper_model,
-                        }
-                    )
-                    wav_path = Path(tmpdir) / f"{uuid.uuid4().hex[:10]}.wav"
-                    self._extract_audio_wav(stream_src, wav_path)
+                wav_path: Optional[Path] = None
+                if not cached_ja_text:
+                    if prefetched_wav is not None and prefetched_wav.is_file() and prefetched_wav.stat().st_size >= 1024:
+                        wav_path = prefetched_wav
+                        logger.info(f"【EmbySubRefiner】命中预抽音轨流水线，跳过抽音轨: {title}")
+                    else:
+                        self._set_current_job(
+                            {
+                                "item_id": item_id,
+                                "title": title,
+                                "number": nfo_meta.get("number", ""),
+                                "stage": "ffmpeg 流式抽取音轨中...",
+                                "progress": 5,
+                                "whisper_model": whisper_model,
+                            }
+                        )
+                        wav_path = Path(tmpdir) / f"{uuid.uuid4().hex[:10]}.wav"
+                        self._extract_audio_wav(stream_src, wav_path)
 
                 # 2. Build dynamic glossary & submit to Mac Worker
                 glossary = core.build_job_glossary(
@@ -1174,29 +1216,47 @@ class EmbySubRefiner(_PluginBase):
                     "actors": nfo_meta.get("actors", []),
                     "glossary": glossary,
                 }
-                meta_b64 = base64.b64encode(json.dumps(meta_payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
                 submit_url = f"{self._worker_url}/jobs"
                 sess = _session_for_url(submit_url)
-                self._set_current_job(
-                    {
-                        "item_id": item_id,
-                        "title": title,
-                        "number": nfo_meta.get("number", ""),
-                        "stage": "上传音轨至 Mac Worker...",
-                        "progress": 10,
-                        "whisper_model": whisper_model,
-                    }
-                )
-                with open(wav_path, "rb") as wf:
+                if cached_ja_text:
+                    self._set_current_job(
+                        {
+                            "item_id": item_id,
+                            "title": title,
+                            "number": nfo_meta.get("number", ""),
+                            "stage": "复用 .ja.srt 缓存，提交仅重翻中文...",
+                            "progress": 10,
+                            "whisper_model": whisper_model,
+                        }
+                    )
                     resp = sess.post(
                         submit_url,
-                        data=wf,
-                        headers={
-                            "Content-Type": "application/octet-stream",
-                            "X-Job-Meta": meta_b64,
-                        },
-                        timeout=300,
+                        json={**meta_payload, "jp_srt_text": cached_ja_text},
+                        timeout=60,
                     )
+                else:
+                    meta_b64 = base64.b64encode(json.dumps(meta_payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
+                    self._set_current_job(
+                        {
+                            "item_id": item_id,
+                            "title": title,
+                            "number": nfo_meta.get("number", ""),
+                            "stage": "上传音轨至 Mac Worker...",
+                            "progress": 10,
+                            "whisper_model": whisper_model,
+                        }
+                    )
+                    assert wav_path is not None
+                    with open(wav_path, "rb") as wf:
+                        resp = sess.post(
+                            submit_url,
+                            data=wf,
+                            headers={
+                                "Content-Type": "application/octet-stream",
+                                "X-Job-Meta": meta_b64,
+                            },
+                            timeout=300,
+                        )
                 if resp.status_code not in (200, 202):
                     raise RuntimeError(f"Worker 提交失败: HTTP {resp.status_code} {resp.text[:200]}")
 
@@ -1257,6 +1317,15 @@ class EmbySubRefiner(_PluginBase):
                 bak = movie_dir / f"{stem}.chs.srt.bak"
                 shutil.copy2(local_srt, bak)
             local_srt.write_text(srt_text, encoding="utf-8")
+
+            # Save source .ja.srt into plugin local cache only (do not pollute Emby library or 115)
+            ja_srt_text = str(worker_result.get("jp_srt_text") or "").strip()
+            if self._keep_ja_srt and ja_srt_text and "-->" in ja_srt_text:
+                try:
+                    cache_file = self._ja_cache_dir() / f"{stem}.ja.srt"
+                    cache_file.write_text(ja_srt_text + ("\n" if not ja_srt_text.endswith("\n") else ""), encoding="utf-8")
+                except Exception as exc:
+                    logger.warning(f"【EmbySubRefiner】保存 .ja.srt 缓存失败: {exc}")
 
             updated_files: List[Path] = [local_srt]
             if self._add_sub_badge:

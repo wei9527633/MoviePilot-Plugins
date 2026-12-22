@@ -764,6 +764,40 @@ class TestEmbySubRefinerCore(unittest.TestCase):
 
         _walk(form)
         self.assertNotIn(4, md_vals, f"Found non-uniform md=4 column in form: {md_vals}")
+        import json
+
+        form_str = json.dumps(form, ensure_ascii=False)
+        self.assertIn("keep_ja_srt", form_str)
+        self.assertIn("reuse_ja_srt", form_str)
+
+    def test_v151_parse_srt_and_reuse_ja_cache(self):
+        import importlib.util
+
+        ws_path = REPO_ROOT / "tools" / "emby-sub-worker" / "worker_server.py"
+        ws_spec = importlib.util.spec_from_file_location("worker_server_v151", ws_path)
+        ws = importlib.util.module_from_spec(ws_spec)
+        ws_spec.loader.exec_module(ws)
+
+        sample_srt = (
+            "1\n00:00:01,250 --> 00:00:03,500\n中3の冬、中3の冬\n\n"
+            "2\n00:00:05.000 --> 00:00:07.200\nこんにちは\n世界\n"
+        )
+        segs = ws.parse_srt_to_segments(sample_srt)
+        self.assertEqual(len(segs), 2)
+        self.assertAlmostEqual(segs[0]["start"], 1.25)
+        self.assertAlmostEqual(segs[0]["end"], 3.5)
+        self.assertEqual(segs[0]["jp"], "中3の冬、中3の冬")
+        self.assertEqual(segs[1]["jp"], "こんにちは 世界")
+
+        # Cleanup empty audio path must be a safe no-op
+        ws.WorkerState._cleanup_audio("")
+
+        # Verify health advertises retranslate_from_srt_supported and enqueue stores input_jp_srt
+        st = ws.WorkerState()
+        self.assertTrue(st.health().get("retranslate_from_srt_supported"))
+        st.enqueue("job_reuse_1", None, {"input_jp_srt": sample_srt, "source_language": "ja"})
+        self.assertEqual(st.jobs["job_reuse_1"]["audio_path"], "")
+        self.assertEqual(st.jobs["job_reuse_1"]["input_jp_srt"], sample_srt.strip())
 
 
 if __name__ == "__main__":
