@@ -136,6 +136,85 @@ def probe_video_duration_sec(video_path: Optional[Path]) -> Optional[float]:
     return None
 
 
+_GENERIC_TITLE_STOPWORDS = {
+    "无码破解", "有码中字", "中文字幕", "高清无码", "更多资源", "永久地址",
+    "原色花堂", "最新地址", "完整版", "未删减", "特典映像", "限定版",
+    "特别版", "纪念作", "引退作", "出道作", "第一次", "小时精选",
+}
+
+
+def _verify_opaque_sub_content(text: str, number: str, meta: Optional[Any] = None) -> bool:
+    """Verify an opaque-named (hex hash) subtitle truly belongs to the target JAV title.
+
+    Requires at least one strong content signal in the subtitle header/body:
+      1) Exact JAV number appears in the subtitle text;
+      2) An actor name (>= 3 chars, ZH or JP) appears in the subtitle text;
+      3) Title keywords (>= 4-char CJK span, or >= 2 distinct >= 3-char spans) appear in header dialogue.
+    """
+    if not text:
+        return False
+    raw_head = text[:12000]
+    simp_head = to_simplified(raw_head)
+
+    # 1. Exact JAV number in subtitle content
+    if number and (_number_matches_text(number, raw_head) or _number_matches_text(number, simp_head)):
+        return True
+
+    if meta is None:
+        return False
+
+    # 2. Actor name (>= 3 chars to avoid 2-char collisions)
+    for actor in (getattr(meta, "actors", None) or []):
+        nm = (actor if isinstance(actor, str) else getattr(actor, "name", "") or "").strip()
+        if not nm:
+            continue
+        nm_simp = to_simplified(nm)
+        for cand in (nm, nm_simp):
+            if len(cand) >= 3 and (cand in raw_head or cand in simp_head):
+                return True
+
+    # 3. Title keyword match inside first 30 dialogue lines
+    dlg_lines = [
+        ln.strip()
+        for ln in simp_head.splitlines()
+        if ln.strip()
+        and not ln.strip().isdigit()
+        and "-->" not in ln
+        and not ln.startswith(("Dialogue:", "[Script", "Format:", "Style:", "Title:", ";"))
+    ]
+    head_txt = " ".join(dlg_lines[:30])
+    if not head_txt:
+        return False
+
+    titles = [
+        to_simplified(str(getattr(meta, k, "") or ""))
+        for k in ("title_zh", "title", "original_title")
+    ]
+    seen_kw: set[str] = set()
+    kw3: List[str] = []
+    for t in titles:
+        if not t:
+            continue
+        for seg in re.findall(r"[\u4e00-\u9fff]{3,}", t):
+            if seg in _GENERIC_TITLE_STOPWORDS:
+                continue
+            if len(seg) >= 4 and seg in head_txt:
+                return True
+            if seg not in seen_kw:
+                seen_kw.add(seg)
+                kw3.append(seg)
+            # Also slide 4-char substrings for long concatenated Chinese titles
+            if len(seg) >= 5:
+                for i in range(0, len(seg) - 3):
+                    sub = seg[i : i + 4]
+                    if sub not in _GENERIC_TITLE_STOPWORDS and sub in head_txt:
+                        return True
+    hit_kw3 = sum(1 for k in kw3 if k in head_txt)
+    if hit_kw3 >= 2:
+        return True
+    return False
+
+
 def _score_candidate(
     parsed: Optional[ParsedFile],
     metrics: Dict[str, Any],
@@ -736,6 +815,7 @@ class SubtitleFinder:
         number: str,
         parsed: Optional[ParsedFile] = None,
         expected_duration_sec: Optional[float] = None,
+        meta: Optional[Any] = None,
     ) -> Optional[Tuple[float, SubtitleResult]]:
         if not self.enable_thunder:
             return None
@@ -793,7 +873,8 @@ class SubtitleFinder:
                 is_hex = bool(re.fullmatch(r"[0-9a-f]{24,64}\.[a-z0-9]+", low_name))
                 return (has_num, is_zh, not is_hex, int(it.get("duration") or 0) > 0, float(it.get("score") or 0))
 
-            filtered: List[dict] = []
+            named_filtered: List[dict] = []
+            hex_candidates: List[dict] = []
             seen_urls = set()
             for it in sorted([x for x in items if isinstance(x, dict) and x.get("url")], key=pre_rank, reverse=True):
                 u = it["url"]
@@ -801,16 +882,20 @@ class SubtitleFinder:
                     continue
                 sname = (it.get("name") or "").strip()
                 is_hex = bool(re.fullmatch(r"[0-9a-f]{24,64}\.[a-z0-9]+", sname.lower()))
-                # Strictly require explicit human filename matching target JAV number on fuzzy ?name= search
-                # (opaque hex CID names or empty names frequently return unrelated movies/TV subs).
-                if not sname or is_hex or not _number_matches_text(number, sname):
+                if not sname:
                     continue
                 seen_urls.add(u)
-                filtered.append(it)
+                if is_hex:
+                    if len(hex_candidates) < 3:
+                        hex_candidates.append(it)
+                    continue
+                if not _number_matches_text(number, sname):
+                    continue
+                named_filtered.append(it)
 
-            best: Optional[Tuple[float, str, str, bool]] = None
+            best: Optional[Tuple[float, str, str, bool, str]] = None
             quick_stop = 65.0 if expected_duration_sec else 55.0
-            for it in filtered[:4]:
+            for it in named_filtered[:4]:
                 try:
                     sr = requests.get(it["url"], proxies=self.proxies, timeout=8)
                     if sr.status_code != 200 or len(sr.content) < 200:
@@ -827,22 +912,51 @@ class SubtitleFinder:
                     if metrics.get("is_chinese"):
                         sc = _score_candidate(parsed, metrics, sname, expected_duration_sec, source_bonus=bonus)
                         if sc is not None and (best is None or sc > best[0]):
-                            best = (sc, to_simplified(text), ext, False)
+                            best = (sc, to_simplified(text), ext, False, "thunder")
                             if sc >= quick_stop:
                                 break
                     elif self.translate_foreign_sub and self.translator and ext == ".srt":
                         sc = _score_candidate(parsed, metrics, sname, expected_duration_sec, source_bonus=bonus - 10.0)
                         if sc is not None and (best is None or sc > best[0]):
-                            best = (sc, text, ext, True)
+                            best = (sc, text, ext, True, "thunder_translated")
                 except Exception:
                     continue
 
+            # Content-verified fallback for opaque hex-named Thunder candidates when no named match exists
+            if best is None and hex_candidates:
+                for it in hex_candidates:
+                    try:
+                        sr = requests.get(it["url"], proxies=self.proxies, timeout=8)
+                        if sr.status_code != 200 or len(sr.content) < 200:
+                            continue
+                        text = _decode_bytes_to_utf8(sr.content)
+                        if "-->" not in text and "[Script Info]" not in text:
+                            continue
+                        ext = "." + (it.get("ext") or "srt").lower().lstrip(".")
+                        if ext not in SUB_EXTS:
+                            ext = ".ass" if "[Script Info]" in text else ".srt"
+                        metrics = _extract_sub_metrics(text, ext)
+                        if not metrics.get("is_valid") or not metrics.get("is_chinese"):
+                            continue
+                        last_sec = float(metrics.get("last_sec") or 0.0)
+                        if expected_duration_sec and expected_duration_sec >= 1800 and last_sec > 0:
+                            ratio = last_sec / expected_duration_sec
+                            if ratio < 0.75 or ratio > 1.20:
+                                continue
+                        if not _verify_opaque_sub_content(text, number, meta=meta):
+                            continue
+                        sc = _score_candidate(parsed, metrics, "", expected_duration_sec, source_bonus=-5.0)
+                        if sc is not None and (best is None or sc > best[0]):
+                            best = (sc, to_simplified(text), ext, False, "thunder_verified")
+                    except Exception:
+                        continue
+
             if best:
-                sc, text, ext, need_trans = best
+                sc, text, ext, need_trans, src_tag = best
                 if need_trans and self.translator:
                     zh_text = self.translator.translate_srt_blocks(text)
-                    return sc, self._save_subtitle(out_dir, stem, zh_text, ".srt", "chs", "thunder_translated", translated=True)
-                return sc, self._save_subtitle(out_dir, stem, text, ext, "chs", "thunder")
+                    return sc, self._save_subtitle(out_dir, stem, zh_text, ".srt", "chs", src_tag, translated=True)
+                return sc, self._save_subtitle(out_dir, stem, text, ext, "chs", src_tag)
         except Exception:
             return None
         return None
@@ -1116,6 +1230,7 @@ class SubtitleFinder:
         expected_duration_sec: Optional[float] = None,
         skip_online_if_subbed: Optional[bool] = None,
         enable_ffsubsync: Optional[bool] = None,
+        meta: Optional[Any] = None,
     ) -> Optional[SubtitleResult]:
         if expected_duration_sec is None and source_video:
             expected_duration_sec = probe_video_duration_sec(source_video)
@@ -1150,7 +1265,7 @@ class SubtitleFinder:
         # 4. Query online sources and pick the highest-scoring candidate
         best_online: Optional[Tuple[float, SubtitleResult]] = None
         for fetcher in (
-            lambda: self._from_thunder(source_video, out_dir, stem, parsed.number, parsed=parsed, expected_duration_sec=expected_duration_sec),
+            lambda: self._from_thunder(source_video, out_dir, stem, parsed.number, parsed=parsed, expected_duration_sec=expected_duration_sec, meta=meta),
             lambda: self._from_subtitlecat(out_dir, stem, parsed.number, parsed=parsed, expected_duration_sec=expected_duration_sec),
             lambda: self._from_opensubtitles(out_dir, stem, parsed.number, parsed=parsed, expected_duration_sec=expected_duration_sec),
             lambda: self._from_subdl(out_dir, stem, parsed.number, parsed=parsed, expected_duration_sec=expected_duration_sec),

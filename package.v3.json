@@ -3,7 +3,7 @@
     "name": "番号刮削助手",
     "description": "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。",
     "labels": "媒体库,刮削,整理,115,Emby",
-    "version": "1.5.4",
+    "version": "1.5.5",
     "icon": "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png",
     "author": "wei9527633",
     "level": 1,
@@ -11,6 +11,7 @@
     "v3": true,
     "system_version": ">=3.0.0,<4",
     "history": {
+      "v1.5.5": "新增迅雷哈希名字幕「内容验证兜底」（subtitles.py）：当 ?name= 搜索无严格带番号名候选时，仅对满足「无乱码 + 时长落在片长 0.75–1.20 倍 + 正文命中本片番号 / >=3 字女优名 / 片名关键词」的哈希名中字放行（标记为 thunder_verified），既兼顾命中率又有效拦死错片。",
       "v1.5.4": "升级字幕筛选严格门禁（subtitles.py），根治迅雷模糊盲配错片与乱码问题：1) 迅雷 ?name= 模糊查询彻底拒绝纯十六进制哈希名与空名，必须文件名明确命中目标番号（保留本地 CID 精确查询不变）；2) 收紧字幕时长校验比值至 0.65–1.25 并拦截超短预告/广告字幕（<10 分钟）；3) 新增 UTF-8 替换字符（U+FFFD）乱码检测并直接拒收。",
       "v1.5.3": "增强脏文件名番号解析能力（parser.py）：1) 修复 wnz-237.www.98t.la@ 类域名正则误吞前缀番号问题并剥离 www998Tla@ 错别字广告前缀；2) 支持 h_067natr00368（归一化 NATR-368）、8位紧凑前导日期（20120405NFDM-242）、双连字符（1FSTU--036）、hhb/hmb 黏连（mida-439hhb_60fps）、3段版本号与中文标题数字黏连（DVAJ-7590.11.2 / SSIS-47210种变化 / RBD-6819中字）；3) STANDARD_RE 扩展至 2-8 位字母前缀（支持 MURIKURI-015 等），并增强 DMM_CID_RE / SHORT_CID_RE（支持 29axaw00004re01 / 13scd13 / 13skd01）。",
       "v1.5.2": "修复 v1.5.1 中 use_pipeline 初始化顺序导致的 UnboundLocalError，确保双线程 1-item 预取流水线正常启动。",
