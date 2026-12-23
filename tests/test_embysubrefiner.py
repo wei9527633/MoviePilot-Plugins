@@ -1154,8 +1154,9 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         sys_p, _ = ws.build_translation_prompts(["テスト"], [], [], [], source_lang="ja")
         self.assertIn("全角", sys_p)
         self.assertIn("翻译腔", sys_p)
-        self.assertIn("ちょっと待って、ちょっと待って -> 等一下", sys_p)
-        self.assertIn("なんだか不思議な感じですね -> 总觉得挺不可思议的", sys_p)
+        self.assertIn("ちょっと待って、ちょっと待って、ダメだってば！ -> 等等，别这样啦！", sys_p)
+        self.assertIn("なんかすごく恥ずかしい感じするんだけど -> 哎呀，总觉得好害羞啊", sys_p)
+        self.assertIn("そんなに見つめられたら、なんか変な気分になっちゃうよ -> 你这么盯着我看，我都快把持不住了", sys_p)
 
 
 if __name__ == "__main__":
