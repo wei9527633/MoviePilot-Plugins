@@ -958,6 +958,32 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         self.assertFalse(ok_r26)
         self.assertTrue(msg_r26.startswith("high_repeat"))
 
+        # 7) v1.5.2+: tone-stripped cross-line dedup, ellipsis split, and new GVG-819 gloss entries
+        tone_dups = [
+            {"start": 13.0, "end": 15.0, "jp": "中3", "zh": "诶诶——，初三的冬天，来"},
+            {"start": 16.0, "end": 18.0, "jp": "中3", "zh": "初三的冬天"},
+            {"start": 19.0, "end": 21.0, "jp": "中3", "zh": "来，初三的冬天"},
+            {"start": 22.0, "end": 24.0, "jp": "中3", "zh": "嗯，初三的冬天，嗯"},
+            {"start": 25.0, "end": 27.0, "jp": "中3", "zh": "初三的冬天，嗯"},
+        ]
+        pp_tone = ws.postprocess_zh_segments(tone_dups)
+        self.assertEqual(len(pp_tone), 2)
+        self.assertEqual(pp_tone[0]["zh"], "诶诶——，初三的冬天，来")
+
+        ellipsis_seg = [
+            {
+                "start": 10.0,
+                "end": 25.0,
+                "jp": "long",
+                "zh": "你……从手指上传来的一股鼻息……传达给人类……我们选择了这样做……最喜欢了……我也最喜欢了……",
+            }
+        ]
+        split_el = ws._split_overlong_zh_segments(ellipsis_seg, max_chars=32)
+        self.assertGreaterEqual(len(split_el), 2)
+        self.assertEqual(gloss.get("アナルデリバリー"), "肛门快递")
+        self.assertEqual(gloss.get("アナルお菓子します"), "把肛门借给您")
+        self.assertEqual(gloss.get("おちんちゃん"), "肉棒")
+
 
 if __name__ == "__main__":
     unittest.main()

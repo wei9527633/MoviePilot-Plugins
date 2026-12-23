@@ -615,8 +615,10 @@ def run_whispercpp_worker(
             retries: List[Tuple[str, Dict[str, Any]]] = []
             if reason.startswith("low_yield"):
                 low_p = dict(base_params)
-                low_p["no_speech_thold"] = 0.90
-                low_p["logprob_thold"] = -1.5
+                low_p.pop("beam_search", None)
+                low_p["greedy"] = {"best_of": 1}
+                low_p["no_speech_thold"] = 0.95
+                low_p["logprob_thold"] = -2.0
                 low_p["temperature"] = 0.2
                 low_p["temperature_inc"] = 0.2
                 retries.append(("relax_no_speech", low_p))
@@ -793,6 +795,9 @@ BUILTIN_SPOKEN_GLOSSARY: List[Tuple[str, str, str]] = [
     ("男の娘", "伪娘", ""),
     ("おとこの娘", "伪娘", ""),
     ("ケツマンコ", "屁眼", "肛交语境"),
+    ("アナルデリバリー", "肛门快递", "统一译法，避免派送/外卖漂移"),
+    ("アナルお菓子します", "把肛门借给您", "Whisper常将お貸しします误听为お菓子します"),
+    ("おちんちゃん", "肉棒", "Whisper常将おちんちん误听为おちんちゃん"),
 ]
 
 
@@ -1058,7 +1063,24 @@ def translate_segments_with_cache(
     return segments, cache_hits
 
 
-_ZH_SENT_SPLIT_RE = re.compile(r"(?<=[。！？!?])")
+_ZH_SENT_SPLIT_RE = re.compile(r"(?<=[。！？!?…])")
+_ZH_TONE_EDGE_RE = re.compile(
+    r"^(?:诶诶|哎呀|那个|就是|嗯|啊|哦|诶|来|喂|嘛|呐|嘿|哇)+|(?:嗯|啊|哦|诶|来|呢|吧|呀|嘛|哇)+$"
+)
+
+
+_ZH_DEDUP_PUNCT_RE = re.compile(r"[\s。、，,!！?？…—―～~·\-]+")
+
+
+def _zh_dedup_core_key(zh: str) -> str:
+    """Strip punctuation and outer light interjections purely for cross-line duplicate comparison."""
+    s = _ZH_DEDUP_PUNCT_RE.sub("", _STRIP_PUNCT_RE.sub("", str(zh or "")))
+    for _ in range(3):
+        ns = _ZH_TONE_EDGE_RE.sub("", s)
+        if ns == s or not ns:
+            break
+        s = ns
+    return s
 
 
 def _split_overlong_zh_segments(
@@ -1069,7 +1091,7 @@ def _split_overlong_zh_segments(
     out: List[Dict[str, Any]] = []
     for seg in segments:
         zh = str(seg.get("zh") or "").strip()
-        if len(zh) <= max_chars or not re.search(r"[。！？!?]", zh):
+        if len(zh) <= max_chars or not re.search(r"[。！？!?…]", zh):
             out.append(seg)
             continue
         raw_parts = [p.strip() for p in _ZH_SENT_SPLIT_RE.split(zh) if p.strip()]
@@ -1132,10 +1154,15 @@ def postprocess_zh_segments(
             continue
         cur_start = float(seg.get("start", 0.0))
         near_prev = (cur_start - prev_start) <= 5.0
+        core_key = _zh_dedup_core_key(zh)
+        same_as_prev = (norm == prev_norm) or (
+            near_prev and core_key and len(core_key) <= 10 and core_key == _zh_dedup_core_key(prev_norm)
+        )
         max_extra = 1 if (len(norm) <= 3 or near_prev) else 2
-        if norm == prev_norm:
+        if same_as_prev:
             repeat_cnt += 1
             if repeat_cnt > max_extra:
+                prev_start = cur_start
                 continue
         else:
             prev_norm = norm
