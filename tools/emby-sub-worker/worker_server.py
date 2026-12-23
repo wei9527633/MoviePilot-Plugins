@@ -478,6 +478,136 @@ def evaluate_chunk_health(
     return True, "ok", score
 
 
+def resolve_firered_vad_onnx() -> Optional[Path]:
+    """Locate optional FireRedVAD ONNX model without adding hard runtime dependencies."""
+    cands: List[Path] = []
+    env_p = os.environ.get("FIRERED_VAD_ONNX", "").strip()
+    if env_p:
+        cands.append(Path(env_p))
+    cands.append(BASE_DIR / "models" / "fire_red_vad.onnx")
+    if WHISPER_CPP_MODELS_DIR:
+        cands.append(Path(WHISPER_CPP_MODELS_DIR).parent / "vad" / "fire_red_vad.onnx")
+    for p in cands:
+        if p.is_file():
+            return p
+    return None
+
+
+def _build_mel_filterbank_numpy(sr: int = 16000, n_fft: int = 512, n_mels: int = 80, f_low: float = 20.0, f_high: float = 0.0) -> Any:
+    import numpy as np
+
+    if f_high <= 0.0:
+        f_high = sr / 2.0
+    else:
+        f_high = min(f_high, sr / 2.0)
+
+    def _hz_to_mel(f: float) -> float:
+        return 1127.0 * math.log1p(f / 700.0)
+
+    def _mel_to_hz(m: float) -> float:
+        return 700.0 * (math.exp(m / 1127.0) - 1.0)
+
+    n_bins = n_fft // 2 + 1
+    fft_freqs = np.linspace(0.0, sr / 2.0, n_bins, dtype=np.float32)
+    mel_low = _hz_to_mel(f_low)
+    mel_high = _hz_to_mel(f_high)
+    mel_pts = np.linspace(mel_low, mel_high, n_mels + 2, dtype=np.float32)
+    hz_pts = np.array([_mel_to_hz(float(m)) for m in mel_pts], dtype=np.float32)
+    fb = np.zeros((n_mels, n_bins), dtype=np.float32)
+    for m in range(n_mels):
+        left, center, right = hz_pts[m], hz_pts[m + 1], hz_pts[m + 2]
+        if center > left:
+            up = (fft_freqs - left) / (center - left)
+            fb[m] = np.where((fft_freqs >= left) & (fft_freqs <= center), up, fb[m])
+        if right > center:
+            down = (right - fft_freqs) / (right - center)
+            fb[m] = np.where((fft_freqs >= center) & (fft_freqs <= right), down, fb[m])
+    return fb
+
+
+def _extract_kaldi_fbank_numpy(audio_f32: Any, sr: int = 16000, feat_dim: int = 80) -> Any:
+    """Pure-numpy Kaldi-compatible 80-bin log-Mel fbank (no kaldi_native_fbank needed)."""
+    import numpy as np
+
+    pcm = np.asarray(audio_f32, dtype=np.float32).reshape(-1) * 32768.0
+    frame_len = int(round(sr * 0.025))  # 400
+    frame_shift = int(round(sr * 0.010))  # 160
+    if len(pcm) < frame_len:
+        return np.zeros((0, feat_dim), dtype=np.float32)
+    n_frames = 1 + (len(pcm) - frame_len) // frame_shift
+    strides = (pcm.strides[0] * frame_shift, pcm.strides[0])
+    frames = np.lib.stride_tricks.as_strided(pcm, shape=(n_frames, frame_len), strides=strides).copy()
+    frames -= frames.mean(axis=1, keepdims=True)
+    # Pre-emphasis 0.97 matching Kaldi default
+    frames[:, 1:] -= 0.97 * frames[:, :-1]
+    frames[:, 0] *= 1.0 - 0.97
+    # Povey window: hanning^0.85
+    win = np.power(0.5 - 0.5 * np.cos(2.0 * np.pi * np.arange(frame_len, dtype=np.float32) / (frame_len - 1)), 0.85)
+    frames *= win[None, :]
+    n_fft = 512
+    spec = np.fft.rfft(frames, n=n_fft, axis=1)
+    power = (spec.real * spec.real + spec.imag * spec.imag).astype(np.float32)
+    fb = _build_mel_filterbank_numpy(sr=sr, n_fft=n_fft, n_mels=feat_dim, f_low=20.0, f_high=0.0)
+    mel = np.matmul(power, fb.T)
+    mel = np.maximum(mel, np.finfo(np.float32).eps)
+    return np.log(mel).astype(np.float32)
+
+
+class _FireRedVadGate:
+    """Lazy streaming ONNX FireRedVAD gate used ONLY when a chunk fails health check."""
+
+    def __init__(self, onnx_path: Path) -> None:
+        import numpy as np
+        import onnxruntime as ort
+
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = 2
+        so.inter_op_num_threads = 1
+        self._sess = ort.InferenceSession(str(onnx_path), so, providers=["CPUExecutionProvider"])
+        meta = self._sess.get_modelmeta().custom_metadata_map
+        self._sr = int(meta.get("sample_rate", "16000"))
+        self._feat_dim = int(meta.get("feat_dim", "80"))
+        self._num_caches = int(meta.get("num_caches", "8"))
+        self._cache_channels = int(meta.get("cache_channels", "128"))
+        self._cache_length = int(meta.get("cache_length", "19"))
+        self._neg_mean = np.array([float(x) for x in meta["neg_mean"].split(",")], dtype=np.float32)
+        self._inv_stddev = np.array([float(x) for x in meta["inv_stddev"].split(",")], dtype=np.float32)
+
+    def detect_probs(self, audio_f32: Any) -> Any:
+        import numpy as np
+
+        feats = _extract_kaldi_fbank_numpy(audio_f32, sr=self._sr, feat_dim=self._feat_dim)
+        if len(feats) == 0:
+            return np.zeros((0,), dtype=np.float32)
+        feats = (feats + self._neg_mean) * self._inv_stddev
+        caches = np.zeros((self._num_caches, 1, self._cache_channels, self._cache_length), dtype=np.float32)
+        probs = np.zeros((len(feats),), dtype=np.float32)
+        for i in range(len(feats)):
+            feat_in = feats[i : i + 1][None, :, :]
+            out_p, caches = self._sess.run(None, {"feat": feat_in, "caches_in": caches})
+            probs[i] = float(out_p[0, 0, 0])
+        return probs
+
+    def speech_ratio(self, audio_f32: Any, threshold: float = 0.40) -> float:
+        import numpy as np
+
+        probs = self.detect_probs(audio_f32)
+        if len(probs) == 0:
+            return 0.0
+        return float(np.mean(probs >= threshold))
+
+
+def should_skip_retry_by_vad(reason: str, vad_speech: Optional[float], base_dropped: float) -> bool:
+    """Skip pointless retries on chunks dominated by non-speech noise/breathing."""
+    if vad_speech is None:
+        return False
+    if reason.startswith("low_yield") and vad_speech < 0.08:
+        return True
+    if reason.startswith("high_repeat") and vad_speech < 0.12 and base_dropped >= 0.72:
+        return True
+    return False
+
+
 def _whispercpp_chunk_emit(obj: Dict[str, Any]) -> None:
     print(json.dumps(obj, ensure_ascii=False), flush=True)
 
@@ -656,6 +786,28 @@ def run_whispercpp_worker(
                     _whispercpp_chunk_emit({"type": "seg", **sg})
                 return 0
 
+    vad_gate: Optional[Any] = None
+    vad_gate_attempted = False
+
+    def _get_vad_speech_ratio(seg_audio: Any) -> Optional[float]:
+        nonlocal vad_gate, vad_gate_attempted
+        if not vad_gate_attempted:
+            vad_gate_attempted = True
+            onnx_p = resolve_firered_vad_onnx()
+            if onnx_p is not None:
+                try:
+                    vad_gate = _FireRedVadGate(onnx_p)
+                except Exception as exc:
+                    _whispercpp_chunk_emit({"type": "warn", "index": 0, "message": f"FireRedVAD load failed: {exc}"})
+                    vad_gate = None
+        if vad_gate is None:
+            return None
+        try:
+            return vad_gate.speech_ratio(seg_audio, threshold=0.40)
+        except Exception as exc:
+            _whispercpp_chunk_emit({"type": "warn", "index": 0, "message": f"FireRedVAD inference failed: {exc}"})
+            return None
+
     for idx in range(start_chunk_idx, len(chunk_ranges)):
         s_idx, e_idx = chunk_ranges[idx]
         offset_sec = s_idx / float(sr)
@@ -680,8 +832,21 @@ def run_whispercpp_worker(
         chosen_mode = "primary"
 
         if not healthy:
+            if reason.startswith("low_yield") or reason.startswith("high_repeat"):
+                vad_speech = _get_vad_speech_ratio(chunk_audio)
+                if should_skip_retry_by_vad(reason, vad_speech, base_dropped):
+                    _whispercpp_chunk_emit(
+                        {
+                            "type": "vad_skip_retry",
+                            "index": idx + 1,
+                            "total": len(chunk_ranges),
+                            "reason": reason,
+                            "vad_speech": round(float(vad_speech or 0.0), 3),
+                        }
+                    )
+                    healthy = True  # preserve primary without wasting retry compute
             retries: List[Tuple[str, Dict[str, Any]]] = []
-            if reason.startswith("low_yield"):
+            if not healthy and reason.startswith("low_yield"):
                 low_p = dict(base_params)
                 low_p.pop("beam_search", None)
                 low_p["greedy"] = {"best_of": 1}
@@ -690,7 +855,7 @@ def run_whispercpp_worker(
                 low_p["temperature"] = 0.2
                 low_p["temperature_inc"] = 0.2
                 retries.append(("relax_no_speech", low_p))
-            else:
+            elif not healthy:
                 rep_p = dict(base_params)
                 rep_p.pop("beam_search", None)
                 rep_p["greedy"] = {"best_of": 5}
@@ -1154,30 +1319,60 @@ def _zh_dedup_core_key(zh: str) -> str:
     return s
 
 
+def _group_parts_balanced(parts: List[str], max_chars: int) -> List[str]:
+    """Greedily pack adjacent clauses into chunks staying <= max_chars where possible."""
+    chunks: List[str] = []
+    for p in parts:
+        if not chunks:
+            chunks.append(p)
+        elif len(chunks[-1]) + len(p) <= max_chars:
+            chunks[-1] = chunks[-1] + p
+        else:
+            chunks.append(p)
+    return chunks
+
+
+_ZH_COMMA_SPLIT_RE = re.compile(r"(?<=[，,、])")
+
+
 def _split_overlong_zh_segments(
     segments: List[Dict[str, Any]],
     max_chars: int = 32,
 ) -> List[Dict[str, Any]]:
-    """Split overlong translated subtitles (>max_chars) on sentence-end punctuation with proportional timing."""
+    """Split overlong translated subtitles (>max_chars) on sentence-end punctuation, falling back to commas."""
     out: List[Dict[str, Any]] = []
     for seg in segments:
         zh = str(seg.get("zh") or "").strip()
-        if len(zh) <= max_chars or not re.search(r"[。！？!?…]", zh):
+        if len(zh) <= max_chars:
             out.append(seg)
             continue
-        raw_parts = [p.strip() for p in _ZH_SENT_SPLIT_RE.split(zh) if p.strip()]
-        if len(raw_parts) < 2:
-            out.append(seg)
-            continue
-        # Greedily group short adjacent sentences so each chunk stays <= max_chars where possible
+
+        # Level 1: split on sentence-end punctuation
         chunks: List[str] = []
-        for p in raw_parts:
-            if not chunks:
-                chunks.append(p)
-            elif len(chunks[-1]) + len(p) <= max_chars:
-                chunks[-1] = chunks[-1] + p
-            else:
-                chunks.append(p)
+        if re.search(r"[。！？!?…]", zh):
+            raw_parts = [p.strip() for p in _ZH_SENT_SPLIT_RE.split(zh) if p.strip()]
+            if len(raw_parts) >= 2:
+                chunks = _group_parts_balanced(raw_parts, max_chars)
+        if not chunks:
+            chunks = [zh]
+
+        # Level 2 fallback: split any remaining >max_chars chunk on commas
+        refined: List[str] = []
+        did_comma_split = False
+        for c in chunks:
+            if len(c) > max_chars and re.search(r"[，,、]", c):
+                c_parts = [p.strip() for p in _ZH_COMMA_SPLIT_RE.split(c) if p.strip()]
+                if len(c_parts) >= 2:
+                    sub_chunks = _group_parts_balanced(c_parts, max_chars)
+                    if len(sub_chunks) >= 2:
+                        did_comma_split = True
+                        refined.extend(sc.rstrip("，,、") if idx < len(sub_chunks) - 1 else sc for idx, sc in enumerate(sub_chunks))
+                        continue
+            refined.append(c)
+        chunks = [c.strip() for c in refined if c.strip()]
+        if len(chunks) < 2 and not did_comma_split:
+            out.append(seg)
+            continue
         if len(chunks) < 2:
             out.append(seg)
             continue
@@ -1236,11 +1431,19 @@ def postprocess_zh_segments(
         if not norm:
             continue
         cur_start = float(item.get("start", 0.0))
-        near_prev = (cur_start - prev_start) <= 5.0
+        gap_prev = cur_start - prev_start
+        near_prev = gap_prev <= 5.0
         core_key = _zh_dedup_core_key(zh)
-        same_as_prev = (norm == prev_norm) or (
+        same_core = bool(
             near_prev and core_key and len(core_key) <= 10 and core_key == _zh_dedup_core_key(prev_norm)
         )
+        same_as_prev = (norm == prev_norm) or same_core
+        # Tighten 4+ char near-identical echoes within 3.5s to a single clean line (extending its end slightly)
+        if same_as_prev and len(core_key) >= 4 and gap_prev <= 3.5 and cleaned:
+            cur_end = float(item.get("end", cur_start))
+            cleaned[-1]["end"] = max(float(cleaned[-1].get("end", prev_start)), min(cur_end, prev_start + 5.0))
+            prev_start = cur_start
+            continue
         max_extra = 1 if (len(norm) <= 3 or near_prev) else 2
         if same_as_prev:
             repeat_cnt += 1
@@ -1868,10 +2071,20 @@ def sanitize_zh_line(text: str) -> str:
             s = re.sub(r"^[，,、\s]+|[，,、\s]+$", "", s)
             s = re.sub(r"\s*…+\s*$", lambda m: "…" if s.strip() != "…" else "", s)
 
+        # Normalize ASCII half-width punctuation to full-width Chinese punctuation (preserve numeric 3.5 / 10:30 / 1,000)
+        s_hw = re.sub(r"(?<!\d),(?!\d)|(?<=\d),(?!\d)|(?<!\d),(?=\d)", "，", s)
+        s_hw = s_hw.replace("!", "！").replace("?", "？").replace(";", "；")
+        s_hw = re.sub(r"(?<!\d):(?!\d)|(?<=\d):(?!\d)|(?<!\d):(?=\d)", "：", s_hw)
+        if s_hw != s:
+            s = re.sub(r"([，！？；：])\s+", r"\1", s_hw)
+
     stripped = s.strip()
     if stripped and not re.search(r"[\u4e00-\u9fffA-Za-z0-9]", stripped):
         return ""
     return stripped
+
+
+_REPEAT_ZH_2X_RE = re.compile(r"([\u4e00-\u9fff]{4,8})(?:[，,、\s]*)\1")
 
 
 def collapse_repeats(text: str) -> str:
@@ -1880,6 +2093,7 @@ def collapse_repeats(text: str) -> str:
     s = str(text).replace("\ufffd", "")
     s = _REPEAT_CHUNK_RE.sub(lambda m: m.group(1) * 2, s)
     s = _REPEAT_ZH_SHORT_RE.sub(lambda m: m.group(1) * 2, s)
+    s = _REPEAT_ZH_2X_RE.sub(r"\1", s)
     s = _SINGLE_CHAR_REPEAT_RE.sub(r"\1…", s)
     # Drop stray pure punctuation / lone non-CJK noise left after stripping U+FFFD
     stripped = s.strip()
@@ -1997,14 +2211,18 @@ def build_translation_prompts(
             "你是一个专业的日译中字幕翻译模型，能够结合上下文将日文口语流畅自然地翻译成地道简体中文对话字幕，"
             "正确使用人称代词，避免直接照搬英文单词（如 check in / let's go），"
             "日常及成人对白中 動画/ビデオ/映画 优先自然译为「片子/视频」而非生硬的「电影」，"
-            "遇到口语连续重复的短语时自然精简，不要机械复读，"
+            "遇到口语连续重复的短语（即使只重复两次）也请自然凝练为一次表达，不要机械复读，"
+            "去掉多余的日译中翻译腔与生硬句尾衔接词（如不必要的「的话」「感觉像」），"
+            "中文标点统一使用全角（，。！？：），避免混入英文半角标点，"
             "自动忽略日文语音中偶发混入的无意义外语或拉丁字母噪音碎片，切勿原样照搬，"
             "可结合前后文修正明显的语音同音听写误差，但不可违背原意反转词义。"
             "严格保持输出行数与输入行数一致，每行对应翻译，不要输出序号、提示语或多余解释。\n"
             "风格参考（切勿输出参考内容）：\n"
             "ドライブ大好きです -> 我超喜欢兜风的\n"
             "全くスピード強じゃないですよ -> 我可一点都不爱飙车\n"
-            "もうチェックインできる時間だから -> 已经到可以办入住的时间了"
+            "もうチェックインできる時間だから -> 已经到可以办入住的时间了\n"
+            "ちょっと待って、ちょっと待って -> 等一下\n"
+            "なんだか不思議な感じですね -> 总觉得挺不可思议的"
         )
         task_label = "将下面的日文文本翻译成中文："
     else:
@@ -2452,6 +2670,15 @@ class WorkerState:
                     self.update(
                         job_id,
                         stage=f"Whisper ({whisper_model}, Metal GPU) 分块 {idx}/{tot} 自动降级重试中...",
+                    )
+                elif etype == "vad_skip_retry":
+                    log.info(
+                        "[%s] chunk %s/%s skipped retry via FireRedVAD: reason=%s, vad_speech=%s",
+                        job_id,
+                        ev.get("index"),
+                        ev.get("total"),
+                        ev.get("reason"),
+                        ev.get("vad_speech"),
                     )
                 elif etype == "warn":
                     log.warning("[%s] whispercpp chunk %s warn: %s", job_id, ev.get("index"), ev.get("message"))

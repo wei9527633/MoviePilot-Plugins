@@ -905,13 +905,13 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         self.assertEqual(ws.collapse_repeats("好热好热好热好热"), "好热好热")
         self.assertEqual(ws.collapse_repeats("要去了要去了要去了要去了"), "要去了要去了")
 
-        # 4) Cross-line duplicate within 5s capped at 2 total entries
+        # 4) Cross-line duplicate within 3.5s (4+ char core) tightened to 1 clean entry in v1.5.4
         dup_lines = [
             {"start": 10.0 + i * 2.0, "end": 11.5 + i * 2.0, "jp": "中3の冬", "zh": "初三的冬天"}
             for i in range(5)
         ]
         pp = ws.postprocess_zh_segments(dup_lines)
-        self.assertEqual(len(pp), 2)
+        self.assertEqual(len(pp), 1)
 
         # 5) New spoken glossary terms & prompt guidance
         gloss = {jp: zh for jp, zh, _ in ws.BUILTIN_SPOKEN_GLOSSARY}
@@ -924,10 +924,10 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         # 6) v1.5.2: NH glossary, 5-8 char repeat collapse, overlong split, and relaxed run>=25 threshold
         self.assertEqual(gloss.get("ニューハーフ"), "伪娘")
         self.assertEqual(gloss.get("ペニクリ"), "伪娘肉棒")
-        self.assertEqual(ws.collapse_repeats("我拔出来了我拔出来了我拔出来了"), "我拔出来了我拔出来了")
+        self.assertEqual(ws.collapse_repeats("我拔出来了我拔出来了我拔出来了"), "我拔出来了")
         self.assertEqual(
             ws.collapse_repeats("不过可能已经够了不过可能已经够了不过可能已经够了"),
-            "不过可能已经够了不过可能已经够了",
+            "不过可能已经够了",
         )
         long_seg = [
             {
@@ -967,7 +967,7 @@ class TestEmbySubRefinerCore(unittest.TestCase):
             {"start": 25.0, "end": 27.0, "jp": "中3", "zh": "初三的冬天，嗯"},
         ]
         pp_tone = ws.postprocess_zh_segments(tone_dups)
-        self.assertEqual(len(pp_tone), 2)
+        self.assertEqual(len(pp_tone), 1)
         self.assertEqual(pp_tone[0]["zh"], "诶诶——，初三的冬天，来")
 
         ellipsis_seg = [
@@ -1101,6 +1101,61 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         self.assertEqual(f_stats["dropped_rule"], 1)
         self.assertEqual(f_stats["dropped_window"], 0)
         self.assertAlmostEqual(f_stats["mean_prob_kept"], 0.85, places=2)
+
+    def test_v154_comma_split_fullwidth_punct_dedup_and_vad_gate(self):
+        import importlib.util
+
+        ws_path = REPO_ROOT / "tools" / "emby-sub-worker" / "worker_server.py"
+        ws_spec = importlib.util.spec_from_file_location("worker_server_v154", ws_path)
+        ws = importlib.util.module_from_spec(ws_spec)
+        ws_spec.loader.exec_module(ws)
+
+        # 1) Level-2 comma split fallback for >32 char lines ending with a single period
+        long_comma = [
+            {
+                "start": 10.0,
+                "end": 20.0,
+                "jp": "long",
+                "zh": "今天天气真的很不错，我们下午一起去公园散步，顺便买点咖啡和甜点，晚上再回去看电影。",
+            }
+        ]
+        sp = ws._split_overlong_zh_segments(long_comma, max_chars=32)
+        self.assertGreaterEqual(len(sp), 2)
+        self.assertTrue(all(len(x["zh"]) <= 32 for x in sp), [x["zh"] for x in sp])
+        self.assertFalse(sp[0]["zh"].endswith("，"))
+
+        # 2) Half-width to full-width Chinese punctuation (preserving numbers/times)
+        self.assertEqual(ws.sanitize_zh_line("真的吗? 不行, 快停下来!"), "真的吗？不行，快停下来！")
+        self.assertEqual(ws.sanitize_zh_line("现在10:30了, 还有3.5公里, 共1,000元: 对吧;"), "现在10:30了，还有3.5公里，共1,000元：对吧；")
+
+        # 3) 2x intra-line 4-8 char repeat collapse (while keeping short 2-3 char phrases)
+        self.assertEqual(ws.collapse_repeats("我拔出来了我拔出来了"), "我拔出来了")
+        self.assertEqual(ws.collapse_repeats("好像要去了，好像要去了"), "好像要去了")
+        self.assertEqual(ws.collapse_repeats("好热好热"), "好热好热")
+
+        # 4) 3.5s near-duplicate 4+ char core tightened to 1 line with extended end
+        near_4 = [
+            {"start": 10.0, "end": 11.5, "jp": "x", "zh": "初三的冬天"},
+            {"start": 12.2, "end": 13.8, "jp": "x", "zh": "嗯，初三的冬天，嗯"},
+            {"start": 20.0, "end": 22.0, "jp": "y", "zh": "下一句正常台词"},
+        ]
+        pp4 = ws.postprocess_zh_segments(near_4)
+        self.assertEqual([s["zh"] for s in pp4], ["初三的冬天", "下一句正常台词"])
+        self.assertAlmostEqual(pp4[0]["end"], 13.8, places=2)
+
+        # 5) FireRedVAD retry skip predicate
+        self.assertTrue(ws.should_skip_retry_by_vad("low_yield(0<2,energy=0.80)", 0.04, 0.0))
+        self.assertFalse(ws.should_skip_retry_by_vad("low_yield(0<2,energy=0.80)", 0.35, 0.0))
+        self.assertTrue(ws.should_skip_retry_by_vad("high_repeat(drop=0.88,cdup=0.90,run=50)", 0.09, 0.88))
+        self.assertFalse(ws.should_skip_retry_by_vad("high_repeat(drop=0.88,cdup=0.90,run=50)", 0.45, 0.88))
+        self.assertFalse(ws.should_skip_retry_by_vad("high_repeat(drop=0.88,cdup=0.90,run=50)", None, 0.88))
+
+        # 6) Updated Sakura system prompt teaches full-width punct, anti-translationese, and 2x repeat condensation
+        sys_p, _ = ws.build_translation_prompts(["テスト"], [], [], [], source_lang="ja")
+        self.assertIn("全角", sys_p)
+        self.assertIn("翻译腔", sys_p)
+        self.assertIn("ちょっと待って、ちょっと待って -> 等一下", sys_p)
+        self.assertIn("なんだか不思議な感じですね -> 总觉得挺不可思议的", sys_p)
 
 
 if __name__ == "__main__":
