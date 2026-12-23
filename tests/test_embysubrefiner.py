@@ -984,6 +984,124 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         self.assertEqual(gloss.get("アナルお菓子します"), "把肛门借给您")
         self.assertEqual(gloss.get("おちんちゃん"), "肉棒")
 
+    def test_v153_prob_gating_sliding_window_and_retry_veto(self):
+        import importlib.util
+
+        ws_path = REPO_ROOT / "tools" / "emby-sub-worker" / "worker_server.py"
+        ws_spec = importlib.util.spec_from_file_location("worker_server_v153", ws_path)
+        ws = importlib.util.module_from_spec(ws_spec)
+        ws_spec.loader.exec_module(ws)
+
+        # 1) Probability confidence gating
+        self.assertTrue(ws.is_low_confidence_hallucination({"start": 0.0, "end": 2.0, "text": "謎の言葉", "avg_prob": 0.12}))
+        self.assertTrue(ws.is_low_confidence_hallucination({"start": 0.0, "end": 2.0, "text": "おもち", "no_speech_prob": 0.85, "avg_prob": 0.30}))
+        self.assertTrue(ws.is_low_confidence_hallucination({"start": 0.0, "end": 2.0, "text": "短い幻覚", "avg_prob": 0.21, "low_prob_ratio": 0.75}))
+        self.assertTrue(ws.is_low_confidence_hallucination({"start": 0.0, "end": 8.0, "text": "すごく長く引き伸ばされた幻覚テキスト", "avg_prob": 0.22, "low_prob_ratio": 0.80}))
+        self.assertTrue(ws.is_low_confidence_hallucination({"start": 0.0, "end": 1.0, "text": "abcdef", "avg_prob": 0.25}))
+        self.assertFalse(ws.is_low_confidence_hallucination({"start": 0.0, "end": 2.5, "text": "今日は本当にありがとうね", "avg_prob": 0.72}))
+        self.assertFalse(ws.is_low_confidence_hallucination({"start": 0.0, "end": 2.0, "text": "普通の台詞です"}))
+
+        # 2) Intra-segment nested loop detection
+        self.assertTrue(ws._is_intra_segment_nested_loop("私はあなたがあなたを愛しているあなたがあなたを愛している"))
+        self.assertFalse(ws._is_intra_segment_nested_loop("今日は駅前のカフェで友達と二時間くらいゆっくりお茶を飲んだよ"))
+
+        # 3) 55s sliding-window interleaved & A/B collapse detection
+        interleaved_low = [
+            {"start": 10.0, "end": 12.0, "jp": "おもち甘くなります", "avg_prob": 0.30},
+            {"start": 14.0, "end": 16.0, "jp": "おいしい", "avg_prob": 0.75},
+            {"start": 18.0, "end": 20.0, "jp": "おもち甘くなります", "avg_prob": 0.32},
+            {"start": 22.0, "end": 24.0, "jp": "おもち甘くなります", "avg_prob": 0.28},
+            {"start": 26.0, "end": 28.0, "jp": "おもち甘くなります", "avg_prob": 0.31},
+            {"start": 30.0, "end": 32.0, "jp": "おもち甘くなります", "avg_prob": 0.29},
+            {"start": 34.0, "end": 36.0, "jp": "おもち甘くなります", "avg_prob": 0.30},
+        ]
+        cleaned_low, dropped_low = ws._remove_window_stat_hallucinations(interleaved_low, window_sec=55.0, text_key="jp")
+        self.assertEqual(dropped_low, 6)
+        self.assertEqual([s["jp"] for s in cleaned_low], ["おいしい"])
+
+        interleaved_noprob = [
+            {"start": s["start"], "end": s["end"], "jp": s["jp"]} for s in interleaved_low
+        ]
+        cleaned_np, dropped_np = ws._remove_window_stat_hallucinations(interleaved_noprob, window_sec=55.0, text_key="jp")
+        self.assertEqual(dropped_np, 5)
+        self.assertEqual([s["jp"] for s in cleaned_np], ["おもち甘くなります", "おいしい"])
+
+        ab_collapse = [
+            {"start": i * 3.0, "end": i * 3.0 + 1.5, "jp": "おもち甘くなります" if i % 2 == 0 else "おいしいです", "avg_prob": 0.30}
+            for i in range(10)
+        ]
+        cleaned_ab, dropped_ab = ws._remove_window_stat_hallucinations(ab_collapse, window_sec=55.0, text_key="jp")
+        self.assertEqual(cleaned_ab, [])
+        self.assertEqual(dropped_ab, 10)
+
+        normal_15 = [
+            {"start": i * 3.0, "end": i * 3.0 + 2.0, "jp": f"今日はとても楽しい話をたくさんしました{i}", "avg_prob": 0.80}
+            for i in range(15)
+        ]
+        cleaned_norm, dropped_norm = ws._remove_window_stat_hallucinations(normal_15, window_sec=55.0, text_key="jp")
+        self.assertEqual(dropped_norm, 0)
+        self.assertEqual(len(cleaned_norm), 15)
+
+        mixed_legit = (
+            [{"start": i * 4.0, "end": i * 4.0 + 2.0, "jp": "気持ちいい", "avg_prob": 0.82} for i in range(4)]
+            + [{"start": 18.0 + i * 4.0, "end": 20.0 + i * 4.0, "jp": f"ちゃんとした別の会話だよ{i}", "avg_prob": 0.85} for i in range(6)]
+        )
+        cleaned_mix, dropped_mix = ws._remove_window_stat_hallucinations(mixed_legit, window_sec=55.0, text_key="jp")
+        self.assertEqual(dropped_mix, 0)
+        self.assertEqual(len(cleaned_mix), 10)
+
+        # 4) evaluate_chunk_health penalizes huge run=131 / drop=0.92 strictly below run=13 / drop=0.87 and flags low_conf
+        primary_r13 = (
+            [{"start": i * 3.0, "end": i * 3.0 + 2.0, "text": f"正常な会話です{i}"} for i in range(13)]
+            + [{"start": 50.0 + i * 2.0, "end": 51.0 + i * 2.0, "text": "あー"} for i in range(74)]
+            + [{"start": 200.0 + i * 2.0, "end": 201.5 + i * 2.0, "text": "すごいよ"} for i in range(13)]
+        )
+        bad_r131 = (
+            [{"start": i * 2.0, "end": i * 2.0 + 1.5, "text": f"少ない会話{i}"} for i in range(12)]
+            + [{"start": 30.0 + i * 2.0, "end": 31.5 + i * 2.0, "text": "同じ長い幻覚文です"} for i in range(131)]
+        )
+        _, _, score_r13 = ws.evaluate_chunk_health(primary_r13, 300.0, 0.40)
+        _, _, score_r131 = ws.evaluate_chunk_health(bad_r131, 300.0, 0.40)
+        self.assertGreater(score_r13, score_r131, f"r13={score_r13:.2f} should beat r131={score_r131:.2f}")
+
+        low_conf_chunk = [
+            {"start": i * 4.0, "end": i * 4.0 + 2.0, "text": f"不明なノイズ断片{i}", "avg_prob": 0.10}
+            for i in range(12)
+        ]
+        ok_lc, reason_lc, _ = ws.evaluate_chunk_health(low_conf_chunk, 100.0, 0.40)
+        self.assertFalse(ok_lc)
+        self.assertTrue(reason_lc.startswith("low_conf"), reason_lc)
+
+        # 5) Chinese-side 55s sliding-window fallback
+        zh_interleaved = [
+            {"start": 10.0, "end": 12.0, "jp": "x", "zh": "年糕会变甜哦"},
+            {"start": 14.0, "end": 16.0, "jp": "x", "zh": "真好吃"},
+            {"start": 18.0, "end": 20.0, "jp": "x", "zh": "年糕会变甜哦"},
+            {"start": 22.0, "end": 24.0, "jp": "x", "zh": "年糕会变甜哦"},
+            {"start": 26.0, "end": 28.0, "jp": "x", "zh": "年糕会变甜哦"},
+            {"start": 30.0, "end": 32.0, "jp": "x", "zh": "年糕会变甜哦"},
+            {"start": 34.0, "end": 36.0, "jp": "x", "zh": "年糕会变甜哦"},
+        ]
+        zh_pp = ws.postprocess_zh_segments(zh_interleaved)
+        self.assertEqual([s["zh"] for s in zh_pp], ["年糕会变甜哦", "真好吃"])
+
+        # 6) filter_segments stats collection
+        f_stats = {}
+        f_out = ws.filter_segments(
+            [
+                {"start": 1.0, "end": 3.0, "text": "今日はいい天気だね", "avg_prob": 0.85},
+                {"start": 4.0, "end": 6.0, "text": "低確率のノイズ", "avg_prob": 0.11},
+                {"start": 7.0, "end": 12.0, "text": "私はあなたがあなたを愛しているあなたがあなたを愛している", "avg_prob": 0.60},
+            ],
+            stats=f_stats,
+        )
+        self.assertEqual([s["jp"] for s in f_out], ["今日はいい天気だね"])
+        self.assertEqual(f_stats["prob_segments"], 3)
+        self.assertEqual(f_stats["dropped_prob"], 1)
+        self.assertEqual(f_stats["dropped_rule"], 1)
+        self.assertEqual(f_stats["dropped_window"], 0)
+        self.assertAlmostEqual(f_stats["mean_prob_kept"], 0.85, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

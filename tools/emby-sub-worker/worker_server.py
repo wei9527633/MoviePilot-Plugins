@@ -19,6 +19,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import math
 import os
 import platform
 import random
@@ -32,7 +33,8 @@ import threading
 import time
 import urllib.request
 import uuid
-from collections import deque
+import zlib
+from collections import Counter, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
@@ -316,6 +318,86 @@ def merge_chunk_segments(
     return merged
 
 
+def _opt_float(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        x = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(x):
+        return None
+    return x
+
+
+_PROB_META_KEYS = ("avg_prob", "avg_logprob", "low_prob_ratio", "no_speech_prob", "compression_ratio")
+
+
+def _copy_prob_meta(src: Dict[str, Any], dst: Dict[str, Any]) -> Dict[str, Any]:
+    for key in _PROB_META_KEYS:
+        val = _opt_float(src.get(key))
+        if val is not None:
+            dst[key] = round(val, 4)
+    return dst
+
+
+def _extract_whispercpp_segments(ctx: Any, res_segs: Any) -> List[Dict[str, Any]]:
+    """Extract segments with token-level probability metadata from pywhispercpp context."""
+    out: List[Dict[str, Any]] = []
+    if ctx is not None:
+        try:
+            import _pywhispercpp as pw
+
+            n_segs = int(pw.whisper_full_n_segments(ctx))
+            eot_id = int(pw.whisper_token_eot(ctx))
+            for i in range(n_segs):
+                t0 = float(pw.whisper_full_get_segment_t0(ctx, i)) / 100.0
+                t1 = float(pw.whisper_full_get_segment_t1(ctx, i)) / 100.0
+                raw_bytes = pw.whisper_full_get_segment_text(ctx, i)
+                text = raw_bytes.decode("utf-8", errors="replace").strip() if isinstance(raw_bytes, (bytes, bytearray)) else str(raw_bytes or "").strip()
+                item: Dict[str, Any] = {"start": t0, "end": t1, "text": text}
+                probs: List[float] = []
+                plogs: List[float] = []
+                n_toks = int(pw.whisper_full_n_tokens(ctx, i))
+                for j in range(n_toks):
+                    td = pw.whisper_full_get_token_data(ctx, i, j)
+                    if int(getattr(td, "id", 0)) >= eot_id:
+                        continue
+                    p_raw = _opt_float(getattr(td, "p", None))
+                    if p_raw is None:
+                        continue
+                    p = max(1e-6, min(1.0, p_raw))
+                    plog_raw = _opt_float(getattr(td, "plog", None))
+                    plog = plog_raw if (plog_raw is not None and plog_raw <= 0.0) else math.log(p)
+                    probs.append(p)
+                    plogs.append(plog)
+                if plogs:
+                    avg_logprob = sum(plogs) / len(plogs)
+                    item["avg_logprob"] = round(avg_logprob, 4)
+                    item["avg_prob"] = round(math.exp(max(-20.0, avg_logprob)), 4)
+                    item["low_prob_ratio"] = round(sum(1 for p in probs if p < 0.25) / len(probs), 4)
+                elif res_segs and i < len(res_segs):
+                    fb_prob = _opt_float(getattr(res_segs[i], "probability", None))
+                    if fb_prob is not None:
+                        item["avg_prob"] = round(max(0.0, min(1.0, fb_prob)), 4)
+                out.append(item)
+            return out
+        except Exception:
+            pass
+
+    for seg in (res_segs or []):
+        item = {
+            "start": float(seg.t0) / 100.0,
+            "end": float(seg.t1) / 100.0,
+            "text": str(seg.text or "").strip(),
+        }
+        fb_prob = _opt_float(getattr(seg, "probability", None))
+        if fb_prob is not None:
+            item["avg_prob"] = round(max(0.0, min(1.0, fb_prob)), 4)
+        out.append(item)
+    return out
+
+
 def _chunk_dropped_ratio(raw_segs: List[Dict[str, Any]]) -> Tuple[int, float]:
     raw_count = len(raw_segs)
     if raw_count == 0:
@@ -332,6 +414,8 @@ def evaluate_chunk_health(
     """Evaluate a chunk's transcription quality and return (is_healthy, reason, score)."""
     raw_count = len(raw_segs)
     clean_count, dropped_ratio = _chunk_dropped_ratio(raw_segs)
+    low_conf_cnt = sum(1 for s in raw_segs if is_low_confidence_hallucination(s))
+    low_conf_ratio = low_conf_cnt / raw_count if raw_count else 0.0
 
     # Measure consecutive repetition runs instead of global chunk-wide uniqueness.
     # Ignore short pure-moan tokens (<=4 chars filtered out in milliseconds) when measuring max_substantive_run
@@ -366,12 +450,14 @@ def evaluate_chunk_health(
     over_25_cnt = sum(1 for s in raw_segs if (float(s.get("end", 0.0)) - float(s.get("start", 0.0))) > 25.0)
     over_35_cnt = sum(1 for s in raw_segs if (float(s.get("end", 0.0)) - float(s.get("start", 0.0))) > 35.0)
 
-    # Composite quality score heavily penalizing high drop rate, consecutive repeats, and overlong hallucinations
+    # Composite quality score heavily penalizing high drop rate, consecutive repeats, low confidence, and overlong hallucinations
     score = (
         clean_count * (1.0 - dropped_ratio)
         + unique_count * 0.4
         - dropped_ratio * 80.0
         - consecutive_dup_ratio * 40.0
+        - min(60.0, max(0, max_substantive_run - 5) * 1.2)
+        - low_conf_ratio * 35.0
         - over_25_cnt * 12.0
         - over_35_cnt * 25.0
     )
@@ -379,6 +465,8 @@ def evaluate_chunk_health(
     min_expected = max(2, int(chunk_duration / 180.0))
     if chunk_duration >= 120.0 and active_energy_ratio >= 0.15 and clean_count < min_expected:
         return False, f"low_yield({clean_count}<{min_expected},energy={active_energy_ratio:.2f})", score
+    if raw_count >= 10 and low_conf_ratio >= 0.65:
+        return False, f"low_conf(ratio={low_conf_ratio:.2f},drop={dropped_ratio:.2f})", score
     if raw_count >= 10 and (dropped_ratio >= 0.72 or consecutive_dup_ratio >= 0.65 or max_substantive_run >= 25):
         return (
             False,
@@ -546,28 +634,8 @@ def run_whispercpp_worker(
             base_params["initial_prompt"] = DEFAULT_JA_INITIAL_PROMPT
 
     def _run_once(chunk_audio: Any, params: Dict[str, Any]) -> List[Dict[str, Any]]:
-        collected: List[Dict[str, Any]] = []
-
-        def _on_seg(seg: Any) -> None:
-            collected.append(
-                {
-                    "start": float(seg.t0) / 100.0,
-                    "end": float(seg.t1) / 100.0,
-                    "text": str(seg.text or "").strip(),
-                }
-            )
-
-        res_segs = model.transcribe(chunk_audio, new_segment_callback=_on_seg, **params)
-        if not collected and res_segs:
-            for seg in res_segs:
-                collected.append(
-                    {
-                        "start": float(seg.t0) / 100.0,
-                        "end": float(seg.t1) / 100.0,
-                        "text": str(seg.text or "").strip(),
-                    }
-                )
-        return collected
+        res_segs = model.transcribe(chunk_audio, extract_probability=True, **params)
+        return _extract_whispercpp_segments(getattr(model, "_ctx", None), res_segs)
 
     ckpt_file: Optional[Path] = (Path(checkpoint_dir) / "whisper_chunks.json") if checkpoint_dir else None
     start_chunk_idx = 0
@@ -645,7 +713,7 @@ def run_whispercpp_worker(
                     cand_segs = _run_once(chunk_audio, retry_params)
                     _, cand_dropped = _chunk_dropped_ratio(cand_segs)
                     # Hard veto: never let a degenerate high-drop retry replace a cleaner primary
-                    if cand_dropped > base_dropped + 0.15:
+                    if cand_dropped > base_dropped + 0.15 or (cand_dropped >= 0.90 and cand_dropped > base_dropped + 0.03):
                         continue
                     cand_healthy, cand_reason, cand_score = evaluate_chunk_health(cand_segs, chunk_dur, active_ratio)
                     if (cand_healthy and not healthy) or (cand_healthy == healthy and cand_score > best_score):
@@ -665,11 +733,14 @@ def run_whispercpp_worker(
                     )
 
         shifted = [
-            {
-                "start": round(offset_sec + float(sg["start"]), 3),
-                "end": round(offset_sec + float(sg["end"]), 3),
-                "text": str(sg["text"] or "").strip(),
-            }
+            _copy_prob_meta(
+                sg,
+                {
+                    "start": round(offset_sec + float(sg["start"]), 3),
+                    "end": round(offset_sec + float(sg["end"]), 3),
+                    "text": str(sg["text"] or "").strip(),
+                },
+            )
             for sg in best_segs
             if str(sg["text"] or "").strip()
         ]
@@ -1139,20 +1210,32 @@ def postprocess_zh_segments(
     min_display_sec: float = 0.85,
 ) -> List[Dict[str, Any]]:
     """Secondary Chinese-side safety filter and minimum display-duration smoothing."""
-    cleaned: List[Dict[str, Any]] = []
-    prev_norm = ""
-    prev_start = -999.0
-    repeat_cnt = 0
+    sanitized: List[Dict[str, Any]] = []
     for seg in segments:
         zh = sanitize_zh_line(str(seg.get("zh") or "").strip())
         if not zh:
             continue
         if _ZH_MOAN_RE.match(zh):
             continue
+        if not _STRIP_PUNCT_RE.sub("", zh):
+            continue
+        item = dict(seg)
+        item["zh"] = zh
+        sanitized.append(item)
+
+    # Run Chinese-side 55s sliding-window interleaved hallucination check BEFORE adjacent dedup
+    sanitized, _ = _remove_window_stat_hallucinations(sanitized, window_sec=55.0, text_key="zh")
+
+    cleaned: List[Dict[str, Any]] = []
+    prev_norm = ""
+    prev_start = -999.0
+    repeat_cnt = 0
+    for item in sanitized:
+        zh = str(item.get("zh") or "")
         norm = _STRIP_PUNCT_RE.sub("", zh)
         if not norm:
             continue
-        cur_start = float(seg.get("start", 0.0))
+        cur_start = float(item.get("start", 0.0))
         near_prev = (cur_start - prev_start) <= 5.0
         core_key = _zh_dedup_core_key(zh)
         same_as_prev = (norm == prev_norm) or (
@@ -1168,8 +1251,6 @@ def postprocess_zh_segments(
             prev_norm = norm
             repeat_cnt = 0
         prev_start = cur_start
-        item = dict(seg)
-        item["zh"] = zh
         cleaned.append(item)
 
     # Remove ~30s periodic ending hallucinations on Chinese side as well
@@ -1259,40 +1340,251 @@ def _remove_periodic_30s_hallucinations(segments: List[Dict[str, Any]]) -> List[
     return [seg for idx, seg in enumerate(segments) if idx not in drop_indices]
 
 
-def filter_segments(raw_segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def is_low_confidence_hallucination(seg: Dict[str, Any]) -> bool:
+    """Conservative acoustic/probability confidence gate using optional Whisper metadata."""
+    avg_prob = _opt_float(seg.get("avg_prob"))
+    avg_logprob = _opt_float(seg.get("avg_logprob"))
+    no_speech_prob = _opt_float(seg.get("no_speech_prob"))
+    low_prob_ratio = _opt_float(seg.get("low_prob_ratio"))
+
+    if avg_prob is None and avg_logprob is not None:
+        avg_prob = math.exp(max(-20.0, avg_logprob))
+
+    if no_speech_prob is None and avg_prob is None:
+        return False
+
+    txt = str(seg.get("text") or seg.get("jp") or "").strip()
+    norm = _STRIP_PUNCT_RE.sub("", txt)
+    dur = max(0.0, float(seg.get("end", 0.0)) - float(seg.get("start", 0.0)))
+
+    # Rule A: high no_speech_prob combined with weak probability
+    if no_speech_prob is not None:
+        if no_speech_prob >= 0.80 and avg_prob is not None and avg_prob < 0.35:
+            return True
+        if no_speech_prob >= 0.90 and (avg_prob is None or avg_prob < 0.55):
+            return True
+
+    # Rule B: engine-agnostic extreme low average token probability
+    if avg_prob is not None and avg_prob < 0.16:
+        return True
+
+    # Rule C: low-confidence short/stretched/flash hallucination bursts
+    if (
+        avg_prob is not None
+        and avg_prob < 0.24
+        and low_prob_ratio is not None
+        and low_prob_ratio >= 0.70
+        and (len(norm) <= 10 or dur >= 6.0 or dur < 0.45)
+    ):
+        return True
+
+    # Rule D: low-confidence non-CJK/non-kana gibberish fragment
+    if (
+        avg_prob is not None
+        and avg_prob < 0.28
+        and norm
+        and not (_KANA_RE.search(norm) or _CHINESE_RE.search(norm))
+    ):
+        return True
+
+    return False
+
+
+def _is_intra_segment_nested_loop(text: str) -> bool:
+    """Detect intra-segment nested loops like '私はあなたがあなたを愛しているあなたがあなたを…'."""
+    core = _STRIP_PUNCT_RE.sub("", str(text or "")).lower()
+    n = len(core)
+    if n < 18:
+        return False
+    raw_b = core.encode("utf-8")
+    comp_ratio = len(raw_b) / max(1, len(zlib.compress(raw_b, 6)))
+    trigrams = [core[i : i + 3] for i in range(n - 2)]
+    unique_tri_ratio = len(set(trigrams)) / max(1, len(trigrams))
+    if n >= 24 and unique_tri_ratio <= 0.58 and comp_ratio >= 1.65:
+        return True
+    for k in range(3, min(11, (n // 4) + 1)):
+        counts = Counter(core[i : i + k] for i in range(n - k + 1))
+        sub, cnt = counts.most_common(1)[0]
+        if cnt < 4 or not sub:
+            continue
+        non_ov = 0
+        pos = 0
+        while True:
+            found = core.find(sub, pos)
+            if found == -1:
+                break
+            non_ov += 1
+            pos = found + k
+        if non_ov >= 4 and (non_ov * k) / float(n) >= 0.42:
+            return True
+    return False
+
+
+def _remove_window_stat_hallucinations(
+    segments: List[Dict[str, Any]],
+    window_sec: float = 55.0,
+    text_key: str = "jp",
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Detect interleaved and low-entropy loop hallucinations inside a sliding time window."""
+    n = len(segments)
+    if n < 6:
+        return segments, 0
+
+    norms = [_STRIP_PUNCT_RE.sub("", str(s.get(text_key) or "")).lower() for s in segments]
+    starts = [float(s.get("start", 0.0)) for s in segments]
+    drop_indices = set()
+
+    def _cluster_window(idxs: List[int]) -> List[List[int]]:
+        clusters: List[Tuple[str, List[int]]] = []
+        for idx in idxs:
+            nt = norms[idx]
+            if not nt:
+                continue
+            matched = False
+            nt_has_digit = any(ch.isdigit() for ch in nt)
+            for c_rep, c_members in clusters:
+                if nt == c_rep:
+                    c_members.append(idx)
+                    matched = True
+                    break
+                if (
+                    not nt_has_digit
+                    and not any(ch.isdigit() for ch in c_rep)
+                    and len(nt) >= 6
+                    and len(c_rep) >= 6
+                    and difflib.SequenceMatcher(None, nt, c_rep).ratio() >= 0.88
+                ):
+                    c_members.append(idx)
+                    matched = True
+                    break
+            if not matched:
+                clusters.append((nt, [idx]))
+        return [m for _, m in clusters]
+
+    def _cluster_mean_prob(members: List[int]) -> Optional[float]:
+        vals = [_opt_float(segments[i].get("avg_prob")) for i in members]
+        known = [v for v in vals if v is not None]
+        if not known:
+            return None
+        return sum(known) / len(known)
+
+    right = 0
+    for left in range(n):
+        if right < left:
+            right = left
+        limit_t = starts[left] + window_sec
+        while right < n and starts[right] <= limit_t:
+            right += 1
+        win_idxs = [k for k in range(left, right) if norms[k]]
+        win_len = len(win_idxs)
+        if win_len < 6:
+            continue
+
+        joined_b = "\n".join(norms[k] for k in win_idxs).encode("utf-8")
+        zlib_ratio = len(joined_b) / max(1, len(zlib.compress(joined_b, 6)))
+        unique_ratio = len(set(norms[k] for k in win_idxs)) / float(win_len)
+        clusters = _cluster_window(win_idxs)
+
+        # Case 1: Interleaved spam cluster dominating or heavily compressing the window
+        for members in clusters:
+            cnt = len(members)
+            rep_len = len(norms[members[0]])
+            if rep_len < 2:
+                continue
+            trigger_high = (rep_len >= 5 and cnt >= 5) or (2 <= rep_len <= 4 and cnt >= 6)
+            trigger_comp = (
+                unique_ratio <= 0.55
+                and zlib_ratio >= 1.95
+                and ((rep_len >= 5 and cnt >= 4) or (2 <= rep_len <= 4 and cnt >= 5))
+            )
+            if trigger_high or trigger_comp:
+                m_prob = _cluster_mean_prob(members)
+                if m_prob is not None and m_prob < 0.45:
+                    drop_indices.update(members)
+                else:
+                    keep_n = 1 if (rep_len >= 6 and cnt >= 5) else 2
+                    drop_indices.update(members[keep_n:])
+
+        # Case 2: Whole-window low-entropy collapse (e.g., A/B/A/B/A/B/A/B)
+        if win_len >= 8 and unique_ratio <= 0.35 and zlib_ratio >= 2.35:
+            for members in clusters:
+                if len(members) >= 3:
+                    m_prob = _cluster_mean_prob(members)
+                    if m_prob is not None and m_prob < 0.45:
+                        drop_indices.update(members)
+                    else:
+                        drop_indices.update(members[1:])
+
+    if not drop_indices:
+        return segments, 0
+    return [seg for idx, seg in enumerate(segments) if idx not in drop_indices], len(drop_indices)
+
+
+def filter_segments(
+    raw_segments: List[Dict[str, Any]],
+    stats: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
     cleaned: List[Dict[str, Any]] = []
     prev_norm = ""
     repeat_cnt = 0
+    prob_segments = 0
+    dropped_prob = 0
+    dropped_rule = 0
     for seg in raw_segments:
+        if _opt_float(seg.get("avg_prob")) is not None or _opt_float(seg.get("no_speech_prob")) is not None:
+            prob_segments += 1
         txt = str(seg.get("text") or "").strip()
         start = float(seg.get("start", 0.0))
         end = float(seg.get("end", 0.0))
         compact_len = len(re.sub(r"\s+", "", txt))
+        if is_low_confidence_hallucination(seg):
+            dropped_prob += 1
+            continue
         # Drop Whisper ultra-short burst hallucinations (e.g. 0.1s span with 6+ chars)
         if (end - start) < 0.25 and compact_len >= 6:
+            dropped_rule += 1
             continue
-        if is_hallucination(txt):
+        if is_hallucination(txt) or _is_intra_segment_nested_loop(txt):
+            dropped_rule += 1
             continue
         norm = _STRIP_PUNCT_RE.sub("", txt)
         if not norm:
+            dropped_rule += 1
             continue
         max_repeat_extra = 1 if len(norm) <= 3 else 2  # allow max 2 consecutive short lines, 3 longer lines
         if norm == prev_norm:
             repeat_cnt += 1
             if repeat_cnt > max_repeat_extra:
+                dropped_rule += 1
                 continue
         else:
             prev_norm = norm
             repeat_cnt = 0
-        cleaned.append(
+        item: Dict[str, Any] = {
+            "start": float(seg.get("start", 0.0)),
+            "end": float(seg.get("end", 0.0)),
+            "jp": txt,
+            "zh": "",
+        }
+        avg_p = _opt_float(seg.get("avg_prob"))
+        if avg_p is not None:
+            item["avg_prob"] = round(avg_p, 4)
+        cleaned.append(item)
+    cleaned, dropped_window = _remove_window_stat_hallucinations(cleaned, window_sec=55.0, text_key="jp")
+    before_periodic = len(cleaned)
+    cleaned = _remove_periodic_30s_hallucinations(cleaned)
+    dropped_rule += max(0, before_periodic - len(cleaned))
+    if stats is not None:
+        kept_probs = [v for v in (_opt_float(s.get("avg_prob")) for s in cleaned) if v is not None]
+        stats.update(
             {
-                "start": float(seg.get("start", 0.0)),
-                "end": float(seg.get("end", 0.0)),
-                "jp": txt,
-                "zh": "",
+                "prob_segments": prob_segments,
+                "dropped_prob": dropped_prob,
+                "dropped_rule": dropped_rule,
+                "dropped_window": dropped_window,
+                "mean_prob_kept": round(sum(kept_probs) / len(kept_probs), 4) if kept_probs else None,
             }
         )
-    cleaned = _remove_periodic_30s_hallucinations(cleaned)
     return cap_segment_durations(cleaned)
 
 
@@ -2181,11 +2473,14 @@ class WorkerState:
                     self.update(job_id, progress=pct, segments=int(ev.get("merged_segs") or 0))
                 elif etype == "seg":
                     raw_segments.append(
-                        {
-                            "start": float(ev.get("start", 0.0)),
-                            "end": float(ev.get("end", 0.0)),
-                            "text": str(ev.get("text") or "").strip(),
-                        }
+                        _copy_prob_meta(
+                            ev,
+                            {
+                                "start": float(ev.get("start", 0.0)),
+                                "end": float(ev.get("end", 0.0)),
+                                "text": str(ev.get("text") or "").strip(),
+                            },
+                        )
                     )
             rc = proc.wait()
             err_thread.join(timeout=2.0)
@@ -2251,9 +2546,22 @@ class WorkerState:
             for seg in seg_iter:
                 if cancel_ev and cancel_ev.is_set():
                     raise RuntimeError("cancelled")
-                raw_segments.append(
-                    {"start": float(seg.start), "end": float(seg.end), "text": str(seg.text or "").strip()}
-                )
+                seg_item: Dict[str, Any] = {
+                    "start": float(seg.start),
+                    "end": float(seg.end),
+                    "text": str(seg.text or "").strip(),
+                }
+                fw_logprob = _opt_float(getattr(seg, "avg_logprob", None))
+                if fw_logprob is not None:
+                    seg_item["avg_logprob"] = round(fw_logprob, 4)
+                    seg_item["avg_prob"] = round(math.exp(max(-20.0, fw_logprob)), 4)
+                fw_nsp = _opt_float(getattr(seg, "no_speech_prob", None))
+                if fw_nsp is not None:
+                    seg_item["no_speech_prob"] = round(fw_nsp, 4)
+                fw_cr = _opt_float(getattr(seg, "compression_ratio", None))
+                if fw_cr is not None:
+                    seg_item["compression_ratio"] = round(fw_cr, 4)
+                raw_segments.append(seg_item)
                 pct = 5 + int(min(1.0, float(seg.end) / duration) * 43)
                 self.update(job_id, progress=pct, segments=len(raw_segments))
             return raw_segments, detected_lang
@@ -2376,18 +2684,23 @@ class WorkerState:
                     )
 
                 whisper_sec = time.time() - t0
-                segments = filter_segments(raw_segments)
+                filter_stats: Dict[str, Any] = {}
+                segments = filter_segments(raw_segments, stats=filter_stats)
                 before_merge = len(segments)
                 if str(detected_lang or source_language).strip().lower() == "ja":
                     segments = merge_fragmented_jp_segments(segments)
                 log.info(
-                    "[%s] Whisper (%s) finished in %.1fs: raw=%d -> clean=%d -> merged=%d",
+                    "[%s] Whisper (%s) finished in %.1fs: raw=%d -> clean=%d -> merged=%d (prob_drop=%d, window_drop=%d, rule_drop=%d, mean_prob=%s)",
                     job_id,
                     backend_used,
                     whisper_sec,
                     len(raw_segments),
                     before_merge,
                     len(segments),
+                    filter_stats.get("dropped_prob", 0),
+                    filter_stats.get("dropped_window", 0),
+                    filter_stats.get("dropped_rule", 0),
+                    filter_stats.get("mean_prob_kept"),
                 )
                 self.update(job_id, whisper_sec=whisper_sec, segments=len(segments), progress=49)
 
