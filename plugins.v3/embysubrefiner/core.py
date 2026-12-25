@@ -12,6 +12,29 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
+ASR_LABELS = {
+    "quad": "四路质量优先 · 三路 + ReazonSpeech 轻声补听",
+    "triple": "三路复核 · Whisper + 日语 Qwen + MOSS",
+    "gap": "保留 Whisper · 双路一致时补空档",
+    "dual": "WhisperJAV 双路 · 日语 Qwen 优先",
+    "moss": "WhisperJAV 双路 · MOSS 优先",
+    "qwen": "WhisperJAV 单路 · 通用 Qwen",
+    "whisper": "原版单路 · Whisper",
+}
+
+
+def effective_asr_mode(mode: Any, language: str) -> str:
+    if language != "ja":
+        return "whisper"
+    value = str(mode or "whisper").strip().lower()
+    return value if value in ASR_LABELS else "whisper"
+
+
+def ja_cache_name(stem: str, mode: str) -> str:
+    suffix = "" if mode == "whisper" else f".{mode}"
+    return f"{stem}{suffix}.ja.srt"
+
+
 SUPPORTED_WHISPER_MODELS: List[str] = ["small", "large-v3-turbo", "medium", "large-v3"]
 SUPPORTED_SOURCE_LANGUAGES: List[str] = ["ja", "auto", "en", "ko"]
 _MEDIA_VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".wmv", ".mov", ".ts", ".m2ts", ".flv", ".iso"}

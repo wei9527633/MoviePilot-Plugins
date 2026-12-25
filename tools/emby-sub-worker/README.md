@@ -2,6 +2,33 @@
 
 配合 MoviePilot v3 插件 **`EmbySubRefiner`（精翻字幕助手）** 使用，支持部署在 **macOS / Linux / Windows**（CPU 或 NVIDIA GPU 均可）。
 
+## 1.6.0 可选日语多路听写
+
+已有 Worker 继续使用原来的 Python 环境。将本目录中的 Python 文件、安装脚本、依赖清单和模型清单一起复制到 Worker 目录，保留原有启动脚本和模型。仅使用原版 Whisper 时可跳过多路安装。
+
+在 Apple Silicon Mac 上安装好 `uv`，预留约 15 GB 空间，在 Worker 目录运行以下命令。
+
+```bash
+bash install_ensemble.sh
+```
+
+脚本用独立的 Python 3.13 环境安装 WhisperJAV 1.10.4、CrispASR 和 ReazonSpeech，首次需联网下载依赖和模型，并校验模型的 SHA-256。默认目录为 `ensemble-v1`，也可在安装和启动时设置同一个绝对路径 `SUB_ENSEMBLE_DIR`。请遵守各上游模型的授权条款。其他平台的多路环境未经验证。
+
+重启 Worker 后检查 `/health` 的 `asr_modes`。在插件的算力设置中固定源语言为日语，选择听写方案。已有配置默认保留原版，自动检测和其他语言也使用原版。选择多路但环境未就绪时，插件会提示错误。切换回原版无需删除多路环境。
+
+| 方案 | 听写流程 |
+| --- | --- |
+| `quad` | 三路加 ReazonSpeech 原音 5 秒窗、1 秒步长扫描。对孤立候选错开半秒再听，窗口重复只算一个模型的证据 |
+| `triple` | Whisper 主听、日语 Qwen、MOSS 交叉复核，对分歧或空档局部复听 |
+| `gap` | 保留 Whisper，日语 Qwen 与 MOSS 一致时补空档 |
+| `dual` / `moss` | WhisperJAV 双路合并，分别以日语 Qwen 或 MOSS 为主 |
+| `qwen` | WhisperJAV 通用 Qwen3-ASR 单路 |
+| `whisper` | 原版 Whisper，沿用既有模型、VAD 和语言设置 |
+
+动态增益只用于 Whisper 主听。三路、四路的局部复听用通用 Qwen 和日语强制对齐，使用 whisper.cpp 后端时还会用原音 Whisper 复听。推荐在 Mac 上安装 pywhispercpp，使用 large-v3-turbo，Whisper VAD 设为 0。新增台词须有不同模型家族的支持，ReazonSpeech 的候选不会直接写入。短答优先保留。复核仍可能保留原版误听，或漏掉只有一个模型识别的轻声。各阶段串行执行，避免同时加载多个大模型。
+
+完成听写后沿用原来的 Sakura 或自定义翻译服务。启用“仅重翻中文”时，多路只读取当前方案的本地日文缓存，原版也会读取影片同目录的日文字幕。关闭该开关可重新听写。断点按方案隔离，Worker 任务接口返回 `asr_mode` 和各阶段用时 `asr_seconds`，其中 `whisper_sec` 为整个听写阶段耗时，单位为秒。
+
 ## 1. 安装依赖
 
 ```bash

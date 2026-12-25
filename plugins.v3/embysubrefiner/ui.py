@@ -216,9 +216,12 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
         ],
     )
 
+    asr_labels = summary.get("asr_labels") or {}
+    ready = "quad" in (summary.get("asr_modes") or [])
+    availability = "多路环境已就绪" if ready else "尚未检测到多路环境，请检查 Worker 连接和安装"
     worker_section = _section(
-        "算力 Worker 与 Whisper 听写",
-        "将抽取的 16kHz 音频发送至局域网算力机（如 Mac），分时调度 Whisper 听写与 LLM 精翻。",
+        "算力 Worker 与听写方案",
+        "将抽取的 16kHz 音频发送至局域网算力机（如 Mac），依次完成听写与 LLM 精翻。",
         [
             _col(
                 _node(
@@ -229,6 +232,17 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
                     hint="局域网 IP 自动直连绕过代理；离线时群晖自动排队等待上线",
                     persistentHint=True,
                     clearable=True,
+                ),
+                md=6,
+            ),
+            _col(
+                _node(
+                    "VSelect",
+                    model="asr_mode",
+                    label="日语听写方案",
+                    items=[{"title": label, "value": mode} for mode, label in asr_labels.items()],
+                    hint=f"{availability}。四路耗时最长，滑窗发现的轻声须经其他模型复核。自动检测及其他语言使用原版 Whisper。",
+                    persistentHint=True,
                 ),
                 md=6,
             ),
@@ -258,7 +272,7 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
                 _node(
                     "VTextField",
                     model="vad_threshold",
-                    label="VAD 静音过滤阈值（0.0–0.9）",
+                    label="Whisper VAD 静音过滤阈值（0.0–0.9）",
                     type="number",
                     step="0.05",
                     hint="默认 0（推荐关闭，防止轻声/耳语台词被误切）；仅普通影视剧建议填 0.15–0.35",
@@ -269,8 +283,8 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
             _col(
                 _switch(
                     "audio_normalize",
-                    "人声动态增益归一化（推荐）",
-                    "提取音轨时默认执行 aresample 时间轴对齐，开启后叠加 highpass + dynaudnorm 拉平轻声/耳语对白音量",
+                    "Whisper 动态增益归一化",
+                    "仅增强 Whisper 主听，其他模型和局部复听都使用未增强原音。",
                 ),
                 md=6,
             ),
@@ -294,7 +308,7 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
                 _switch(
                     "reuse_ja_srt",
                     "仅重翻中文（复用 .ja.srt 缓存）",
-                    "命中同目录或插件缓存的 .ja.srt 时直接跳过抽音与 Whisper 听写，仅用最新词表/提示词重翻；未命中自动回退完整听写",
+                    "优先复用当前方案缓存，原版 Whisper 也可读取影片同目录的 .ja.srt。命中后跳过所有听写，未命中则重新听写。",
                 ),
                 md=6,
             ),
@@ -616,6 +630,14 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
     ]
 
 
+def _mode_text(mode, model):
+    labels = {"quad": "四路", "triple": "三路", "gap": "保留原版", "dual": "双路 · 日语 Qwen",
+              "moss": "双路 · MOSS", "qwen": "通用 Qwen"}
+    if mode in ("qwen", "dual", "moss"):
+        return labels[mode]
+    return f"{labels.get(mode, 'Whisper')} · {model}"
+
+
 def build_page(plugin: Any) -> List[dict]:
     """Build live status dashboard page for EmbySubRefiner."""
     health = plugin.ping_worker_quick()
@@ -668,8 +690,8 @@ def build_page(plugin: Any) -> List[dict]:
                         _node(
                             "VCardText",
                             content=[
-                                _node("div", text="当前 Whisper 档位", style=MUTED),
-                                _node("div", text=plugin.whisper_model, style="font-size:20px;font-weight:700;margin-top:4px;"),
+                                _node("div", text="当前听写方案", style=MUTED),
+                                _node("div", text=_mode_text(plugin.asr_mode, plugin.whisper_model), style="font-size:20px;font-weight:700;margin-top:4px;"),
                             ],
                         )
                     ],
@@ -822,7 +844,7 @@ def build_page(plugin: Any) -> List[dict]:
                             ),
                             _node(
                                 "div",
-                                text=f"{cur_job.get('stage') or '处理中'} · {prog}% · 模型 {cur_job.get('whisper_model') or plugin.whisper_model}",
+                                text=f"{cur_job.get('stage') or '处理中'} · {prog}% · 方案 {_mode_text(cur_job.get('asr_mode'), cur_job.get('whisper_model') or plugin.whisper_model)}",
                                 style=MUTED,
                             ),
                         ],
@@ -891,7 +913,7 @@ def build_page(plugin: Any) -> List[dict]:
                     "tr",
                     content=[
                         _node("td", text=str(h.get("title") or "-")),
-                        _node("td", text=str(h.get("whisper_model") or "-")),
+                        _node("td", text="缓存重翻" if h.get("retranslated") else _mode_text(h.get("asr_mode"), h.get("whisper_model") or "-")),
                         _node("td", text=f"{h.get('segments', 0)} 条"),
                         _node("td", text=f"{h.get('elapsed_sec', 0)}s"),
                         _node("td", text=str(h.get("dest_dir") or "原地入库")),

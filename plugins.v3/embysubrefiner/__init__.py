@@ -100,7 +100,7 @@ class EmbySubRefiner(_PluginBase):
     plugin_name = "精翻字幕助手"
     plugin_desc = "监听 Emby 收藏影片，自动 AI 听写精翻中字、补打角标、迁移目录并刷新 Emby。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png"
-    plugin_version = "1.5.4"
+    plugin_version = "1.6.0"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "embysubrefiner_"
@@ -119,6 +119,7 @@ class EmbySubRefiner(_PluginBase):
         self._notify_enabled = True
         self._worker_url = ""
         self.whisper_model = "small"
+        self.asr_mode = "whisper"
         self._source_language = "ja"
         self._translate_api_url = ""
         self._translate_api_key = ""
@@ -163,6 +164,7 @@ class EmbySubRefiner(_PluginBase):
             self._worker_url = str(config.get("worker_url") or "").strip().rstrip("/")
             self.whisper_model = core.normalize_whisper_model(config.get("whisper_model"), default="small")
             self._source_language = core.normalize_source_language(config.get("source_language"), default="ja")
+            self.asr_mode = core.effective_asr_mode(config.get("asr_mode"), self._source_language)
             self._translate_api_url = str(config.get("translate_api_url") or "").strip().rstrip("/")
             self._translate_api_key = str(config.get("translate_api_key") or "").strip()
             self._translate_model = str(config.get("translate_model") or "").strip()
@@ -319,6 +321,7 @@ class EmbySubRefiner(_PluginBase):
         return {
             "enabled": self._enabled,
             "whisper_model": self.whisper_model,
+            "asr_mode": self.asr_mode,
             "worker": self.ping_worker_quick(timeout=2.0),
             "current_job": self.get_current_job_snapshot(),
             "queue": self.get_queue_snapshot(),
@@ -340,6 +343,7 @@ class EmbySubRefiner(_PluginBase):
             "notify_enabled": True,
             "worker_url": "",
             "whisper_model": "small",
+            "asr_mode": "whisper",
             "source_language": "ja",
             "translate_api_url": "",
             "translate_api_key": "",
@@ -372,6 +376,8 @@ class EmbySubRefiner(_PluginBase):
         health = self.ping_worker_quick(timeout=1.5)
         status_summary = {
             "enabled": self._enabled,
+            "asr_modes": health.get("asr_modes", []),
+            "asr_labels": core.ASR_LABELS,
             "worker_ok": bool(health.get("ok")),
             "whisper_backend": str(health.get("whisper_backend") or ""),
             "queue_count": len(self.get_queue_snapshot()),
@@ -743,7 +749,7 @@ class EmbySubRefiner(_PluginBase):
     ) -> None:
         ffmpeg = self._find_ffmpeg()
         af_parts = ["aresample=async=1:first_pts=0"]
-        if self._audio_normalize:
+        if self._audio_normalize and self.asr_mode == "whisper":
             af_parts.append("highpass=f=80,dynaudnorm=f=150:g=15:p=0.9")
         cmd = [
             ffmpeg,
@@ -1157,12 +1163,12 @@ class EmbySubRefiner(_PluginBase):
 
     def _find_cached_ja_srt(self, movie_dir: Path, stem: str, number: str = "") -> Optional[Path]:
         self._prune_ja_cache()
-        candidates = [movie_dir / f"{stem}.ja.srt"]
+        candidates = [movie_dir / f"{stem}.ja.srt"] if self.asr_mode == "whisper" else []
         try:
             cache_dir = self._ja_cache_dir()
-            candidates.append(cache_dir / f"{stem}.ja.srt")
+            candidates.append(cache_dir / core.ja_cache_name(stem, self.asr_mode))
             if number:
-                candidates.append(cache_dir / f"{number}.ja.srt")
+                candidates.append(cache_dir / core.ja_cache_name(number, self.asr_mode))
         except Exception:
             pass
         for cand in candidates:
@@ -1195,6 +1201,7 @@ class EmbySubRefiner(_PluginBase):
                 "stage": "准备本地文件与 NFO",
                 "progress": 2,
                 "whisper_model": whisper_model,
+                "asr_mode": self.asr_mode,
             }
         )
 
@@ -1215,13 +1222,17 @@ class EmbySubRefiner(_PluginBase):
                         raw_ja = cached_ja_path.read_text(encoding="utf-8", errors="replace").strip()
                         if raw_ja and "-->" in raw_ja:
                             cached_ja_text = raw_ja
-                            logger.info(f"【EmbySubRefiner】命中 .ja.srt 缓存，跳过抽音与 Whisper: {cached_ja_path}")
+                            logger.info(f"【EmbySubRefiner】命中 .ja.srt 缓存，跳过抽音与听写: {cached_ja_path}")
                     except Exception as exc:
                         logger.warning(f"【EmbySubRefiner】读取 .ja.srt 缓存失败，将回退完整听写: {exc}")
 
             with tempfile.TemporaryDirectory(prefix="embysub_") as tmpdir:
                 wav_path: Optional[Path] = None
                 if not cached_ja_text:
+                    if self.asr_mode != "whisper":
+                        health = self.ping_worker_quick(timeout=5.0)
+                        if self.asr_mode not in (health.get("asr_modes") or []):
+                            raise RuntimeError("Worker 未就绪或不支持选定的日语方案，请检查多路安装")
                     if prefetched_wav is not None and prefetched_wav.is_file() and prefetched_wav.stat().st_size >= 1024:
                         wav_path = prefetched_wav
                         logger.info(f"【EmbySubRefiner】命中预抽音轨流水线，跳过抽音轨: {title}")
@@ -1234,6 +1245,7 @@ class EmbySubRefiner(_PluginBase):
                                 "stage": "ffmpeg 流式抽取音轨中...",
                                 "progress": 5,
                                 "whisper_model": whisper_model,
+                                "asr_mode": self.asr_mode,
                             }
                         )
                         wav_path = Path(tmpdir) / f"{uuid.uuid4().hex[:10]}.wav"
@@ -1249,7 +1261,9 @@ class EmbySubRefiner(_PluginBase):
                 meta_payload = {
                     "job_id": job_id,
                     "whisper_model": whisper_model,
+                    "asr_mode": self.asr_mode,
                     "source_language": self._source_language,
+                    "audio_normalize": self._audio_normalize,
                     "translate_api_url": self._translate_api_url,
                     "translate_api_key": self._translate_api_key,
                     "translate_model": self._translate_model,
@@ -1275,6 +1289,7 @@ class EmbySubRefiner(_PluginBase):
                             "stage": "复用 .ja.srt 缓存，提交仅重翻中文...",
                             "progress": 10,
                             "whisper_model": whisper_model,
+                            "asr_mode": self.asr_mode,
                         }
                     )
                     resp = sess.post(
@@ -1292,6 +1307,7 @@ class EmbySubRefiner(_PluginBase):
                             "stage": "上传音轨至 Mac Worker...",
                             "progress": 10,
                             "whisper_model": whisper_model,
+                            "asr_mode": self.asr_mode,
                         }
                     )
                     assert wav_path is not None
@@ -1334,9 +1350,12 @@ class EmbySubRefiner(_PluginBase):
                         "stage": str(data.get("stage") or st),
                         "progress": mapped_prog,
                         "whisper_model": whisper_model,
+                        "asr_mode": self.asr_mode,
                     }
                 )
                 if st == "done":
+                    if not cached_ja_text and data.get("asr_mode", "whisper") != self.asr_mode:
+                        raise RuntimeError("Worker 返回的听写方案不一致，已停止写入")
                     worker_result = data
                     break
                 if st in ("error", "cancelled"):
@@ -1358,6 +1377,7 @@ class EmbySubRefiner(_PluginBase):
                     "stage": "写入字幕、补打角标并回传 115...",
                     "progress": 90,
                     "whisper_model": whisper_model,
+                    "asr_mode": self.asr_mode,
                 }
             )
             local_srt = movie_dir / f"{stem}.chs.srt"
@@ -1370,7 +1390,7 @@ class EmbySubRefiner(_PluginBase):
             ja_srt_text = str(worker_result.get("jp_srt_text") or "").strip()
             if self._keep_ja_srt and ja_srt_text and "-->" in ja_srt_text:
                 try:
-                    cache_file = self._ja_cache_dir() / f"{stem}.ja.srt"
+                    cache_file = self._ja_cache_dir() / core.ja_cache_name(stem, self.asr_mode)
                     cache_file.write_text(ja_srt_text + ("\n" if not ja_srt_text.endswith("\n") else ""), encoding="utf-8")
                     self._prune_ja_cache()
                 except Exception as exc:
@@ -1403,6 +1423,7 @@ class EmbySubRefiner(_PluginBase):
                         "stage": "整目录迁移至目标目录...",
                         "progress": 93,
                         "whisper_model": whisper_model,
+                        "asr_mode": self.asr_mode,
                     }
                 )
                 target_local_dir = Path(
@@ -1449,6 +1470,7 @@ class EmbySubRefiner(_PluginBase):
                         "stage": "按防风控节奏回传 115...",
                         "progress": 96,
                         "whisper_model": whisper_model,
+                        "asr_mode": self.asr_mode,
                     }
                 )
                 _, fail_entries = self._upload_115_batch(sc, final_cloud_dir, final_upload_files, self._u115_storage_name)
@@ -1500,7 +1522,10 @@ class EmbySubRefiner(_PluginBase):
                     "item_id": item_id,
                     "title": title or stem,
                     "whisper_model": whisper_model,
+                    "asr_mode": self.asr_mode,
                     "segments": seg_count,
+                    "asr_seconds": worker_result.get("asr_seconds", {}),
+                    "retranslated": bool(cached_ja_text),
                     "elapsed_sec": elapsed,
                     "dest_dir": dest_display,
                     "status": hist_status,
@@ -1510,7 +1535,7 @@ class EmbySubRefiner(_PluginBase):
             )
             self._notify(
                 "收藏精翻字幕完成" if not cloud_warnings else "精翻完成（115 同步存在告警）",
-                f"影片：{title or stem}\n模型：{whisper_model}\n字幕：{seg_count} 条\n耗时：{elapsed}s\n目录：{dest_display}{warn_text}",
+                f"影片：{title or stem}\n方案：{core.ASR_LABELS[self.asr_mode]}\n字幕：{seg_count} 条\n耗时：{elapsed}s\n目录：{dest_display}{warn_text}",
             )
             logger.info(f"【EmbySubRefiner】完成: {title or stem} ({seg_count} 条, {elapsed}s -> {dest_display}, 115告警={len(cloud_warnings)})")
             return True
@@ -1522,6 +1547,7 @@ class EmbySubRefiner(_PluginBase):
                     "item_id": item_id,
                     "title": title or item_id,
                     "whisper_model": whisper_model,
+                    "asr_mode": self.asr_mode,
                     "segments": 0,
                     "elapsed_sec": elapsed,
                     "dest_dir": "-",

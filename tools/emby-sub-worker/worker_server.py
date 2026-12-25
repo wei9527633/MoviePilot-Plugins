@@ -41,6 +41,23 @@ from typing import Any, Deque, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 BASE_DIR = Path(__file__).resolve().parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+try:
+    import jp_ensemble
+except ModuleNotFoundError as exc:
+    if exc.name != "jp_ensemble":
+        raise
+    jp_ensemble = None  # Legacy single-file deployment.
+
+
+def available_asr_modes() -> List[str]:
+    modes = ["whisper"]
+    if jp_ensemble and jp_ensemble.ready():
+        modes.extend(jp_ensemble.MODES)
+    return modes
+
+
 TMP_DIR = BASE_DIR / "tmp"
 LOG_DIR = BASE_DIR / "logs"
 CHECKPOINT_DIR = TMP_DIR / "checkpoints"
@@ -626,6 +643,8 @@ def compute_audio_fingerprint(
     source_language: str,
     vad_threshold: float,
     translate_model: str,
+    asr_mode: str = "whisper",
+    normalize: bool = False,
 ) -> str:
     """Compute a stable SHA-256 prefix from audio size + head/mid/tail samples + model params."""
     p = Path(audio_path)
@@ -635,6 +654,8 @@ def compute_audio_fingerprint(
     h.update(
         f"v2|{size}|{whisper_model}|{source_language}|{vad_threshold:.3f}|{translate_model}".encode("utf-8")
     )
+    if asr_mode != "whisper":
+        h.update(f"|jp-1|{asr_mode}|{int(normalize)}|{resolve_whisper_backend()}".encode())
     sample_len = 64 * 1024
     with open(p, "rb") as f:
         if size <= sample_len * 3:
@@ -2437,6 +2458,9 @@ class WorkerState:
             "progress": 0,
             "whisper_model": whisper_model,
             "source_language": source_language,
+            "asr_mode": str(meta.get("asr_mode") or "whisper").strip(),
+            "audio_normalize": bool(meta.get("audio_normalize", False)),
+            "asr_seconds": {},
             "detected_language": "",
             "translate_api_url": str(meta.get("translate_api_url") or "").strip(),
             "translate_api_key": str(meta.get("translate_api_key") or "").strip(),
@@ -2494,6 +2518,8 @@ class WorkerState:
                 "progress": int(j["progress"]),
                 "whisper_model": j["whisper_model"],
                 "source_language": j.get("source_language", "ja"),
+                "asr_mode": j["asr_mode"],
+                "asr_seconds": j["asr_seconds"],
                 "detected_language": j.get("detected_language", ""),
                 "translate_model": j["translate_model"] or DEFAULT_TRANSLATE_MODEL,
                 "number": j["number"],
@@ -2545,6 +2571,7 @@ class WorkerState:
                     "stage": cj["stage"],
                     "progress": int(cj["progress"]),
                     "whisper_model": cj["whisper_model"],
+                    "asr_mode": cj["asr_mode"],
                     "translate_model": cj["translate_model"] or DEFAULT_TRANSLATE_MODEL,
                 }
             q_size = sum(1 for jid in self.queue if self.jobs.get(jid, {}).get("status") == "queued")
@@ -2556,6 +2583,7 @@ class WorkerState:
             "current_job": cur,
             "sakura_running": is_default_llm_healthy(timeout=1.5),
             "whisper_models": PRESET_WHISPER_MODELS,
+            "asr_modes": available_asr_modes(),
             "whisper_backend": resolve_whisper_backend(),
             "custom_models_supported": True,
             "retranslate_from_srt_supported": True,
@@ -2573,6 +2601,11 @@ class WorkerState:
                 p.unlink()
         except Exception:
             pass
+
+    def _whisper_progress(self, job_id: str, percent: int, count: int) -> None:
+        if self.jobs[job_id]["asr_mode"] != "whisper":
+            percent = 5 + (percent - 5) // 4
+        self.update(job_id, progress=percent, segments=count)
 
     def _transcribe_with_whispercpp(
         self,
@@ -2698,7 +2731,7 @@ class WorkerState:
                         ev.get("raw_segs"),
                         ev.get("merged_segs"),
                     )
-                    self.update(job_id, progress=pct, segments=int(ev.get("merged_segs") or 0))
+                    self._whisper_progress(job_id, pct, int(ev.get("merged_segs") or 0))
                 elif etype == "seg":
                     raw_segments.append(
                         _copy_prob_meta(
@@ -2791,7 +2824,7 @@ class WorkerState:
                     seg_item["compression_ratio"] = round(fw_cr, 4)
                 raw_segments.append(seg_item)
                 pct = 5 + int(min(1.0, float(seg.end) / duration) * 43)
-                self.update(job_id, progress=pct, segments=len(raw_segments))
+                self._whisper_progress(job_id, pct, len(raw_segments))
             return raw_segments, detected_lang
         finally:
             del model
@@ -2807,6 +2840,8 @@ class WorkerState:
             audio_path = job["audio_path"]
             whisper_model = job["whisper_model"]
             source_language = job.get("source_language", "ja")
+            mode = job["asr_mode"]
+            normalize = job["audio_normalize"]
             custom_api_url = job["translate_api_url"]
             custom_api_key = job["translate_api_key"]
             custom_model = job["translate_model"]
@@ -2826,7 +2861,8 @@ class WorkerState:
             try:
                 prune_expired_checkpoints(CHECKPOINT_DIR, CHECKPOINT_TTL_SEC)
                 tx_model_key = custom_model or DEFAULT_TRANSLATE_MODEL
-                fp = compute_audio_fingerprint(audio_path, whisper_model, source_language, vad_threshold, tx_model_key)
+                fp = compute_audio_fingerprint(audio_path, whisper_model, source_language, vad_threshold,
+                                               tx_model_key, mode, normalize)
                 ckpt_dir = CHECKPOINT_DIR / fp
                 ckpt_dir.mkdir(parents=True, exist_ok=True)
             except Exception as exc:
@@ -2870,7 +2906,7 @@ class WorkerState:
                 self.update(
                     job_id,
                     status="transcribing",
-                    stage="复用原文 .ja.srt 缓存，跳过 Whisper 听写...",
+                    stage="复用原文 .ja.srt 缓存，跳过听写...",
                     detected_language=detected_lang,
                     whisper_sec=0.0,
                     segments=len(segments),
@@ -2894,46 +2930,50 @@ class WorkerState:
             if not resumed_stage_a:
                 # Unload any previously started Sakura LLM before running Whisper on unified-memory GPUs
                 self.llm.stop_if_owned()
-                self.update(job_id, status="transcribing", stage=f"Whisper ({whisper_model}) 加载模型中...", progress=3)
-                whisper_lang_arg: Optional[str] = None if source_language in ("", "auto") else source_language
-                effective_backend = resolve_whisper_backend()
-                if effective_backend == "whispercpp" and _can_use_whispercpp(whisper_model, vad_threshold):
-                    backend_used = "whispercpp"
-                    raw_segments, detected_lang = self._transcribe_with_whispercpp(
-                        job_id, audio_path, whisper_model, whisper_lang_arg, cancel_ev, checkpoint_dir=ckpt_dir
-                    )
-                else:
-                    if effective_backend == "whispercpp":
-                        reason = "vad>0" if vad_threshold > 0.0 else "custom model"
-                        log.info("[%s] Falling back to faster-whisper (%s)", job_id, reason)
-                    backend_used = "faster-whisper"
-                    raw_segments, detected_lang = self._transcribe_with_faster_whisper(
-                        job_id, audio_path, whisper_model, whisper_lang_arg, vad_threshold, cancel_ev
-                    )
+                self.update(job_id, status="transcribing", stage="准备听写模型...", progress=3)
+                lang_arg = None if source_language in ("", "auto") else source_language
+                use_cpp = resolve_whisper_backend() == "whispercpp" and _can_use_whispercpp(whisper_model, vad_threshold)
 
+                def original(path: str) -> List[Dict[str, Any]]:
+                    nonlocal detected_lang
+                    if use_cpp:
+                        raw, detected_lang = self._transcribe_with_whispercpp(
+                            job_id, path, whisper_model, lang_arg, cancel_ev, checkpoint_dir=ckpt_dir
+                        )
+                    else:
+                        raw, detected_lang = self._transcribe_with_faster_whisper(
+                            job_id, path, whisper_model, lang_arg, vad_threshold, cancel_ev
+                        )
+                    stats: Dict[str, Any] = {}
+                    rows = filter_segments(raw, stats=stats)
+                    if str(detected_lang or source_language).lower() == "ja":
+                        rows = merge_fragmented_jp_segments(rows)
+                    log.info("[%s] Whisper raw=%d merged=%d stats=%s", job_id, len(raw), len(rows), stats)
+                    return rows
+
+                if mode == "whisper":
+                    segments = original(audio_path)
+                else:
+                    if source_language != "ja" or mode not in available_asr_modes():
+                        raise RuntimeError("听写方案不可用，请确认源语言为日语并安装多路 Worker")
+                    def report(title: str, progress: int, seconds: dict) -> None:
+                        self.update(job_id, stage=title, progress=progress, asr_seconds=seconds)
+                        log.info("[%s] %s %s elapsed=%s", job_id, mode, title, seconds)
+
+                    model_path = Path(WHISPER_CPP_MODELS_DIR) / f"ggml-{whisper_model}.bin"
+                    if whisper_model.endswith(".bin"):
+                        model_path = Path(whisper_model).resolve()
+                    segments = jp_ensemble.transcribe(
+                        audio_path, mode, normalize, original, model_path if use_cpp else None,
+                        cancel_ev, ckpt_dir, report, parse_srt_to_segments, filter_segments
+                    )
+                    self._cleanup_audio(audio_path)
+                    detected_lang = "ja"
                 whisper_sec = time.time() - t0
-                filter_stats: Dict[str, Any] = {}
-                segments = filter_segments(raw_segments, stats=filter_stats)
-                before_merge = len(segments)
-                if str(detected_lang or source_language).strip().lower() == "ja":
-                    segments = merge_fragmented_jp_segments(segments)
-                log.info(
-                    "[%s] Whisper (%s) finished in %.1fs: raw=%d -> clean=%d -> merged=%d (prob_drop=%d, window_drop=%d, rule_drop=%d, mean_prob=%s)",
-                    job_id,
-                    backend_used,
-                    whisper_sec,
-                    len(raw_segments),
-                    before_merge,
-                    len(segments),
-                    filter_stats.get("dropped_prob", 0),
-                    filter_stats.get("dropped_window", 0),
-                    filter_stats.get("dropped_rule", 0),
-                    filter_stats.get("mean_prob_kept"),
-                )
                 self.update(job_id, whisper_sec=whisper_sec, segments=len(segments), progress=49)
 
                 if not segments:
-                    raise RuntimeError("Whisper 未识别到有效日文台词")
+                    raise RuntimeError("听写未识别到有效台词")
 
                 jp_srt = build_srt(segments, text_key="jp")
                 if stage_a_file is not None:
@@ -3209,6 +3249,8 @@ def main() -> None:
     def _handle_signal(signum: int, _frame: Any) -> None:
         log.info("Received signal %s, shutting down...", signum)
         STATE.shutdown_event.set()
+        if STATE.current_job_id:
+            STATE.cancel(STATE.current_job_id)
         STATE.wakeup.set()
         STATE.llm.stop_if_owned()
         threading.Thread(target=server.shutdown, daemon=True).start()
@@ -3216,6 +3258,7 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
     server.serve_forever()
+    worker_thread.join(timeout=8)
 
 
 if __name__ == "__main__":
