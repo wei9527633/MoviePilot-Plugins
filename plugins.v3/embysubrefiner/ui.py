@@ -419,7 +419,7 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
                 ),
                 md=6,
             ),
-            _col(_switch("use_glossary", "启用术语表与词典（推荐）", "自动复用 JavOrganizer 内置词典与离线女优库，按台词动态注入"), md=6),
+            _col(_switch("use_glossary", "启用术语表与词典（推荐）", "复用 JavOrganizer 词典，从 NFO 原始标题、简介及演员名单恢复日中姓名对照，仅向翻译模型提供台词命中的词条。"), md=6),
             _col(
                 _node(
                     "VTextarea",

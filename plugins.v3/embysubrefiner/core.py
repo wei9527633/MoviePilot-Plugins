@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import logging
 import re
 import sqlite3
 import xml.etree.ElementTree as ET
@@ -224,6 +225,8 @@ def parse_nfo_metadata(nfo_path: Path) -> Dict[str, Any]:
         "number": "",
         "title": "",
         "original_title": "",
+        "plot": "",
+        "outline": "",
         "actors": [],
         "tags": [],
         "runtime": 0,
@@ -240,6 +243,8 @@ def parse_nfo_metadata(nfo_path: Path) -> Dict[str, Any]:
     meta["number"] = (root.findtext("num") or "").strip()
     meta["title"] = (root.findtext("title") or "").strip()
     meta["original_title"] = (root.findtext("originaltitle") or "").strip()
+    meta["plot"] = (root.findtext("plot") or "").strip()
+    meta["outline"] = (root.findtext("outline") or "").strip()
     if not meta["number"] and meta["title"]:
         m = _JAV_CODE_RE.search(meta["title"])
         if m:
@@ -421,6 +426,35 @@ def _lookup_dict_pack_actresses(db_paths: List[Path], names: List[str]) -> List[
     return out
 
 
+def _recover_actor_names(
+    db_paths: List[Path], actors: List[str], texts: List[str]
+) -> List[Tuple[str, str, str]]:
+    """Use JavOrganizer's own tokenizer and name matching on an existing dictionary."""
+    db = next((path for path in db_paths if path.is_file()), None)
+    if not db or not any(texts):
+        return []
+    try:
+        from app.plugins.javorganizer.dict_pack import TranslationDictPack  # type: ignore
+
+        if not hasattr(TranslationDictPack, "lookup_actresses_in_text"):
+            return []
+
+        class ReadOnlyPack(TranslationDictPack):
+            def _ensure_db_ready(self) -> None:
+                # Only JavOrganizer may migrate or remove its legacy dictionary files.
+                pass
+
+        pack = ReadOnlyPack(cache_dir=db.parent, enabled=True, use_mp_proxy=False)
+        pack.db_path = db
+        return pack.lookup_actresses_in_text(texts, known_zh_actors=actors) or []
+    except ImportError:
+        return []
+    except Exception as exc:
+        # This optional integration must not interrupt a subtitle job.
+        logging.getLogger(__name__).warning("JavOrganizer 姓名反查不可用，保留原有词表 (%s)", type(exc).__name__)
+        return []
+
+
 def build_job_glossary(
     nfo_meta: Dict[str, Any],
     custom_glossary_text: str = "",
@@ -453,6 +487,20 @@ def build_job_glossary(
         ]
         for jp, zh, note in _lookup_dict_pack_actresses(db_cands, actors):
             _add(jp, zh, note)
+        # A translated NFO may retain Japanese names only in the original
+        # title or synopsis. Only field zero gets JavOrganizer's title-tail
+        # heuristic, so never promote a synopsis to the first slot.
+        title = str(nfo_meta.get("original_title") or nfo_meta.get("title") or "").strip()
+        texts = [title]
+        for field in ("title", "plot", "outline"):
+            text = str(nfo_meta.get(field) or "").strip()
+            if text and text not in texts:
+                texts.append(text)
+        for jp, zh, note in _recover_actor_names(db_cands, actors, texts):
+            _add(jp, zh, note)
+        for jp, zh in actress_map.items():
+            if any(jp in text for text in texts):
+                _add(jp, zh, "女优名")
         for act in actors:
             if act in actress_map:
                 _add(act, actress_map[act], "女优名")

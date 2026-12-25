@@ -86,6 +86,72 @@ class TestEmbySubRefinerCore(unittest.TestCase):
             self.assertEqual(pairs["CustomSrc"], "自定义目标")
             self.assertEqual(pairs["テスト花子"], "测试花子")
 
+    def test_translated_cast_recovered_with_javorganizer_pack(self) -> None:
+        """Exercise the real lookup against a local SQLite pack without MoviePilot."""
+        import types
+        from unittest.mock import patch
+
+        module_name = "app.plugins.javorganizer.dict_pack"
+        path = REPO_ROOT / "plugins.v3" / "javorganizer" / "dict_pack.py"
+        spec = importlib.util.spec_from_file_location(module_name, path)
+        pack = importlib.util.module_from_spec(spec)
+        deps = {
+            module_name: pack,
+            "app.plugins.javorganizer.models": types.SimpleNamespace(JavMetadata=object),
+            "app.plugins.javorganizer.translator": types.SimpleNamespace(
+                Translator=types.SimpleNamespace(_resolve_proxy=lambda *_: None), to_simplified=str
+            ),
+            "requests": types.ModuleType("requests"),
+        }
+        with patch.dict(sys.modules, deps), tempfile.TemporaryDirectory() as td:
+            spec.loader.exec_module(pack)
+            db = Path(td) / "dict_pack.db"
+            conn = sqlite3.connect(str(db))
+            conn.execute("CREATE TABLE sec_actresses (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+            pairs = {"山田はな": "山田花", "青木みどり": "青木绿", "海の家": "无关姓名"}
+            conn.executemany("INSERT INTO sec_actresses VALUES (?, ?)",
+                             [(pack.sha256_key(jp), zh) for jp, zh in pairs.items()])
+            conn.commit()
+            conn.close()
+            nfo = Path(td) / "test.nfo"
+            nfo.write_text(
+                "<movie><originaltitle>春の旅 山田はな</originaltitle><title>春游</title>"
+                "<plot>青木みどりと過ごす夏。</plot><outline>海の家</outline>"
+                "<actor><name>山田花</name></actor><actor><name>青木绿</name></actor></movie>",
+                encoding="utf-8",
+            )
+            meta = core.parse_nfo_metadata(nfo)
+            self.assertEqual(meta["outline"], "海の家")
+            with patch.object(pack.TranslationDictPack, "_ensure_db_ready") as migrate:
+                glossary = core.build_job_glossary(meta, dict_db_paths=[db])
+                migrate.assert_not_called()
+            self.assertIn(["山田はな", "山田花", "女优名"], glossary)
+            self.assertIn(["青木みどり", "青木绿", "女优名"], glossary)
+            self.assertNotIn("海の家", [entry[0] for entry in glossary])
+
+            (Path(td) / "overrides.json").write_text(
+                '{"actresses":{"山田はな":"山田华"}}', encoding="utf-8")
+            self.assertIn(["山田はな", "山田华", "女优名"], core.build_job_glossary(meta, dict_db_paths=[db]))
+            custom = core.build_job_glossary(meta, "山田はな=小花", dict_db_paths=[db])
+            self.assertEqual([zh for jp, zh, _ in custom if jp == "山田はな"], ["小花"])
+            self.assertEqual(core.build_job_glossary(meta, use_jav_dict=False, dict_db_paths=[db]), [])
+
+    def test_actor_lookup_optional_and_uses_title_fallback(self) -> None:
+        from unittest.mock import patch
+
+        meta = {"title": "映画 山田はな", "actors": ["山田花"]}
+        with patch.object(core, "_load_jav_glossary_entries", return_value=([], {"山田はな": "山田花"})):
+            with tempfile.TemporaryDirectory() as td:
+                missing = Path(td) / "dict_pack.db"
+                self.assertIn(["山田はな", "山田花", "女优名"],
+                              core.build_job_glossary(meta, dict_db_paths=[missing]))
+                self.assertFalse(missing.exists())
+                missing.touch()
+                with patch.dict(sys.modules, {"app.plugins.javorganizer.dict_pack": None}):
+                    result = core.build_job_glossary(meta, "先輩=前辈", dict_db_paths=[missing])
+                self.assertIn(["山田はな", "山田花", "女优名"], result)
+                self.assertIn(["先輩", "前辈", ""], result)
+
     def test_validate_srt_text(self) -> None:
         good = "1\n00:00:01,000 --> 00:00:03,000\n你好\n\n2\n00:00:04,000 --> 00:00:06,000\n世界\n"
         ok, cnt, _ = core.validate_srt_text(good)
