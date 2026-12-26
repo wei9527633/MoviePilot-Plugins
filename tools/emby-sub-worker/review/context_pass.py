@@ -15,10 +15,23 @@ def sense(x, j):
         and re.search("似合|可愛|かわいい", nearby)
     ):
         return "着る"
+    # Short excerpts can start after the order. Require independent clues
+    # (ingredients, dishes, or service) and exclude competing clothing cues.
+    food_clues = set(
+        re.findall(
+            "ケーキ|パン|トッピング|バター|蜂蜜|ミルク|砂糖|サラダ|スープ|珈琲|コーヒー|デザート|チーズ|アイス|ドリンク|ランチ|ディナー",
+            nearby,
+        )
+    )
     if (
         "フード" in x["new"]
-        and re.search("注文|レストラン|メニュー|料理|食事", nearby)
-        and not re.search("パーカー|コート", nearby)
+        and (
+            re.search("注文|レストラン|メニュー|料理|食事", nearby)
+            or len(food_clues) >= 2
+        )
+        and not re.search(
+            "パーカー|コート|ジャケット|帽子|かぶる|被る|マスク|防護", nearby
+        )
     ):
         return "food"
     return ""

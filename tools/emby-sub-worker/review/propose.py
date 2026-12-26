@@ -103,8 +103,19 @@ def local_terms(x, old, names, memory):
         if hits:
             old = max(hits)[1]
             reasons.append("片内称呼与原声同音或共尾")
+    # A loanword may occur only once. Require the same following syllables
+    # in a short decode and at least two other independent families.
+    singletons = set()
+    for engine in ("Reazon", "Sense"):
+        raw = norm(x["sound"]["短窗" + engine])
+        for m in re.finditer(r"[ァ-ヶー]{5,}(?=[ぁ-ん]{3})", raw):
+            w = m[0]
+            tail = raw[m.end() : m.end() + 3]
+            if w not in old and tail in old and len(families(x, w + tail, True)) >= 3:
+                singletons.add(w)
     for w in sorted(
-        set(x["hints"] + x.get("terms", [])) - set(names), key=lambda t: (-len(t), t)
+        (set(x["hints"] + x.get("terms", [])) | singletons) - set(names),
+        key=lambda t: (-len(t), t),
     ):
         v = kana(w)
         if w in old or len(v) < 4:
@@ -264,6 +275,20 @@ def suggest(x, names, memory):
                 and sim(kana(part), kana(tail)) >= 0.53
             ):
                 return endings(o, o[:start] + part), "三路共尾分句"
+    # For long statements, a second source can corroborate both corrected
+    # clauses directly even if there is no repeated term elsewhere in the clip.
+    if (
+        len(a) >= 20
+        and not re.search(r"[。！？].", o)
+        and sim(u, z) > 0.64
+        and 0.8 < len(u) / len(z) < 1.25
+        and a[-4:] == norm(o)[-4:]
+        and len(re.findall("[一-龥]", a[:5])) >= 2
+        and len(families(x, a[:5])) >= 3
+        and len(families(x, a[:-5])) >= 2
+        and not re.search("僕|私|お前|俺|あなた|さん|君|先生", a + o)
+    ):
+        return endings(o, a), "复听首尾分段交叉核对"
     for w in x.get("terms", []):
         if w not in a or w in o or len(families(x, w, True)) < 2:
             continue

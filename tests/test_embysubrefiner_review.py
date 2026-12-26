@@ -89,3 +89,57 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(self.job(enabled=False)["review"], {})
         self.assertEqual(self.job(ready=False)["review"]["state"], "unavailable")
         self.assertEqual(self.job(custom=True)["review"]["state"], "custom_model")
+
+
+class ReviewLanguageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(worker_dir / "review"))
+        cls.addClassCleanup(sys.path.pop, 0)
+        try:
+            import context_pass
+            import apply_review
+            import propose
+            from textbase import Cue
+        except ModuleNotFoundError as e:
+            if e.name in ("numpy", "pykakasi"):
+                raise unittest.SkipTest("requires ensemble dependencies") from e
+            raise
+        cls.context = context_pass
+        cls.rules = apply_review
+        cls.propose = propose
+        cls.cue = Cue
+
+    def test_short_context(self):
+        item = {"new": "フードに関して聞きたいです", "a": 1000}
+        scene = [self.cue(1, 900, "チーズとサラダはいかがですか")]
+        self.assertEqual(self.context.sense(item, scene), "food")
+        self.assertEqual(self.context.sense(item, []), "")
+        self.assertEqual(
+            self.context.sense(item, [self.cue(1, 900, "チーズ、チーズ")]), ""
+        )
+        self.assertEqual(
+            self.context.sense(item, scene + [self.cue(950, 1000, "パーカーの帽子")]),
+            "",
+        )
+
+    def test_loanword_requires_three_families(self):
+        new = "チョコレートとかも"
+        old = "チョコレードとかも"
+        x = dict(
+            a=1000,
+            hints=[],
+            alts={"Qwen": new, "Qwen:ja": new},
+            sound={"短窗Reazon": new, "短窗Sense": "", "增益Reazon": new},
+        )
+        self.assertEqual(self.propose.local_terms(x, old, [], [])[0], old)
+        x["alts"]["Whisper"] = new
+        self.assertEqual(self.propose.local_terms(x, old, [], [])[0], new)
+        x["alts"]["Whisper"] = "チョコレートだよ"
+        self.assertEqual(self.propose.local_terms(x, old, [], [])[0], old)
+
+    def test_unsupported_hood(self):
+        x = {"new": "フードについて質問があります", "zh": "我有个问题。"}
+        self.assertTrue(self.rules.zh_guard(x, "关于兜帽有个问题。", [], ""))
+        self.assertTrue(self.rules.zh_guard(x, "关于面罩有个问题。", [], "food"))
+        self.assertFalse(self.rules.zh_guard(x, "关于餐点有个问题。", [], "food"))

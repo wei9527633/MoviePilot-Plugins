@@ -155,6 +155,13 @@ def zh_guard(x, t, names, meaning):
         and not re.search("吃|餐|食|菜|料理", t)
     ):
         return "场景词义冲突"
+    if (
+        "フード" in jp
+        and meaning != "food"
+        and re.search("面罩|兜帽|帽子", t)
+        and not re.search("面罩|兜帽|帽子", old)
+    ):
+        return "外来词缺少场景证据"
     if any(clean(t) == clean(n) for n in x.get("adjacent", []) if len(clean(n)) >= 5):
         return "重复邻句"
     return ""
