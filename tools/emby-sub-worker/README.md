@@ -2,6 +2,19 @@
 
 配合 MoviePilot v3 插件 **`EmbySubRefiner`（精翻字幕助手）** 使用，支持部署在 **macOS / Linux / Windows**（CPU 或 NVIDIA GPU 均可）。
 
+## 1.8.0 日语自动复核（实验）
+
+更新 Worker 时复制本目录的 Python 文件、整个 `review/` 目录及安装脚本。先安装低声补漏环境。插件中将源语言设为日语、方案设为低声补漏，并使用本机精翻。自动复核开关默认打开。直接调用 Worker 需在任务元数据中发送 `"auto_review": true`。仅从日文缓存重翻时没有原声，跳过本步。自定义翻译服务不会被本地模型覆盖。
+
+复核会额外生成通用 Qwen 全片候选，结合 Whisper、日语 Qwen 和 MOSS，对有分歧的句子进行不同长度的原声复听、假名及音素对齐、语境检查和中文复译。来源相同的多个窗口只算一票。复核只改字幕内容，不调整条数和时间轴。可能漏改或误改，建议开启旧字幕备份。耗时和断点占用会增加。任务成功或未启用断点时清理临时文件，取消时保留启用的断点。
+
+### 在 Apple Silicon 上配置复核
+
+1. 将本机可用的日语审校 GGUF 放入 `ensemble-v1/review/gemma.gguf`，或用 `REVIEW_MODEL` 指定。翻译使用 `~/SakuraLLM/models/Sakura*.gguf`，多模型时请用 `REVIEW_SAKURA_MODEL` 指定 GGUF 路径。用 `LLAMA_SERVER` 指定支持聊天接口及 `--reasoning off --no-mmproj` 的可执行文件，默认 `~/SakuraLLM/bin/llama-server`。
+2. 同一目录还需日语假名 CTC 模型 `kana.onnx` 和 `vocab.json`，以及日语 HuBERT phoneme CTC v4 的 `ph_model_q4.onnx` 和 `ph_vocab.json`。可用 `REVIEW_ACOUSTIC` 指定这四个文件的目录。模型和词表需自行准备，具体文件哈希见 `install_review.sh`，仓库不含权重。
+3. 在 Worker 目录执行 `bash install_review.sh` 校验资源并安装隔离依赖。使用自定义环境变量时也要在 Worker 启动环境中设置。重启后检查 `/health` 的 `review_ready`。复核模型只在回环地址临时启动。若本地翻译服务由外部进程常驻，Worker 不会关闭它，复核会跳过以避免同时加载大模型。
+4. 任务结果的 `review` 对象包含状态，完成时还有检查、修改、保留提案数量和耗时。模型缺失、复核异常时使用原精翻结果，处理历史显示原因。取消任务不会转为成功。切换模型后应避免复用旧模型的断点。
+
 ## 1.7.0 可选日语低声补漏（实验）
 
 在插件的算力设置中固定源语言为日语，选择「低声补漏（实验）」。已有任务配置不会自动切换。请先在非正式片库试用，自动添加的短答可能存在错听、重复和时间偏移。可随时切回原方案。

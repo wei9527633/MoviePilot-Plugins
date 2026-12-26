@@ -35,12 +35,13 @@ def ready():
         return False
 
 
-def run_command(cmd, cwd, event, label, timeout=12 * 3600):
+def run_command(cmd, cwd, event, label, timeout=12 * 3600, extra_env=None):
     env = dict(os.environ, SUB_ENSEMBLE_DIR=str(ROOT), HF_HOME=str(ROOT / "hf"),
                HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", WHISPERJAV_DISABLE_UPDATE_CHECK="1",
                WHISPERJAV_FIREREDVAD_MODEL_DIR=str(FIRE), OMP_NUM_THREADS="4",
                PYTORCH_ENABLE_MPS_FALLBACK="1", PYTHONUNBUFFERED="1",
                PATH=str(BIN) + os.pathsep + os.environ.get("PATH", ""))
+    env.update(extra_env or {})
     log = cwd / "stage.log"
     deadline = time.monotonic() + timeout
     if event.is_set():

@@ -100,7 +100,7 @@ class EmbySubRefiner(_PluginBase):
     plugin_name = "精翻字幕助手"
     plugin_desc = "监听 Emby 收藏影片，自动 AI 听写精翻中字、补打角标、迁移目录并刷新 Emby。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png"
-    plugin_version = "1.7.0"
+    plugin_version = "1.8.0"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "embysubrefiner_"
@@ -132,6 +132,7 @@ class EmbySubRefiner(_PluginBase):
         self._vad_threshold = 0.0
         self._prefetch_audio = True
         self._enable_checkpoint = True
+        self._auto_review = True
         self._keep_ja_srt = True
         self._reuse_ja_srt = False
         self._ja_cache_days = 30
@@ -177,6 +178,7 @@ class EmbySubRefiner(_PluginBase):
             self._vad_threshold = 0.0 if raw_vad in (None, "") else core.clamp_float(raw_vad, 0.0, 0.0, 0.9)
             self._prefetch_audio = bool(config.get("prefetch_audio", True))
             self._enable_checkpoint = bool(config.get("enable_checkpoint", True))
+            self._auto_review = bool(config.get("auto_review", True))
             self._keep_ja_srt = bool(config.get("keep_ja_srt", True))
             self._reuse_ja_srt = bool(config.get("reuse_ja_srt", False))
             raw_ja_days = config.get("ja_cache_days")
@@ -322,6 +324,7 @@ class EmbySubRefiner(_PluginBase):
             "enabled": self._enabled,
             "whisper_model": self.whisper_model,
             "asr_mode": self.asr_mode,
+            "auto_review": self._auto_review,
             "worker": self.ping_worker_quick(timeout=2.0),
             "current_job": self.get_current_job_snapshot(),
             "queue": self.get_queue_snapshot(),
@@ -356,6 +359,7 @@ class EmbySubRefiner(_PluginBase):
             "vad_threshold": 0.0,
             "prefetch_audio": True,
             "enable_checkpoint": True,
+            "auto_review": True,
             "keep_ja_srt": True,
             "reuse_ja_srt": False,
             "ja_cache_days": 30,
@@ -377,6 +381,7 @@ class EmbySubRefiner(_PluginBase):
         status_summary = {
             "enabled": self._enabled,
             "asr_modes": health.get("asr_modes", []),
+            "review_ready": bool(health.get("review_ready")),
             "asr_labels": core.ASR_LABELS,
             "worker_ok": bool(health.get("ok")),
             "whisper_backend": str(health.get("whisper_backend") or ""),
@@ -1273,6 +1278,7 @@ class EmbySubRefiner(_PluginBase):
                     "max_retries": self._max_retries,
                     "vad_threshold": self._vad_threshold,
                     "enable_checkpoint": self._enable_checkpoint,
+                    "auto_review": self._auto_review and self.asr_mode == "quiet" and not cached_ja_text,
                     "number": nfo_meta.get("number", ""),
                     "title_zh": title,
                     "actors": nfo_meta.get("actors", []),
@@ -1515,6 +1521,12 @@ class EmbySubRefiner(_PluginBase):
                 self.save_data("processed", sorted(processed))
 
             elapsed = round(time.time() - t_start, 1)
+            review = worker_result.get("review") or {}
+            if meta_payload["auto_review"] and not review:
+                review = {"state": "unavailable"}
+            review_note = ui.review_text(review)
+            if review_note:
+                logger.info(f"【EmbySubRefiner】{review_note}")
             hist_status = "success" if not cloud_warnings else "partial"
             warn_text = ("\n115 告警：" + "；".join(cloud_warnings[:4])) if cloud_warnings else ""
             self._append_history(
@@ -1525,6 +1537,7 @@ class EmbySubRefiner(_PluginBase):
                     "asr_mode": self.asr_mode,
                     "segments": seg_count,
                     "asr_seconds": worker_result.get("asr_seconds", {}),
+                    "review": review,
                     "retranslated": bool(cached_ja_text),
                     "elapsed_sec": elapsed,
                     "dest_dir": dest_display,
@@ -1535,7 +1548,7 @@ class EmbySubRefiner(_PluginBase):
             )
             self._notify(
                 "收藏精翻字幕完成" if not cloud_warnings else "精翻完成（115 同步存在告警）",
-                f"影片：{title or stem}\n方案：{core.ASR_LABELS[self.asr_mode]}\n字幕：{seg_count} 条\n耗时：{elapsed}s\n目录：{dest_display}{warn_text}",
+                f"影片：{title or stem}\n方案：{core.ASR_LABELS[self.asr_mode]}\n字幕：{seg_count} 条\n耗时：{elapsed}s\n目录：{dest_display}{warn_text}" + (f"\n{review_note}" if review_note else ""),
             )
             logger.info(f"【EmbySubRefiner】完成: {title or stem} ({seg_count} 条, {elapsed}s -> {dest_display}, 115告警={len(cloud_warnings)})")
             return True

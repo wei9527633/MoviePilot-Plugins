@@ -30,6 +30,7 @@ import socketserver
 import subprocess
 import sys
 import threading
+import tempfile
 import time
 import urllib.request
 import uuid
@@ -49,6 +50,14 @@ except ModuleNotFoundError as exc:
     if exc.name != "jp_ensemble":
         raise
     jp_ensemble = None  # Legacy single-file deployment.
+
+
+try:
+    import jp_review
+except ModuleNotFoundError as exc:
+    if exc.name not in ("jp_review", "jp_ensemble"):
+        raise
+    jp_review = None
 
 
 def available_asr_modes() -> List[str]:
@@ -2496,6 +2505,8 @@ class WorkerState:
             "asr_mode": str(meta.get("asr_mode") or "whisper").strip(),
             "audio_normalize": bool(meta.get("audio_normalize", False)),
             "asr_seconds": {},
+            "auto_review": bool(meta.get("auto_review", False)),
+            "review": {},
             "detected_language": "",
             "translate_api_url": str(meta.get("translate_api_url") or "").strip(),
             "translate_api_key": str(meta.get("translate_api_key") or "").strip(),
@@ -2555,6 +2566,7 @@ class WorkerState:
                 "source_language": j.get("source_language", "ja"),
                 "asr_mode": j["asr_mode"],
                 "asr_seconds": j["asr_seconds"],
+                "review": j.get("review", {}),
                 "detected_language": j.get("detected_language", ""),
                 "translate_model": j["translate_model"] or DEFAULT_TRANSLATE_MODEL,
                 "number": j["number"],
@@ -2619,6 +2631,7 @@ class WorkerState:
             "sakura_running": is_default_llm_healthy(timeout=1.5),
             "whisper_models": PRESET_WHISPER_MODELS,
             "asr_modes": available_asr_modes(),
+            "review_ready": bool(jp_review and jp_review.ready()),
             "whisper_backend": resolve_whisper_backend(),
             "custom_models_supported": True,
             "retranslate_from_srt_supported": True,
@@ -2891,6 +2904,15 @@ class WorkerState:
             number = job["number"]
             self.current_job_id = job_id
 
+        review = {}
+        review_tmp = None
+        requested = job["auto_review"] and mode == "quiet" and source_language == "ja" and not input_jp_srt
+        if requested:
+            if custom_api_url:
+                review = {"state": "custom_model"}
+            elif not jp_review or not jp_review.ready():
+                review = {"state": "unavailable"}
+        review_enabled = requested and not review
         ckpt_dir: Optional[Path] = None
         if enable_checkpoint and not input_jp_srt and audio_path:
             try:
@@ -2920,6 +2942,10 @@ class WorkerState:
             len(glossary),
         )
         try:
+            asr_dir = ckpt_dir
+            if review_enabled and asr_dir is None:
+                review_tmp = tempfile.TemporaryDirectory(prefix="review-", dir=TMP_DIR)
+                asr_dir = Path(review_tmp.name)
             # --- Stage A: Whisper Transcription (with checkpoint / .ja.srt reuse) ---
             stage_a_file = (ckpt_dir / "stage_a.json") if ckpt_dir else None
             segments: List[Dict[str, Any]] = []
@@ -2957,7 +2983,8 @@ class WorkerState:
                         detected_lang = str(sa.get("detected_lang") or source_language or "ja").lower()
                         jp_srt = str(sa.get("jp_srt") or build_srt(segments, text_key="jp", min_seconds=min_seconds))
                         resumed_stage_a = True
-                        self._cleanup_audio(audio_path)
+                        if not review_enabled:
+                            self._cleanup_audio(audio_path)
                         log.info("[%s] Resumed Stage A checkpoint: %d segments (skipped Whisper)", job_id, len(segments))
                         self.update(job_id, status="transcribing", detected_language=detected_lang, whisper_sec=0.0, segments=len(segments), progress=49)
                 except Exception as exc:
@@ -3001,9 +3028,10 @@ class WorkerState:
                         model_path = Path(whisper_model).resolve()
                     segments = jp_ensemble.transcribe(
                         audio_path, mode, normalize, original, model_path if use_cpp else None,
-                        cancel_ev, ckpt_dir, report, parse_srt_to_segments, filter_segments
+                        cancel_ev, asr_dir, report, parse_srt_to_segments, filter_segments
                     )
-                    self._cleanup_audio(audio_path)
+                    if not review_enabled:
+                        self._cleanup_audio(audio_path)
                     detected_lang = "ja"
                 whisper_sec = time.time() - t0
                 self.update(job_id, whisper_sec=whisper_sec, segments=len(segments), progress=49)
@@ -3081,6 +3109,27 @@ class WorkerState:
 
             translate_sec = time.time() - t1
             zh_srt = build_srt(segments, text_key="zh", min_seconds=min_seconds)
+            if review_enabled:
+                def review_progress(label):
+                    self.update(job_id, stage=f"自动复核 · {label}", progress=98)
+                try:
+                    self.llm.stop_if_owned()
+                    if is_default_llm_healthy(timeout=1.0):
+                        review = {"state": "external_llm"}
+                    else:
+                        jp_srt, zh_srt, review = jp_review.run(
+                            audio_path, jp_srt, zh_srt, asr_dir, cancel_ev, review_progress,
+                            parse_srt_to_segments, build_srt,
+                        )
+                except Exception as exc:
+                    if cancel_ev.is_set() or str(exc) == "cancelled":
+                        raise RuntimeError("cancelled") from exc
+                    log.warning("[%s] Review skipped, retaining both original tracks (%s)", job_id, type(exc).__name__)
+                    review = {"state": "fallback", "error_type": type(exc).__name__}
+                finally:
+                    self._cleanup_audio(audio_path)
+                if cancel_ev.is_set():
+                    raise RuntimeError("cancelled")
             if ckpt_dir is not None and ckpt_dir.exists():
                 shutil.rmtree(ckpt_dir, ignore_errors=True)
             log.info(
@@ -3096,7 +3145,10 @@ class WorkerState:
             self.update(
                 job_id,
                 status="done",
-                stage="精翻完成",
+                stage=("精翻完成" if not review else
+                       f"自动复核完成，修改 {review['changed']} 条" if review.get("state") == "done" else
+                       "未完成自动复核，保留精翻底稿"),
+                review=review,
                 progress=100,
                 segments=len(segments),
                 translate_sec=translate_sec,
@@ -3117,6 +3169,8 @@ class WorkerState:
                 finished_at=time.time(),
             )
         finally:
+            if review_tmp:
+                review_tmp.cleanup()
             with self.lock:
                 self.current_job_id = None
 

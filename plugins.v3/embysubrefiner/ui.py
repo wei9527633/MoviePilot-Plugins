@@ -221,6 +221,7 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
     availability = "多路环境已就绪" if ready else "尚未检测到多路环境，请检查 Worker 连接和安装"
     quiet_hint = ("低声补漏已就绪，耗时较长，可能误补短句" if "quiet" in (summary.get("asr_modes") or [])
                   else "使用低声补漏需更新 Worker 并安装 SenseVoice")
+    review_hint = "自动复核已就绪" if summary.get("review_ready") else "尚未检测到复核模型，保留精翻底稿"
     worker_section = _section(
         "算力 Worker 与听写方案",
         "将抽取的 16kHz 音频发送至局域网算力机（如 Mac），依次完成听写与 LLM 精翻。",
@@ -289,6 +290,14 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
                     "仅增强 Whisper 主听，其他模型和局部复听都使用未增强原音。",
                 ),
                 md=6,
+            ),
+            _col(
+                _switch(
+                    "auto_review",
+                    "日语低声补漏 · 自动复核（实验）",
+                    f"{review_hint}。仅本地精翻并重新听写时生效。核对原声、姓名、否定与相邻台词，耗时较长，仍可能误改。",
+                ),
+                md=12,
             ),
             _col(
                 _switch(
@@ -916,7 +925,7 @@ def build_page(plugin: Any) -> List[dict]:
                     content=[
                         _node("td", text=str(h.get("title") or "-")),
                         _node("td", text="缓存重翻" if h.get("retranslated") else _mode_text(h.get("asr_mode"), h.get("whisper_model") or "-")),
-                        _node("td", text=f"{h.get('segments', 0)} 条"),
+                        _node("td", text=f"{h.get('segments', 0)} 条 " + review_text(h.get("review"))),
                         _node("td", text=f"{h.get('elapsed_sec', 0)}s"),
                         _node("td", text=str(h.get("dest_dir") or "原地入库")),
                         _node(
@@ -981,3 +990,14 @@ def build_page(plugin: Any) -> List[dict]:
         )
 
     return children
+
+
+def review_text(result):
+    if not result:
+        return ""
+    state = result.get("state")
+    if state == "done":
+        return f"自动复核 {result['checked']} 处，修改 {result['changed']} 条，保留 {result['held']} 个提案的原句"
+    reason = {"custom_model": "自定义翻译服务", "external_llm": "本机模型被占用",
+              "unavailable": "Worker 或模型未就绪"}.get(state, "复核未完成")
+    return f"{reason}，保留精翻底稿"
