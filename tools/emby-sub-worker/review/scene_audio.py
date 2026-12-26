@@ -110,12 +110,14 @@ class Evidence:
 
         out = {}
         for i, windows in requests.items():
-            out[i] = self.cached(["decode1", windows], lambda: run(windows))
+            out[i] = self.cached(
+                ["decode1", windows], lambda windows=windows: run(windows)
+            )
         return out
 
 
 def japanese_windows(w, requests):
-    """Only recheck questions with evidence of a split across two cues."""
+    """Decode bounded Japanese windows for split questions or disputed terms."""
     if not requests:
         return {}
     from whisperjav.crispasr.engine import BindingEngine
@@ -135,3 +137,38 @@ def japanese_windows(w, requests):
         }
     finally:
         model.close()
+
+
+class Alignment:
+    """Check final proposals with a separate kana CTC and two phoneme windows."""
+
+    def __init__(self, ev):
+        self.ev = ev
+        self.model = ev.root / "kana.onnx"
+        vocab = ev.root / "vocab.json"
+        self.key = [digest(self.model), digest(vocab)]
+        self.vocab = json.loads(vocab.read_text())
+        self.session = None
+
+    def compare(self, a, b, old, new):
+        if b <= a or b - a > 15000 or a * 16 >= self.ev.wav.getnframes():
+            return []
+        words = [old, new]
+
+        def compute():
+            if self.session is None:
+                opts = rt.SessionOptions()
+                opts.intra_op_num_threads = 3
+                self.session = rt.InferenceSession(
+                    str(self.model), opts, providers=["CPUExecutionProvider"]
+                )
+            x = clip(self.ev.wav, a - 220, b + 220)
+            x = (x - x.mean()) / np.sqrt(x.var() + 1e-7)
+            y = self.session.run(None, {"input_values": x[None].astype("f")})[0][0]
+            return score(y, self.vocab, False, words)
+
+        first = self.ev.cached(["kana1", self.key, a, b, words], compute)
+        scores = [first, *self.ev.scores(a, b, words, [(190, 190), (550, 550)])]
+        if not all(old in s and new in s for s in scores):
+            return []
+        return [round(s[new] - s[old], 5) for s in scores]

@@ -2623,6 +2623,7 @@ class WorkerState:
                 }
             q_size = sum(1 for jid in self.queue if self.jobs.get(jid, {}).get("status") == "queued")
             busy = self.current_job_id is not None
+        scene_ready = bool(jp_review and getattr(jp_review, "scene_ready", lambda: False)())
         return {
             "ok": True,
             "busy": busy,
@@ -2632,7 +2633,8 @@ class WorkerState:
             "whisper_models": PRESET_WHISPER_MODELS,
             "asr_modes": available_asr_modes(),
             "review_ready": bool(jp_review and jp_review.ready()),
-            "scene_review_ready": bool(jp_review and getattr(jp_review, "scene_ready", lambda: False)()),
+            "scene_review_ready": scene_ready,
+            "dialogue_review_ready": scene_ready and bool(getattr(jp_review, "DIALOGUE_REVIEW", False)),
             "whisper_backend": resolve_whisper_backend(),
             "custom_models_supported": True,
             "retranslate_from_srt_supported": True,

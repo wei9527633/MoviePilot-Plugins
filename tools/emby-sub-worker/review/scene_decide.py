@@ -61,15 +61,17 @@ def proposals(j, idx, records, alerts):
                     continue
                 k = i + 1
                 action = "跨行"
-            elif not any(
-                y.sound == u or sim(y.sound, u) > 0.93 and y.sound[:2] == u[:2]
-                for _, y in nearby
-            ):
-                continue
-            elif sim(u, z.sound) < 0.4 and not (
-                i
-                and a - j[i - 1].b < 4200
-                and re.search("道歉|礼貌应答", str(alerts[i]["proof"]))
+            elif (
+                not any(
+                    y.sound == u or sim(y.sound, u) > 0.93 and y.sound[:2] == u[:2]
+                    for _, y in nearby
+                )
+                or sim(u, z.sound) < 0.4
+                and not (
+                    i
+                    and a - j[i - 1].b < 4200
+                    and re.search("道歉|礼貌应答", str(alerts[i]["proof"]))
+                )
             ):
                 continue
             if u in [n.sound for n in j[max(0, i - 1) : i] + j[k + 1 : k + 2]]:
@@ -78,7 +80,7 @@ def proposals(j, idx, records, alerts):
                 v += "？"
             else:
                 v += "。"
-            candidates.append(dict(i=i + 1, k=k + 1, new=v, action=action))
+            candidates.append({"i": i + 1, "k": k + 1, "new": v, "action": action})
         if len(candidates) == 1:
             yield candidates[0]
 
@@ -108,10 +110,26 @@ def render(ask, p, j, zh):
         )
         if m:
             targets[0] = norm(p["new"]) + "、" + m[0] + "。"
-    return [
+    if p["action"] == "还原间接询问":
+        targets[0] = re.sub("どうかな(?:って|と)思.*$", "どうかな？", p["new"])
+        ref = ""
+    if p["action"] == "核对被动句施受":
+        ref = "格助词「に」标明动作发出者，请保持被动语态。\n"
+    translations = [
         ask(prefix + "将下面的日文文本翻译成中文：\n" + t, SYSTEM, limit=85)
         for prefix, t in zip((ref, ""), targets)
     ]
+
+    # After a contextual response leaks another line, retry only a complete
+    # merged question or a phrase backed by independent acoustic scores.
+    if p["action"] in ("话题与问句重断", "多路复听复核") and re.search(
+        r"[\n\r]|前文|后文|参考|翻译|译文", translations[0]
+    ):
+        translations[0] = ask(
+            "翻译成简短自然的中文字幕，只输出一句：\n" + targets[0], SYSTEM, limit=85
+        )
+        p["retried"] = True
+    return translations
 
 
 def decide(p, features, j, zh):
@@ -153,6 +171,8 @@ def decide(p, features, j, zh):
         return "", "意图分歧，留待独立核对"
     if "？" in new and "？" not in a:
         return "", "疑问丢失"
+    if p["action"] in ("多路复听复核", "片内用词与扩窗复听"):
+        return a, p["action"]
     if p["action"] == "跨行":
         return a, "整句跨行复听吻合"
     return a, "短窗与旁路一致"

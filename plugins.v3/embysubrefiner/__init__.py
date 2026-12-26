@@ -100,7 +100,7 @@ class EmbySubRefiner(_PluginBase):
     plugin_name = "精翻字幕助手"
     plugin_desc = "监听 Emby 收藏影片，自动 AI 听写精翻中字、补打角标、迁移目录并刷新 Emby。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png"
-    plugin_version = "1.9.0"
+    plugin_version = "1.10.0"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "embysubrefiner_"
@@ -383,6 +383,7 @@ class EmbySubRefiner(_PluginBase):
             "asr_modes": health.get("asr_modes", []),
             "review_ready": bool(health.get("review_ready")),
             "scene_review_ready": bool(health.get("scene_review_ready")),
+            "dialogue_review_ready": bool(health.get("dialogue_review_ready")),
             "asr_labels": core.ASR_LABELS,
             "worker_ok": bool(health.get("ok")),
             "whisper_backend": str(health.get("whisper_backend") or ""),

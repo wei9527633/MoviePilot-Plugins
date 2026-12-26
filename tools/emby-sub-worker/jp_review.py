@@ -13,6 +13,7 @@ import jp_ensemble as ensemble
 
 HERE = Path(__file__).resolve().parent
 CODE = HERE / "review"
+DIALOGUE_REVIEW = True
 ASSETS = ensemble.ROOT / "review"
 STEPS = (
     ("prepare", "多窗复听"),
@@ -76,6 +77,7 @@ def scene_ready():
                 "scene_rank.py",
                 "scene_boundary.py",
                 "scene_decide.py",
+                "scene_verify.py",
             )
         )
         and any(

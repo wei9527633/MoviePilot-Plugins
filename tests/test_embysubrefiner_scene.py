@@ -149,3 +149,131 @@ class DialogueRules(unittest.TestCase):
         self.assertFalse(
             self.rules.decide(p, {"proof": {}}, [x], [self.Cue(0, 1000, "合适吗？")])[0]
         )
+
+    def test_families_and_long_trailing_silence(self):
+        import scene_verify as v
+
+        x = self.Cue(100, 1400, "今、雨が降る")
+        side = self.Cue(190, 5200, "今、飴が降る")
+        idx = self.Index({"Qwen": [side], "QwenJP": [side]})
+        voices = v.collect(x, idx, {"S": [side.text] * 3})
+        self.assertEqual(voices, {"今飴が降る": ["Qwen", "S"]})
+        self.assertEqual(list(v.stable_options(x, voices)), [])
+
+    def test_first_pass_keeps_alternatives(self):
+        import scene_verify as v
+
+        local = v.prior_local(
+            {
+                "短窗Sense": "返す",
+                "增益Sense": "返す",
+                "定位Reazon": "帰す",
+                "长窗Sense": "隣の発話",
+            }
+        )
+        self.assertEqual(local, {"S": ["返す", "返す"], "R": ["帰す"]})
+
+    def test_evidence_veto(self):
+        import scene_verify as v
+        from unittest.mock import Mock
+
+        j = [self.Cue(0, 1000, "もう着いたよ")]
+        plan = {
+            "i": 1,
+            "k": 1,
+            "action": "多路复听复核",
+            "new": "もう聞いたよ",
+            "sources": ["R", "S", "Qwen", "Whisper"],
+        }
+        align = Mock()
+        for delta in ([], [-0.3, 0.02, -0.01], [0.04, -0.04, 0.01], [0.04, 0.1, -0.15]):
+            align.compare.return_value = delta
+            self.assertTrue(v.acoustic_guard(plan, j, align))
+        align.compare.return_value = [0.05, 0.13, 0.08]
+        self.assertFalse(v.acoustic_guard(plan, j, align))
+
+    def test_no_ambiguous_person_change(self):
+        import scene_verify as v
+
+        j = [self.Cue(0, 1000, "彼女は？"), self.Cue(1300, 2500, "どうしたいの？")]
+        zh = [self.Cue(0, 1000, "她呢？"), self.Cue(1300, 2500, "她想做什么？")]
+        votes = {"どうしたいの": ["R", "S", "MOSS"]}
+        flags = v.risks(j, zh, 1, votes)
+        self.assertIn("第三人称缺依据", flags)
+        self.assertEqual(list(v.contextual(j, zh, 1, votes, flags, self.Index({}))), [])
+        self.assertEqual(
+            len(list(v.contextual(j[1:], zh[1:], 0, votes, flags, self.Index({})))), 1
+        )
+
+    def test_no_negation_or_role_loss(self):
+        import scene_verify as v
+
+        p = {"action": "多路复听复核", "new": "行こう"}
+        for before, after in [
+            ("不要走", "走吧"),
+            ("不能离开", "可以离开"),
+            ("我会跟你去", "你会跟我去"),
+            ("走吧", "叫他们走"),
+            ("走吧", "不要走"),
+        ]:
+            self.assertTrue(v.language_guard(p, before, after))
+        self.assertFalse(v.language_guard(p, "特别开心", "非常开心"))
+
+    def test_passive_verification(self):
+        import scene_verify as v
+
+        plan = {
+            "action": "核对被动句施受",
+            "translations": ["会被他们听见。", "他们也会被听见。"],
+        }
+        self.assertFalse(v.contextual_translation(plan, "")[0])
+        plan["translations"][1] = "会被那些人听见。"
+        self.assertTrue(v.contextual_translation(plan, "")[0])
+
+    def test_split_question_requires_independent_families(self):
+        import scene_verify as v
+        from unittest.mock import Mock
+
+        j = [self.Cue(100, 1000, "抹茶ですと。"), self.Cue(1200, 2900, "どうですか？")]
+        full = self.Cue(80, 3000, "抹茶ってどうですか？")
+        ev = Mock()
+        ev.wav.getnframes.return_value = 64000
+        ev.listen.side_effect = lambda req: {
+            i: {"R": [full.text], "S": [full.text]} for i in req
+        }
+        for names, expected in [(("Qwen", "QwenJP"), 0), (("Qwen", "Whisper"), 1)]:
+            idx = self.Index({n: [full] for n in names})
+            self.assertEqual(
+                len(list(v.cross_questions(j, idx, j, ev, set()))), expected
+            )
+            self.assertEqual(
+                list(
+                    v.cross_questions(
+                        j, idx, j + [self.Cue(1010, 1100, "はい")], ev, set()
+                    )
+                ),
+                [],
+            )
+        ev.listen.side_effect = lambda req: {0: {"R": [full.text], "S": ["いいえ"]}}
+        self.assertEqual(list(v.cross_questions(j, idx, j, ev, set())), [])
+
+    def test_retry_never_splices_prompt(self):
+        from unittest.mock import Mock
+
+        j = [self.Cue(0, 500, "続き"), self.Cue(500, 1300, "元気ですか？")]
+        ask = Mock(side_effect=["前文\n元气", "好吗？", "还好吗？"])
+        p = {"i": 2, "k": 2, "new": j[1].text, "action": "话题与问句重断"}
+        self.assertEqual(self.rules.render(ask, p, j, j), ["还好吗？", "好吗？"])
+        self.assertTrue(p["retried"])
+        self.assertEqual(ask.call_count, 3)
+
+    def test_conflicting_plans_do_not_win_by_order(self):
+        import scene_verify as v
+
+        plans = [
+            {"i": 1, "k": 2, "hold": ""},
+            {"i": 2, "k": 2, "hold": ""},
+            {"i": 3, "k": 3, "hold": ""},
+        ]
+        v.guard_conflicts(plans)
+        self.assertEqual([bool(p["hold"]) for p in plans], [True, True, False])

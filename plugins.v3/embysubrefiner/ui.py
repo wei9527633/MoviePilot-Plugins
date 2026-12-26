@@ -222,8 +222,10 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
     quiet_hint = ("低声补漏已就绪，耗时较长，可能误补短句" if "quiet" in (summary.get("asr_modes") or [])
                   else "使用低声补漏需更新 Worker 并安装 SenseVoice")
     review_hint = "自动复核已就绪" if summary.get("review_ready") else "尚未检测到复核模型，保留精翻底稿"
-    if summary.get("scene_review_ready"):
-        review_hint = "整段对白自动复核已就绪"
+    if summary.get("dialogue_review_ready"):
+        review_hint = "多路对白复核已就绪，已启用独立声学评分与低置信保护"
+    elif summary.get("scene_review_ready"):
+        review_hint = "整段对白自动复核已就绪，更新 Worker 可启用多路对白复核"
     elif summary.get("review_ready"):
         review_hint += "，请更新 Worker 以启用整段对白检查"
     worker_section = _section(
