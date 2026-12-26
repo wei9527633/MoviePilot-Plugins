@@ -100,7 +100,7 @@ class EmbySubRefiner(_PluginBase):
     plugin_name = "精翻字幕助手"
     plugin_desc = "监听 Emby 收藏影片，自动 AI 听写精翻中字、补打角标、迁移目录并刷新 Emby。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png"
-    plugin_version = "1.6.1"
+    plugin_version = "1.7.0"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "embysubrefiner_"
@@ -119,7 +119,7 @@ class EmbySubRefiner(_PluginBase):
         self._notify_enabled = True
         self._worker_url = ""
         self.whisper_model = "small"
-        self.asr_mode = "whisper"
+        self.asr_mode = core.DEFAULT_JA_MODE
         self._source_language = "ja"
         self._translate_api_url = ""
         self._translate_api_key = ""
@@ -343,7 +343,7 @@ class EmbySubRefiner(_PluginBase):
             "notify_enabled": True,
             "worker_url": "",
             "whisper_model": "small",
-            "asr_mode": "whisper",
+            "asr_mode": core.DEFAULT_JA_MODE,
             "source_language": "ja",
             "translate_api_url": "",
             "translate_api_key": "",

@@ -17,6 +17,7 @@ tar -xzf "$tmp/wj.tar.gz" -C "$tmp"
 uv pip install --no-deps --python "$py" "$tmp/WhisperJAV-1.10.4"
 "$py" - "$root" <<'PY'
 import hashlib
+import os
 import json
 from pathlib import Path
 import subprocess
@@ -29,10 +30,15 @@ for binary in run.get_or_fetch_platform_executables_else_raise():
     dst = root/'env/bin'/Path(binary).name
     if not dst.exists():
         dst.symlink_to(binary)
-for repo, rev, filename, digest in json.loads(Path("ensemble_models.json").read_text()):
+manifest = json.loads(Path("ensemble_models.json").read_text())
+if os.environ.get("SUB_INSTALL_QUIET", "1") == "1":
+    manifest += json.loads(Path("quiet_models.json").read_text())
+for repo, rev, filename, digest in manifest:
     cache = root/"hf/hub"/("models--" + repo.replace("/", "--"))
     rz = repo.startswith("reazon-")
-    path = (root/"rz" if rz else cache/"snapshots"/rev)/filename
+    sense = repo.startswith("csukuangfj/sherpa-onnx-sense-voice-")
+    folder = root/"sense" if sense else (root/"rz" if rz else cache/"snapshots"/rev)
+    path = folder/filename
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name+".part")
     if not path.exists():
@@ -44,7 +50,7 @@ for repo, rev, filename, digest in json.loads(Path("ensemble_models.json").read_
             raise SystemExit(f"SHA256 校验失败，请移除损坏文件后重试 {path}")
     if not path.exists():
         tmp.replace(path)
-    if not rz:
+    if not rz and not sense:
         (cache/"refs").mkdir(exist_ok=True)
         (cache/"refs/main").write_text(rev)
     print("OK", filename)

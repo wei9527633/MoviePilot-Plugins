@@ -36,7 +36,10 @@ class TestEnsemble(unittest.TestCase):
         self.assertEqual(set(core.ASR_LABELS), set(ensemble.MODES) | {"whisper"})
         for lang in ("auto", "en", "ko"):
             self.assertEqual(core.effective_asr_mode("quad", lang), "whisper")
-        self.assertEqual(core.effective_asr_mode(None, "ja"), "whisper")
+        self.assertEqual(core.effective_asr_mode(None, "ja"), "quiet")
+        self.assertEqual(core.effective_asr_mode("whisper", "ja"), "whisper")
+        self.assertEqual(core.effective_asr_mode("quiet", "auto"), "whisper")
+        self.assertEqual(core.effective_asr_mode("unknown", "ja"), "whisper")
         self.assertEqual(core.effective_asr_mode("quad", "ja"), "quad")
         form = ui.build_form([], {"asr_labels": core.ASR_LABELS, "asr_modes": ["quad"]})
         self.assertIn("四路质量优先", json.dumps(form, ensure_ascii=False))

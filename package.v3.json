@@ -106,7 +106,7 @@
     "name": "精翻字幕助手",
     "description": "监听 Emby 收藏影片，自动 AI 听写精翻中字、补打角标、迁移目录并刷新 Emby。",
     "labels": "媒体库,字幕,AI,Emby,115",
-    "version": "1.6.1",
+    "version": "1.7.0",
     "icon": "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png",
     "author": "wei9527633",
     "level": 1,
@@ -114,6 +114,7 @@
     "v3": true,
     "system_version": ">=3.0.0,<4",
     "history": {
+      "v1.7.0": "新增可选的日语低声补漏实验方案，以 MOSS 优先双路为底，四路交叉验证空档，使用 ReazonSpeech 和 SenseVoice 密集扫描、短答定位和局部增强。需更新 Worker。未指定方案的日语配置默认使用低声补漏，已指定方案继续生效。",
       "v1.6.1": "复用 JavOrganizer 的离线姓名反查，从 NFO 原始标题、简介及演员名单补全日中姓名对照。支持已中文化的演员名单，保留自定义词典优先级，听写和缓存重翻均生效。",
       "v1.6.0": "新增日语四路质量优先模式，使用 Whisper、日语 Qwen、MOSS 和 ReazonSpeech 交叉复核，原音局部复听轻声与分歧。保留原版、通用单路、两种双路、保留原版补空档及三路模式。多路需更新并安装配套 Worker，原配置仍使用 Whisper。",
       "v1.5.4": "精修提速与口语化升级：1) 新增可选 FireRedVAD（纯 numpy + ONNX，零额外强依赖）分块重试门控，仅在 low_yield / high_repeat 拟重试前检测真语音占比，跳过纯非语言/低人声块无效重试（预计难片再省 20%–35% 耗时）；2) 超长字幕（>32 字）增加逗号二级切分兜底并等比分配时间轴；3) 中文语境半角标点（, ! ? ; :）自动归一化为全角（保护数字/时间）；4) 轻度收紧行内 4–8 字 2 连复读及 3.5s 内同核长句重复；5) 更新 Sakura 翻译提示词与风格示范，统一全角中文标点、收敛翻译腔并强化重复短语精简。",

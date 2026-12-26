@@ -159,7 +159,10 @@ def main():
     with wave.open(audio, "rb") as wav:
         if wav.getparams()[:3] != (1, 2, SR):
             raise ValueError("expected mono PCM16 at 16 kHz")
-        if stage == "scan":
+        if stage == "quiet":
+            from jp_quiet import run
+            result = run(wav, root, data)
+        elif stage == "scan":
             result = scan(wav, root)
         elif stage == "W":
             result = review_whisper(wav, data, sys.argv[5])

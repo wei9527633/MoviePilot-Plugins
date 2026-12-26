@@ -13,7 +13,10 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
+DEFAULT_JA_MODE = "quiet"
+
 ASR_LABELS = {
+    "quiet": "低声补漏（实验） · MOSS 优先 + 多路复听空档",
     "quad": "四路质量优先 · 三路 + ReazonSpeech 轻声补听",
     "triple": "三路复核 · Whisper + 日语 Qwen + MOSS",
     "gap": "保留 Whisper · 双路一致时补空档",
@@ -27,7 +30,7 @@ ASR_LABELS = {
 def effective_asr_mode(mode: Any, language: str) -> str:
     if language != "ja":
         return "whisper"
-    value = str(mode or "whisper").strip().lower()
+    value = str(mode or DEFAULT_JA_MODE).strip().lower()
     return value if value in ASR_LABELS else "whisper"
 
 

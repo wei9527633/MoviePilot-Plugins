@@ -219,6 +219,8 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
     asr_labels = summary.get("asr_labels") or {}
     ready = "quad" in (summary.get("asr_modes") or [])
     availability = "多路环境已就绪" if ready else "尚未检测到多路环境，请检查 Worker 连接和安装"
+    quiet_hint = ("低声补漏已就绪，耗时较长，可能误补短句" if "quiet" in (summary.get("asr_modes") or [])
+                  else "使用低声补漏需更新 Worker 并安装 SenseVoice")
     worker_section = _section(
         "算力 Worker 与听写方案",
         "将抽取的 16kHz 音频发送至局域网算力机（如 Mac），依次完成听写与 LLM 精翻。",
@@ -241,7 +243,7 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
                     model="asr_mode",
                     label="日语听写方案",
                     items=[{"title": label, "value": mode} for mode, label in asr_labels.items()],
-                    hint=f"{availability}。四路耗时最长，滑窗发现的轻声须经其他模型复核。自动检测及其他语言使用原版 Whisper。",
+                    hint=f"{availability}。{quiet_hint}。自动检测及其他语言使用原版 Whisper。",
                     persistentHint=True,
                 ),
                 md=6,
@@ -631,7 +633,7 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
 
 
 def _mode_text(mode, model):
-    labels = {"quad": "四路", "triple": "三路", "gap": "保留原版", "dual": "双路 · 日语 Qwen",
+    labels = {"quiet": "低声补漏（实验）", "quad": "四路", "triple": "三路", "gap": "保留原版", "dual": "双路 · 日语 Qwen",
               "moss": "双路 · MOSS", "qwen": "通用 Qwen"}
     if mode in ("qwen", "dual", "moss"):
         return labels[mode]

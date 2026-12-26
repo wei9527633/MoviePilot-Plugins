@@ -54,7 +54,7 @@ except ModuleNotFoundError as exc:
 def available_asr_modes() -> List[str]:
     modes = ["whisper"]
     if jp_ensemble and jp_ensemble.ready():
-        modes.extend(jp_ensemble.MODES)
+        modes.extend(m for m in jp_ensemble.MODES if m != "quiet" or jp_ensemble.quiet_ready())
     return modes
 
 
@@ -1078,7 +1078,7 @@ def fmt_srt_time(seconds: float) -> str:
     return f"{hrs:02d}:{mins:02d}:{secs:02d},{ms:03d}"
 
 
-def build_srt(segments: List[Dict[str, Any]], text_key: str = "text") -> str:
+def build_srt(segments: List[Dict[str, Any]], text_key: str = "text", min_seconds: float = 0.3) -> str:
     blocks: List[str] = []
     idx = 0
     for seg in segments:
@@ -1087,7 +1087,7 @@ def build_srt(segments: List[Dict[str, Any]], text_key: str = "text") -> str:
             continue
         idx += 1
         start = fmt_srt_time(float(seg.get("start", 0.0)))
-        end = fmt_srt_time(max(float(seg.get("end", 0.0)), float(seg.get("start", 0.0)) + 0.3))
+        end = fmt_srt_time(max(float(seg.get("end", 0.0)), float(seg.get("start", 0.0)) + min_seconds))
         blocks.append(f"{idx}\n{start} --> {end}\n{txt}")
     return "\n\n".join(blocks) + ("\n" if blocks else "")
 
@@ -1419,6 +1419,41 @@ def _split_overlong_zh_segments(
             out.append(item)
             cur_t = next_t
     return out
+
+
+def translate_fills(base, fills, translate, cancel, checkpoint=None):
+    """Translate each gap separately. Keep the main translation and cue boundaries intact."""
+    output = [s for s in base if s.get("zh", "").strip()]
+    cache = {}
+    if checkpoint and checkpoint.is_file():
+        try:
+            saved = json.loads(checkpoint.read_text(encoding="utf-8"))
+            if isinstance(saved, dict):
+                cache = saved
+        except (OSError, ValueError):
+            pass
+    for item in fills:
+        if cancel.is_set():
+            raise RuntimeError("cancelled")
+        a, b, text = item["start"], item["end"], item["jp"]
+        if b <= a or any(a < s["end"] and s["start"] < b for s in output):
+            continue
+        before = [s["zh"] for s in base if s.get("zh") and 0 <= a - s["end"] < 14][-2:]
+        after = [s["jp"] for s in base if 0 <= s["start"] - b < 14][:2]
+        key = json.dumps([a, b, text, before, after], ensure_ascii=False)
+        if key not in cache:
+            lines = translate([text], before, after)
+            if len(lines) != 1:
+                raise RuntimeError("补句翻译返回行数异常")
+            cache[key] = sanitize_zh_line(lines[0])
+            if checkpoint:
+                _atomic_write_json(checkpoint, cache)
+        if cache[key]:
+            output.append(dict(item, zh=cache[key]))
+    output.sort(key=lambda r: r["start"])
+    if any(x["end"] > y["start"] for x, y in zip(output, output[1:])):
+        raise RuntimeError("低声补漏底稿存在重叠，已停止写出")
+    return output
 
 
 def postprocess_zh_segments(
@@ -2891,16 +2926,17 @@ class WorkerState:
             detected_lang = ""
             jp_srt = ""
             t0 = time.time()
+            min_seconds = 0.0 if mode == "quiet" else 0.3
             resumed_stage_a = False
             if input_jp_srt:
                 parsed_segs = parse_srt_to_segments(input_jp_srt)
                 if not parsed_segs:
                     raise RuntimeError("传入的原文 .ja.srt 未包含有效台词")
                 detected_lang = source_language if source_language not in ("", "auto") else "ja"
-                if detected_lang == "ja":
+                if detected_lang == "ja" and mode != "quiet":
                     parsed_segs = merge_fragmented_jp_segments(parsed_segs)
                 segments = parsed_segs
-                jp_srt = build_srt(segments, text_key="jp")
+                jp_srt = build_srt(segments, text_key="jp", min_seconds=min_seconds)
                 resumed_stage_a = True
                 log.info("[%s] Reused input .ja.srt: %d segments after merge/dedup (skipped Whisper)", job_id, len(segments))
                 self.update(
@@ -2919,7 +2955,7 @@ class WorkerState:
                     if isinstance(saved_segs, list) and saved_segs:
                         segments = saved_segs
                         detected_lang = str(sa.get("detected_lang") or source_language or "ja").lower()
-                        jp_srt = str(sa.get("jp_srt") or build_srt(segments, text_key="jp"))
+                        jp_srt = str(sa.get("jp_srt") or build_srt(segments, text_key="jp", min_seconds=min_seconds))
                         resumed_stage_a = True
                         self._cleanup_audio(audio_path)
                         log.info("[%s] Resumed Stage A checkpoint: %d segments (skipped Whisper)", job_id, len(segments))
@@ -2975,7 +3011,7 @@ class WorkerState:
                 if not segments:
                     raise RuntimeError("听写未识别到有效台词")
 
-                jp_srt = build_srt(segments, text_key="jp")
+                jp_srt = build_srt(segments, text_key="jp", min_seconds=min_seconds)
                 if stage_a_file is not None:
                     try:
                         _atomic_write_json(
@@ -3022,6 +3058,9 @@ class WorkerState:
                 )
 
             raw_tx_count = len(segments)
+            if mode == "quiet":
+                fills = [s for s in segments if s.get("fill")]
+                segments = [s for s in segments if not s.get("fill")]
             stage_b_file = (ckpt_dir / "stage_b.json") if ckpt_dir else None
             segments, cache_hits = translate_segments_with_cache(
                 segments=segments,
@@ -3033,10 +3072,15 @@ class WorkerState:
                 source_lang=detected_lang,
                 checkpoint_path=stage_b_file,
             )
-            segments = postprocess_zh_segments(segments, min_display_sec=0.85)
+            if mode == "quiet":
+                self.update(job_id, stage=f"精翻空档补句（{len(fills)} 条）", progress=97)
+                segments = translate_fills(segments, fills, _translate_chunk, cancel_ev,
+                                           ckpt_dir / "fills.json" if ckpt_dir else None)
+            else:
+                segments = postprocess_zh_segments(segments, min_display_sec=0.85)
 
             translate_sec = time.time() - t1
-            zh_srt = build_srt(segments, text_key="zh")
+            zh_srt = build_srt(segments, text_key="zh", min_seconds=min_seconds)
             if ckpt_dir is not None and ckpt_dir.exists():
                 shutil.rmtree(ckpt_dir, ignore_errors=True)
             log.info(
