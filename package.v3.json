@@ -106,7 +106,7 @@
     "name": "精翻字幕助手",
     "description": "监听 Emby 收藏影片，自动 AI 听写精翻中字、补打角标、迁移目录并刷新 Emby。",
     "labels": "媒体库,字幕,AI,Emby,115",
-    "version": "1.8.0",
+    "version": "1.9.0",
     "icon": "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner.png",
     "author": "wei9527633",
     "level": 1,
@@ -114,6 +114,7 @@
     "v3": true,
     "system_version": ">=3.0.0,<4",
     "history": {
+      "v1.9.0": "日语自动复核增加整段对白检查、双窗音素评分、问答与人称保护。可恢复截短语句或合并相邻字幕，处理历史显示补查和合并数量。需同步更新 Worker 和 review 目录。",
       "v1.8.0": "日语低声补漏新增本机自动复核开关。通过上下文和原声核对姓名、否定、说话对象和跨句重复，保留时间轴并显示复核统计。需更新 Worker 和复核模型，缺少模型时使用原有精翻底稿。",
       "v1.7.0": "新增可选的日语低声补漏实验方案，以 MOSS 优先双路为底，四路交叉验证空档，使用 ReazonSpeech 和 SenseVoice 密集扫描、短答定位和局部增强。需更新 Worker。未指定方案的日语配置默认使用低声补漏，已指定方案继续生效。",
       "v1.6.1": "复用 JavOrganizer 的离线姓名反查，从 NFO 原始标题、简介及演员名单补全日中姓名对照。支持已中文化的演员名单，保留自定义词典优先级，听写和缓存重翻均生效。",

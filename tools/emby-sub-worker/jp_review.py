@@ -2,11 +2,12 @@
 
 import csv
 import json
+import logging
 import os
-from pathlib import Path
 import re
 import tempfile
 import time
+from pathlib import Path
 
 import jp_ensemble as ensemble
 
@@ -64,24 +65,142 @@ def ready():
         return False
 
 
-def check_pair(original, candidate):
-    def blocks(text):
-        result = []
-        for block in re.split(r"\n\s*\n", text.lstrip("\ufeff").strip()):
-            number, span, content = block.split("\n", 2)
-            if (
-                int(number) != len(result) + 1
-                or not content.strip()
-                or "-->" in content
-            ):
-                raise ValueError("invalid review output")
-            result.append((span, content.strip()))
-        return result
+def scene_ready():
+    return (
+        ready()
+        and all(
+            (CODE / name).is_file()
+            for name in (
+                "scene.py",
+                "scene_audio.py",
+                "scene_rank.py",
+                "scene_boundary.py",
+                "scene_decide.py",
+            )
+        )
+        and any(
+            (root / "sudachipy").is_dir()
+            for root in [
+                ASSETS / "lib",
+                *(ensemble.ROOT / "env/lib").glob("python*/site-packages"),
+            ]
+        )
+    )
 
+
+def blocks(text):
+    result = []
+    for block in re.split(r"\n\s*\n", text.lstrip("\ufeff").strip()):
+        number, span, content = block.split("\n", 2)
+        if int(number) != len(result) + 1 or not content.strip() or "-->" in content:
+            raise ValueError("invalid review output")
+        result.append((span, content.strip()))
+    return result
+
+
+def check_pair(original, candidate):
     a, b = blocks(original), blocks(candidate)
     if [t for t, _ in a] != [t for t, _ in b]:
         raise ValueError("review timing changed")
     return sum(x != y for x, y in zip(a, b))
+
+
+def _clock(ms):
+    return (
+        f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02},{ms % 1000:03}"
+    )
+
+
+def _span(span):
+    def parse(t):
+        h, m, s, ms = map(int, re.split("[:,]", t))
+        return ((h * 60 + m) * 60 + s) * 1000 + ms
+
+    a, b = map(parse, span.split(" --> "))
+    if a < 0 or a >= b:
+        raise ValueError("invalid review span")
+    return a, b
+
+
+def apply_scene(jp, zh, edits):
+    """Replay explicitly authorized ranges on both tracks, including hidden Japanese cues."""
+    if not edits:
+        return jp, zh
+    tracks = [[(*_span(t), v) for t, v in blocks(text)] for text in (jp, zh)]
+    ja, cn = tracks
+    positions = {(a, b): i for i, (a, b, _) in enumerate(ja)}
+    starts = [positions[x[:2]] for x in cn]
+    if starts != sorted(set(starts)):
+        raise ValueError("unaligned input")
+    end = len(cn)
+    for e in sorted(edits, key=lambda e: e["i"], reverse=True):
+        i, k = e["i"], e["k"]
+        if not 0 <= i <= k < end or k - i > 1 or starts[k] - starts[i] != k - i:
+            raise ValueError("invalid scene range")
+        a, b = e["a"], e["b"]
+        if (
+            not 0 <= a <= cn[i][0]
+            or a < cn[i][0] - 700
+            or b < cn[k][1]
+            or b - a > 15000
+            or (k > i and cn[k][0] - cn[i][1] > 750)
+        ):
+            raise ValueError("unsafe scene timing")
+        for track, left, right, key in [
+            (ja, starts[i], starts[k], "jp"),
+            (cn, i, k, "zh"),
+        ]:
+            value = e[key].strip()
+            if not value or "-->" in value or "\n" in value or "\r" in value:
+                raise ValueError("invalid scene text")
+            track[left : right + 1] = [(a, b, value)]
+        end = i
+    result = []
+    for track in tracks:
+        if any(x[1] > y[0] for x, y in zip(track, track[1:])):
+            raise ValueError("scene collision")
+        result.append(
+            "".join(
+                f"{i}\n{_clock(a)} --> {_clock(b)}\n{text}\n\n"
+                for i, (a, b, text) in enumerate(track, 1)
+            )
+        )
+    return tuple(result)
+
+
+def supplement(jp, zh, stats, work, config, cancel, report, env):
+    result = work / "scene.json"
+    label = "整段对白复听与断句检查"
+    try:
+        report(label)
+        result.unlink(missing_ok=True)
+        ensemble.run_command(
+            [ensemble.BIN / "python", "-B", CODE / "scene.py", config],
+            work,
+            cancel,
+            label,
+            extra_env=env,
+        )
+        data = json.loads(result.read_text())
+        edits = data["edits"]
+        pair = apply_scene(jp, zh, edits)
+        details = dict(
+            checked=stats["checked"] + data["checked"],
+            changed=stats["changed"] + len(edits),
+            held=stats["held"] + data["held"],
+            scene="done",
+            scene_checked=data["checked"],
+            scene_changed=len(edits),
+            merged=sum(e["k"] - e["i"] for e in edits),
+        )
+        return pair[0], pair[1], {**stats, **details}
+    except Exception as exc:
+        if cancel.is_set() or str(exc) == "cancelled":
+            raise RuntimeError("cancelled") from exc
+        logging.getLogger(__name__).warning(
+            "Scene review skipped, keeping first pass (%s)", type(exc).__name__
+        )
+        return jp, zh, dict(stats, scene="fallback")
 
 
 def run(audio, jp, zh, folder, cancel, report, parse, render):
@@ -130,38 +249,34 @@ def run(audio, jp, zh, folder, cancel, report, parse, render):
         if stage == "prepare" and not json.loads(
             (work / "机器证据/复听.json").read_text()
         ):
-            return (
-                jp,
-                zh,
-                {
-                    "state": "done",
-                    "checked": 0,
-                    "changed": 0,
-                    "held": 0,
-                    "seconds": round(time.monotonic() - start, 1),
-                },
-            )
-    newjp, newzh = [
-        (work / ("自动复核候选." + lang + ".srt")).read_text(encoding="utf-8-sig")
-        for lang in ("ja", "chs")
-    ]
-    check_pair(jp, newjp)
-    changed = check_pair(zh, newzh)
+            # Even when the first pass found nothing, check adjacent replies.
+            for lang, text in (("ja", jp), ("chs", zh)):
+                (work / ("自动复核候选." + lang + ".srt")).write_text(
+                    text, encoding="utf-8-sig"
+                )
+            stats = dict(state="done", checked=0, changed=0, held=0)
+            break
+    else:
+        newjp, newzh = [
+            (work / ("自动复核候选." + lang + ".srt")).read_text(encoding="utf-8-sig")
+            for lang in ("ja", "chs")
+        ]
+        check_pair(jp, newjp)
+        changed = check_pair(zh, newzh)
 
-    def count(name):
-        with (work / (name + ".csv")).open(encoding="utf-8-sig", newline="") as f:
-            return sum(1 for _ in csv.DictReader(f))
+        def count(name):
+            with (work / (name + ".csv")).open(encoding="utf-8-sig", newline="") as f:
+                return sum(1 for _ in csv.DictReader(f))
 
-    if count("自动改动") != changed:
-        raise ValueError("review count mismatch")
-    return (
-        newjp,
-        newzh,
-        dict(
+        if count("自动改动") != changed:
+            raise ValueError("review count mismatch")
+        stats = dict(
             state="done",
             checked=count("疑点审计"),
             changed=changed,
             held=count("保留原句的提案"),
-            seconds=round(time.monotonic() - start, 1),
-        ),
-    )
+        )
+        jp, zh = newjp, newzh
+    jp, zh, stats = supplement(jp, zh, stats, work, config, cancel, report, env)
+    stats["seconds"] = round(time.monotonic() - start, 1)
+    return jp, zh, stats

@@ -222,6 +222,10 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
     quiet_hint = ("低声补漏已就绪，耗时较长，可能误补短句" if "quiet" in (summary.get("asr_modes") or [])
                   else "使用低声补漏需更新 Worker 并安装 SenseVoice")
     review_hint = "自动复核已就绪" if summary.get("review_ready") else "尚未检测到复核模型，保留精翻底稿"
+    if summary.get("scene_review_ready"):
+        review_hint = "整段对白自动复核已就绪"
+    elif summary.get("review_ready"):
+        review_hint += "，请更新 Worker 以启用整段对白检查"
     worker_section = _section(
         "算力 Worker 与听写方案",
         "将抽取的 16kHz 音频发送至局域网算力机（如 Mac），依次完成听写与 LLM 精翻。",
@@ -295,7 +299,7 @@ def build_form(server_options: List[Dict[str, str]], status_summary: Dict[str, A
                 _switch(
                     "auto_review",
                     "日语低声补漏 · 自动复核（实验）",
-                    f"{review_hint}。仅本地精翻并重新听写时生效。核对原声、姓名、否定与相邻台词，耗时较长，仍可能误改。",
+                    f"{review_hint}。仅本地精翻并重新听写时生效。核对原声、问答、人称与否定。证据充分时可扩展短句时间或合并相邻两条，耗时增加，仍可能误改。",
                 ),
                 md=12,
             ),
@@ -997,7 +1001,12 @@ def review_text(result):
         return ""
     state = result.get("state")
     if state == "done":
-        return f"自动复核 {result['checked']} 处，修改 {result['changed']} 条，保留 {result['held']} 个提案的原句"
+        note = f"自动复核 {result['checked']} 处，修改 {result['changed']} 处，保留 {result['held']} 个提案的原句"
+        if result.get("scene") == "done":
+            return note + f"。其中整段对白补查 {result['scene_checked']} 处，修改 {result['scene_changed']} 处，合并 {result['merged']} 组"
+        if result.get("scene") == "fallback":
+            return note + "。整段检查未完成，已保留首轮复核结果"
+        return note
     reason = {"custom_model": "自定义翻译服务", "external_llm": "本机模型被占用",
               "unavailable": "Worker 或模型未就绪"}.get(state, "复核未完成")
     return f"{reason}，保留精翻底稿"

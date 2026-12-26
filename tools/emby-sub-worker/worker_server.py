@@ -2632,6 +2632,7 @@ class WorkerState:
             "whisper_models": PRESET_WHISPER_MODELS,
             "asr_modes": available_asr_modes(),
             "review_ready": bool(jp_review and jp_review.ready()),
+            "scene_review_ready": bool(jp_review and getattr(jp_review, "scene_ready", lambda: False)()),
             "whisper_backend": resolve_whisper_backend(),
             "custom_models_supported": True,
             "retranslate_from_srt_supported": True,
@@ -3146,11 +3147,11 @@ class WorkerState:
                 job_id,
                 status="done",
                 stage=("精翻完成" if not review else
-                       f"自动复核完成，修改 {review['changed']} 条" if review.get("state") == "done" else
+                       f"自动复核完成，修改 {review['changed']} 处" if review.get("state") == "done" else
                        "未完成自动复核，保留精翻底稿"),
                 review=review,
                 progress=100,
-                segments=len(segments),
+                segments=len(segments) - review.get("merged", 0),
                 translate_sec=translate_sec,
                 srt_text=zh_srt,
                 jp_srt_text=jp_srt,
