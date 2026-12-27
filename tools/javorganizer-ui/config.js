@@ -1,11 +1,11 @@
   const preview = /*PREVIEW*/
   const groups=[
-    ['基础设置','mdi-tune-variant',['base','naming']],
-    ['入库管理','mdi-folder-move-outline',['ingest']],
-    ['刮削管理','mdi-translate',['scrape_ai']],
-    ['媒体美化','mdi-image-multiple-outline',['artwork_sub']],
-    ['自动任务','mdi-calendar-clock',['mteam','offline','external']],
-    ['实用工具','mdi-wrench-outline',['tools']]
+    ['基础设置','tune',['base','naming']],
+    ['入库管理','ingest',['ingest']],
+    ['刮削管理','translate',['scrape_ai']],
+    ['媒体美化','artwork',['artwork_sub']],
+    ['自动任务','calendar',['mteam','offline','external']],
+    ['实用工具','tools',['tools']]
   ]
   const names={base:'常规',naming:'输出命名',ingest:'入库管理',scrape_ai:'刮削与翻译',artwork_sub:'封面与字幕',mteam:'馒头与删种',offline:'115 批量离线',external:'外部联动',tools:'手动工具'}
   const basic={
@@ -18,7 +18,7 @@
   }
   const flatten = nodes => (nodes||[]).flatMap(n=>[n,...flatten(n.content)])
   const Config={
-    props,emits,components:{Style,Picture},render:/*Config*/,
+    props,emits,components:{Style,Picture,Glyph},render:/*Config*/,
     setup(p,{emit}){
       emit('layout',{maxWidth:'69rem'})
       const model=reactive(JSON.parse(JSON.stringify(p.initialConfig||{})))

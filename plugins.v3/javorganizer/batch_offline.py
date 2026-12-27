@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import uuid
 import re
 import sys
 import threading
@@ -292,7 +294,12 @@ class BatchOfflineManager:
     def _load_queue(self) -> Dict[str, Any]:
         if self.queue_path.exists():
             try:
-                return json.loads(self.queue_path.read_text(encoding="utf-8"))
+                with self.queue_path.open(encoding="utf-8") as stream:
+                    q = json.load(stream)
+                    # Older imports have no UUID. Bind the confirmation to this file generation.
+                    stat = os.fstat(stream.fileno())
+                    q.setdefault("queue_id", f"{stat.st_ino:x}-{stat.st_mtime_ns:x}")
+                    return q
             except Exception:
                 pass
         return {"items": [], "skipped_owned": 0, "total_bytes": 0}
@@ -345,6 +352,8 @@ class BatchOfflineManager:
             status = "paused"
         return {
             "status": status,
+            "queue_id": q.get("queue_id", ""),
+            "cancelling": bool(q.get("queue_id") and _BO_RT.get("cancelling") == q["queue_id"]),
             "running": running,
             "next_index": int(st.get("next_index") or 0),
             "total_items": total,
@@ -389,9 +398,7 @@ class BatchOfflineManager:
             raise ValueError("未提取到满足条件的 ed2k / 磁力链接")
         owned = self.get_owned_numbers_fn() if dedup else set()
         queue = build_deduped_queue(raw_links, owned_numbers=owned, dedup=dedup)
-        tmp_q = self.queue_path.with_suffix(".tmp")
-        tmp_q.write_text(json.dumps(queue, ensure_ascii=False), encoding="utf-8")
-        tmp_q.replace(self.queue_path)
+        queue["queue_id"] = uuid.uuid4().hex
 
         total = len(queue["items"])
         state = {
@@ -406,7 +413,13 @@ class BatchOfflineManager:
             "watch_items_now": 0,
             "batch_size": 85,
         }
-        self._save_state(state)
+        with _BO_RT["lock"]:
+            if self.is_running() or _BO_RT.get("cancelling"):
+                raise ValueError("请先等待当前离线任务停止")
+            tmp_q = self.queue_path.with_suffix(".tmp")
+            tmp_q.write_text(json.dumps(queue, ensure_ascii=False), encoding="utf-8")
+            tmp_q.replace(self.queue_path)
+            self._save_state(state)
         logger.info(
             f"[JavOrganizer] 批量离线队列已导入: 原始={queue['raw_count']}, 包内去重后={queue['inpack_unique']}, "
             f"库内已有跳过={queue['skipped_owned']}, 净新增={total}"
@@ -436,6 +449,8 @@ class BatchOfflineManager:
         wait_timeout = max(120, int(wait_timeout or 3600))
 
         with _BO_RT["lock"]:
+            if _BO_RT.get("cancelling"):
+                return {"success": False, "message": "正在取消离线任务"}
             if self.is_running():
                 return {"success": True, "already_running": True, "status": self.get_status()}
             q = self._load_queue()
@@ -459,6 +474,7 @@ class BatchOfflineManager:
             self._save_state(st)
 
             stop_ev = threading.Event()
+            _BO_RT["queue_id"] = q["queue_id"]
             _BO_RT["stop_event"] = stop_ev
             t = threading.Thread(
                 target=self._worker_loop,
@@ -504,46 +520,84 @@ class BatchOfflineManager:
             return self.start(batch_size=st["batch_size"], quota_checkpoint=st, **st.get("resume_options", {}))
         return {"remaining": surplus, "ready": True}
 
-    def pause(self, reason: str = "用户手动暂停") -> Dict[str, Any]:
+    def cancel(self, queue_id: str) -> Dict[str, Any]:
+        """Cancel only this import. Wait for the last writer before archiving the checkpoint."""
         with _BO_RT["lock"]:
-            ev = _BO_RT.get("stop_event")
-            if ev is not None:
-                ev.set()
-            t = _BO_RT.get("thread")
-        if t is not None and t.is_alive():
-            t.join(timeout=5)
+            status = self.get_status()
+            if not queue_id or queue_id != status["queue_id"] or not status["total_items"]:
+                return {"success": False, "message": "队列已改变，请刷新后核对任务"}
+            if _BO_RT.get("cancelling"):
+                return {"success": True, "pending": True}
+            if self.is_running():
+                if _BO_RT.get("queue_id") != queue_id:
+                    return {"success": False, "message": "运行中的队列已变化，请刷新后核对任务"}
+                _BO_RT["stop_event"].set()
+                _BO_RT["cancelling"] = queue_id
+                threading.Thread(target=self._finish_cancel, args=(_BO_RT["thread"], queue_id),
+                                 name="JavOrganizerCancelOffline", daemon=True).start()
+                return {"success": True, "pending": True}
+            return self._archive(queue_id)
+
+    def _finish_cancel(self, worker, queue_id):
+        worker.join()
+        with _BO_RT["lock"]:
+            try:
+                result = self._archive(queue_id)
+                if not result["success"]:
+                    logger.warning("[JavOrganizer] " + result["message"])
+            finally:
+                _BO_RT.pop("cancelling", None)
+
+    def _archive(self, queue_id):
+        if self._load_queue().get("queue_id") != queue_id:
+            return {"success": False, "message": "队列已变化，请刷新后确认"}
+        folder = self.data_dir / "cancelled_offline" / uuid.uuid4().hex
+        try:
+            folder.mkdir(mode=0o700, parents=True)
+            saved = folder / self.queue_path.name
+            self.queue_path.rename(saved)
+            try:
+                if self.state_path.exists():
+                    self.state_path.rename(folder / self.state_path.name)
+            except OSError:
+                saved.rename(self.queue_path)
+                raise
+        except OSError:
+            return {"success": False, "message": "离线队列归档失败，请检查插件目录权限"}
+        return {"success": True, "pending": False}
+
+    def _pause_locked(self, reason, reload=False):
+        if _BO_RT.get("cancelling"):
+            return
+        if self.is_running():
+            _BO_RT["stop_event"].set()
+            _BO_RT["thread"].join(timeout=5)
+            if self.is_running():
+                return
         st = self._load_state()
-        if st.get("status") not in ("completed", "idle"):
-            st["status"] = "paused"
+        if st["status"] not in ("completed", "idle") and st["next_index"] < st["total_items"]:
+            st["status"] = "paused_reload" if reload else "paused"
             st["paused_reason"] = reason
             self._save_state(st)
-        return {"success": True, "status": self.get_status()}
+
+    def pause(self, reason: str = "用户手动暂停") -> Dict[str, Any]:
+        with _BO_RT["lock"]:
+            self._pause_locked(reason)
+            return {"success": True, "status": self.get_status()}
 
     def pause_for_reload(self) -> None:
-        if not self.is_running():
-            return
         with _BO_RT["lock"]:
-            ev = _BO_RT.get("stop_event")
-            if ev is not None:
-                ev.set()
-            t = _BO_RT.get("thread")
-        if t is not None and t.is_alive():
-            t.join(timeout=5)
-        st = self._load_state()
-        if int(st.get("next_index") or 0) < int(st.get("total_items") or 0):
-            st["status"] = "paused_reload"
-            st["paused_reason"] = ""
-            self._save_state(st)
+            if self.is_running():
+                self._pause_locked("", reload=True)
 
     def reset(self) -> Dict[str, Any]:
-        self.pause("已重置清空队列")
-        for p in (self.queue_path, self.state_path):
-            if p.exists():
-                try:
-                    p.unlink()
-                except Exception:
-                    pass
-        return {"success": True, "status": self.get_status()}
+        with _BO_RT["lock"]:
+            self._pause_locked("已重置清空队列")
+            if self.is_running() or _BO_RT.get("cancelling"):
+                return {"success": False, "message": "离线任务正在停止，请稍后重试"}
+            for path in (self.queue_path, self.state_path):
+                path.unlink(missing_ok=True)
+            return {"success": True, "status": self.get_status()}
 
     def _emit_notify(self, notify: bool, title: str, text: str) -> None:
         if not notify or not self.notify_fn:
@@ -958,6 +1012,8 @@ class BatchOfflineManager:
                     sub_url = rewrite_ed2k_url_with_suffix(item["url"], cur_suffix) if cur_suffix else item["url"]
                     form.append((f"url[{i}]", sub_url))
 
+                if stop_ev.is_set():
+                    break
                 rpost = requests.post(
                     "https://115.com/web/lixian/?ct=lixian&ac=add_task_urls",
                     data=form,
@@ -1009,6 +1065,8 @@ class BatchOfflineManager:
                     f"(新={b_sub}, 已存在={b_exists}, 总进度={state['next_index']}/{total})"
                 )
 
+                if stop_ev.is_set():
+                    break
                 if batch_no % 5 == 0:
                     self._emit_notify(
                         notify,

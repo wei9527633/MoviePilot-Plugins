@@ -1,18 +1,18 @@
 <div class="jo jo-config">
   <Style/>
   <header>
-    <div class="jo-title"><i class="mdi mdi-tune-variant"></i><div>番号刮削助手<small>插件设置 · {{model.enabled?'已开启':'已关闭'}}</small></div></div>
+    <div class="jo-title"><Glyph name="tune"/><div>番号刮削助手<small>插件设置 · {{model.enabled?'已开启':'已关闭'}}</small></div></div>
     <div class="jo-actions">
       <div class="jo-segment"><button :class="{active:!advanced}" @click="advanced=false">基础</button><button :class="{active:advanced}" @click="advanced=true">高级</button></div>
-      <button aria-label="关闭设置" @click="$emit('close')"><i class="mdi mdi-close"></i></button>
     </div>
+    <button class="jo-close" aria-label="关闭设置" title="关闭" @click="$emit('close')"><Glyph name="close"/></button>
   </header>
   <div class="jo-main">
     <p v-if="loading">正在加载设置…</p>
     <p v-if="error">{{error}} <button @click="init">重试</button></p>
     <div v-if="ready" class="jo-layout">
       <aside class="jo-menu">
-        <button v-for="(g,i) in groups" :key="g[0]" @click="select(i)" :class="{active:group===i}"><i :class="'mdi '+g[1]"></i> {{g[0]}}</button>
+        <button v-for="(g,i) in groups" :key="g[0]" @click="select(i)" :class="{active:group===i}"><Glyph :name="g[1]"/> {{g[0]}}</button>
       </aside>
       <div class="jo-fields" :key="sub">
         <nav v-if="groups[group][2].length>1"><button v-for="s in groups[group][2]" :class="{active:s===sub}" @click="select(group,s)">{{names[s]}}</button></nav>

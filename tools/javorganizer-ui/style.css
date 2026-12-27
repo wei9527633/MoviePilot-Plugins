@@ -17,7 +17,7 @@
 .jo header {border-bottom:1px solid var(--line)}
 .jo footer {border-top:1px solid var(--line);padding-block:10px}
 .jo .jo-title {font-size:17px;font-weight:650;gap:12px}
-.jo .jo-title i {font-size:24px;background:var(--tint);color:var(--brand);border-radius:12px;padding:4px 10px}
+.jo .jo-title .jo-icon {width:42px;height:42px;background:var(--tint);color:var(--brand);border-radius:12px;padding:8px}
 .jo small {display:block;font-weight:400;font-size:12px;color:var(--muted)}
 .jo .jo-actions,.jo .jo-tools {flex-wrap:wrap}
 .jo .jo-actions {justify-content:flex-end}
@@ -28,21 +28,21 @@
 }
 .jo button:not(.jo-form *):disabled {cursor:default;opacity:.46}
 .jo button:not(.jo-form *):not(:disabled):hover {border-color:var(--brand);background:var(--tint);color:var(--brand)}
-.jo button:not(.jo-form *) i {font-size:17px}
+.jo .jo-icon {width:18px;height:18px;flex:none}
 .jo button:is(.jo-link,.active) {border-color:transparent;background:var(--tint);color:var(--brand)}
 .jo button.jo-primary {background:var(--brand);color:rgb(var(--v-theme-on-primary,255,255,255))}
 .jo .jo-main {overflow:auto;overscroll-behavior:contain;background:var(--wash);padding:18px;min-height:0}
 .jo .jo-main>:not(:last-child) {margin-bottom:14px}
 .jo .jo-cards {display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
 .jo .jo-cards button {display:block;text-align:left;padding:15px 17px;border-radius:12px}
-.jo .jo-cards i {float:right;border-radius:10px;padding:5px 9px;background:var(--tint);color:var(--brand)}
+.jo .jo-cards .jo-icon {float:right;width:34px;height:34px;border-radius:10px;padding:7px;background:var(--tint);color:var(--brand)}
 .jo .jo-cards b {display:block;font-variant-numeric:tabular-nums;font-size:27px;margin:3px 0}
 .jo :is(.jo-panel,.jo-task,.jo-fields,.jo-menu) {border:1px solid var(--line);border-radius:12px;background:var(--paper);min-width:0}
 .jo .jo-task {display:grid;align-items:center;grid-template-columns:auto 1fr auto;gap:20px;padding:14px 18px}
 .jo progress {display:block;accent-color:var(--brand);height:8px;width:100%;margin-top:6px;border-radius:6px;overflow:hidden;appearance:auto}
 .jo em {display:inline-block;font-size:12px;padding:3px 8px;border-radius:8px;background:var(--tint);font-style:normal;color:var(--brand)}
-.jo :is(em.ok,.ok i) {background:#11ae811c;color:color-mix(in srgb,#12ad84 73%, var(--ink))}
-.jo :is(em.warn,.warn i,.jo-note.warn,p.warn) {background:#f5a0231c;color:color-mix(in srgb,#e08a0a 72%, var(--ink))}
+.jo :is(em.ok,.ok .jo-icon) {background:#11ae811c;color:color-mix(in srgb,#12ad84 73%, var(--ink))}
+.jo :is(em.warn,.warn .jo-icon,.jo-note.warn,p.warn) {background:#f5a0231c;color:color-mix(in srgb,#e08a0a 72%, var(--ink))}
 .jo .jo-note,.jo .jo-body aside {border-radius:9px;padding:12px 16px;background:var(--tint);overflow-wrap:anywhere}
 .jo .jo-panel>.jo-note {margin:0 16px 12px}
 .jo nav {border-bottom:1px solid var(--line);padding:0 16px;overflow:auto}
@@ -64,7 +64,7 @@
 .jo .jo-name strong {font-weight:600}
 .jo .jo-head {background:var(--wash);color:var(--muted);padding-block:8px;font-size:12px}
 .jo .jo-head span:last-child {text-align:right}
-.jo .jo-gallery {display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:15px;padding:6px 18px 18px}
+.jo .jo-gallery {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:15px;padding:6px 18px 18px}
 .jo .jo-gallery>div {position:relative;min-width:0}
 .jo .jo-gallery input {position:absolute;left:10px;top:10px}
 .jo .jo-gallery button {display:block;width:100%;text-align:left;border:0;padding:0 0 6px}
@@ -111,15 +111,40 @@
   .jo .jo-query {max-width:none}
   .jo .jo-actions {gap:4px}
   .jo button:not(.jo-form *,.jo-menu *,nav *,.jo-cards *,.jo-gallery *) {font-size:13px;padding:5px 8px}
-  .jo .jo-gallery {grid-template-columns:repeat(auto-fill,minmax(115px,1fr));gap:10px;padding:10px}
+  .jo .jo-gallery {grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:10px}
   .jo .jo-title {font-size:15px;gap:6px}
-  .jo .jo-title i {display:none}
+  .jo .jo-title .jo-icon {display:none}
 }
 @container console (max-width:385px) {
-  .jo .jo-menu i,.jo .jo-cards i {display:none}
+  .jo .jo-menu .jo-icon,.jo .jo-cards .jo-icon {display:none}
   .jo .jo-cards small {font-size:11px}
   .jo nav button {font-size:12px}
   .jo .jo-fields {padding-inline:10px}
 }
 .jo .jo-form > .v-row {margin-inline:0}
 .jo .jo-form > .v-row > [class*="v-col"] {padding-inline:8px}
+
+.jo header {display:grid;grid-template-columns:auto 1fr 44px;gap:18px;flex:none;padding:12px 14px 12px 20px}
+.jo header .jo-actions {justify-content:flex-start}
+.jo button.jo-close {width:44px;height:44px;min-width:44px;border:0;border-radius:50%;padding:0;color:var(--ink);background:transparent}
+.jo button.jo-close .jo-icon {width:24px;height:24px}
+.jo button.jo-close:focus-visible {outline:2px solid var(--brand)}
+.jo button.jo-danger {color:color-mix(in srgb,#ed424b 75%,var(--ink));background:#ed424b12;border-color:#ed424b55}
+.jo button.jo-danger:not(:disabled):hover {color:white;background:#bd2839;border-color:#bd2839}
+.jo .jo-shade {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+@container console (max-width:920px) {
+  .jo .jo-gallery {grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+@container console (max-width:610px) {
+  .jo .jo-gallery {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .jo header {padding:8px 8px 10px 14px;gap:6px}
+}
+@container console (max-width:460px) {
+  .jo header {grid-template-columns:1fr 44px}
+  .jo header .jo-close {grid-area:1/2}
+  .jo header .jo-actions {grid-area:2/1/3/3;gap:8px}
+  .jo .jo-task {grid-template-columns:1fr}
+  .jo .jo-task div:nth-child(2) {grid-area:auto}
+  .jo .jo-task .jo-actions {justify-content:flex-start;gap:8px}
+  .jo .jo-gallery {grid-template-columns:repeat(2,minmax(0,1fr))}
+}

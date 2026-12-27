@@ -1,12 +1,12 @@
 <div class="jo" @keydown.esc.stop="!submitting && (modal=null)">
   <Style/>
   <header>
-    <div class="jo-title"><i class="mdi mdi-movie-open-check-outline"></i><div>番号刮削助手<small>运行概览 · {{data?.version||'2.1.0'}}</small></div></div>
+    <div class="jo-title"><Glyph name="film"/><div>番号刮削助手<small>运行概览 · {{data?.version||'2.1.1'}}</small></div></div>
     <div class="jo-actions">
-      <button @click="refresh()" aria-label="刷新" title="刷新"><i class="mdi mdi-refresh"></i></button>
+      <button @click="refresh()"><Glyph name="refresh"/>刷新</button>
       <button v-if="show_switch!==false" @click="$emit('switch')" class="jo-link">设置</button>
-      <button @click="$emit('close')" aria-label="关闭"><i class="mdi mdi-close"></i></button>
     </div>
+    <button class="jo-close" aria-label="关闭" title="关闭" @click="$emit('close')"><Glyph name="close"/></button>
   </header>
   <div class="jo-main">
     <p v-if="error" class="jo-note warn" role="alert">{{error}}</p>
@@ -15,14 +15,18 @@
       <p v-if="!data.enabled" class="jo-note warn">插件已关闭，维护任务暂停。</p>
       <div class="jo-cards">
         <button v-for="c in cards" :key="c[0]" :class="c[5]" @click="go(c[3],c[4])">
-          <i :class="'mdi '+c[6]"></i><span>{{c[0]}}</span><b>{{c[1]}}</b><small>{{c[2]}}</small>
+          <Glyph :name="c[6]"/><span>{{c[0]}}</span><b>{{c[1]}}</b><small>{{c[2]}}</small>
         </button>
       </div>
       <div v-if="bo.total_items" class="jo-task">
-        <div><strong>115 批量离线</strong> <em :class="bo.running?'ok':bo.paused_reason?'warn':''">{{bo.running?'运行中':bo.status==='completed'?'已完成':bo.status==='paused'?'已暂停':'待启动'}}</em></div>
+        <div><strong>115 批量离线</strong> <em :class="bo.running?'ok':bo.paused_reason?'warn':''">{{bo.cancelling?'取消中':bo.running?'运行中':bo.status==='completed'?'已完成':bo.status==='paused'?'已暂停':'待启动'}}</em></div>
         <div><small>{{bo.next_index}} / {{bo.total_items}}　·　剩余 {{bo.total_items-bo.next_index}} 项　 {{(100*bo.next_index/bo.total_items).toFixed(1)}}%</small><progress :max="bo.total_items" :value="bo.next_index"></progress></div>
-        <button class="jo-link" @click="open('offline')">查看断点</button>
+        <div class="jo-actions">
+          <button class="jo-link" @click="open('offline')">查看断点</button>
+          <button class="jo-danger" v-if="bo.next_index<bo.total_items" :disabled="bo.cancelling||submitting" @click="open('cancelOffline')">{{bo.cancelling?'取消中…':'取消任务'}}</button>
+        </div>
       </div>
+      <div class="jo-note" role="status" v-if="notice">{{notice}}</div>
       <div class="jo-note" v-if="data.manual.running || data.retranslate.running">
         <span v-if="data.manual.running">手动整理　{{data.manual.done}} / {{data.manual.total}}　{{data.manual.current}}</span>
         <span v-if="data.retranslate.running">批量重译　{{data.retranslate.done}} / {{data.retranslate.total}}</span>
@@ -42,7 +46,7 @@
               <template v-else>
                 <button v-if="eligible.length||state==='missing'&&!query" class="jo-link" :disabled="busy||loading" @click="open('audit',checked.length?checked:eligible)">{{checked.length?'检查所选 '+checked.length:eligible.length?'检查本页':'检查最近入库'}}</button>
                 <button v-if="checked.length" :disabled="busy" @click="open('repair',checked)">补缺 {{checked.length}}</button>
-                <button @click="posters=!posters"><i :class="posters?'mdi mdi-format-list-bulleted':'mdi mdi-view-grid-outline'"></i> {{posters?'列表':'海报'}}</button>
+                <button @click="posters=!posters"><Glyph :name="posters?'list':'grid'"/> {{posters?'列表':'海报'}}</button>
               </template>
             </div>
           </div>
@@ -109,9 +113,19 @@
   </div>
   <div v-if="modal" class="jo-shade" @click.self="!submitting && (modal=null)">
     <div class="jo-modal" role="dialog" aria-modal="true">
-      <div class="jo-tools"><strong>{{actions[modal.action]||(modal.action==='offline'?'115 离线断点':'记录详情')}}</strong><button aria-label="关闭详情" :disabled="submitting" @click="modal=null">×</button></div>
+      <div class="jo-tools"><strong>{{actions[modal.action]||(modal.action==='offline'?'115 离线断点':'记录详情')}}</strong><button class="jo-close" aria-label="关闭详情" :disabled="submitting" @click="modal=null"><Glyph name="close"/></button></div>
       <div class="jo-body">
         <template v-if="modal.action==='offline'"><p>{{bo.paused_reason||'没有暂停原因'}}</p><aside>已提交 {{bo.submitted}} 项 · 已存在 {{bo.already_in_115}} 项<br>失败 {{bo.failed_count||0}} 项<span v-if="bo.next_index<bo.total_items"> · 下次从第 {{bo.next_index+1}} 项继续</span><br>上次更新 {{bo.updated_at}}<br>自动续传{{data.resume?'已开启':'已关闭'}}</aside><small>查看断点不会触发下载。可在设置的自动任务中管理离线队列。</small></template>
+        <template v-else-if="modal.action==='cancelOffline'">
+          <p>确定停止这批任务吗？取消后不再自动续传。</p>
+          <aside>剩余 {{modal.offline.total_items-modal.offline.next_index}} 项 · 已提交 {{modal.offline.submitted}} 项<br>队列和断点将移入本地备份。已提交给 115 的任务和现有文件都会保留。</aside>
+          <p v-if="modal.offline.running">正在提交的这一批可能会完成，后续批次将停止。</p>
+          <p class="warn" role="alert" v-if="modal.error">{{modal.error}}</p>
+          <div class="jo-actions">
+            <button :disabled="submitting" @click="modal=null">保留任务</button>
+            <button class="jo-danger" :disabled="submitting" @click="cancelOffline">{{submitting?'正在取消…':'确认取消任务'}}</button>
+          </div>
+        </template>
         <template v-else-if="modal.action==='detail'">
           <div v-for="r in modal.items"><b>{{r.number||short(r.src)}}</b> · {{r.label||r.status}}<p>{{r.title||r.message}}</p><p v-if="r.title&&r.message">{{r.message}}</p>
             <p v-if="r.reason">{{hints[r.reason]}}<small v-if="r.corrected">指定番号　{{r.corrected}}</small></p>

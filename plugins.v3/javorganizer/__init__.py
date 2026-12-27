@@ -106,7 +106,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "番号刮削助手"
     plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "2.1.0"
+    plugin_version = "2.1.1"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -515,6 +515,9 @@ class JavOrganizer(_PluginBase):
     def api_poster(self, history_id: int):
         return console.thumbnail(self, history_id)
 
+    def api_cancel_offline(self, queue_id: str):
+        return self._batch_offline.cancel(queue_id)
+
     def api_check(self, service: str):
         return {"result": console.diagnose(self, service)}
 
@@ -525,6 +528,7 @@ class JavOrganizer(_PluginBase):
                 ("overview", self.api_overview, "GET", "运行概览与任务进度"),
                 ("feed", self.api_feed, "GET", "分页查找待处理项与入库记录"),
                 ("poster", self.api_poster, "GET", "读取历史记录的本地海报缩略图"),
+                ("cancel_offline", self.api_cancel_offline, "POST", "取消并归档指定的 115 批量离线队列"),
                 ("check", self.api_check, "POST", "按已保存配置检测服务"),
             )],
             {

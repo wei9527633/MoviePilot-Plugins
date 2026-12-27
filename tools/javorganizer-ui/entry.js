@@ -14,6 +14,25 @@ export async function get(name) {
 function create(Vue) {
   const {ref, computed, reactive, onMounted, onUnmounted, watch, h, resolveComponent} = Vue
   const Style = () => h('style', null, /*CSS*/)
+  // Inline strokes also work when MoviePilot has no MDI webfont installed.
+  const paths = {
+    close:'M5 5l14 14M19 5L5 19',
+    refresh:'M20 5v6h-6M20 11a8 8 0 1 0-2 7',
+    film:'M3 4h18v16H3zM7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4M10 12l2 2 3-4',
+    pending:'M8 5H5v16h14V5h-3M9 3h6v4H9zM12 11v3M12 17v.1',
+    folder:'M21 10V7H11L9 4H3v15h7M19 15a4 4 0 1 1-8 0 4 4 0 1 1 8 0M18 18l4 4',
+    pulse:'M2 12h5l3-9 4 18 3-9h5',
+    tune:'M3 6h5m4 0h9M3 12h10m4 0h4M3 18h3m4 0h11M8 4v4M17 10v4M6 16v4',
+    ingest:'M3 5h6l2 2h10v13H3zM8 14h8m-3-3 3 3-3 3',
+    translate:'M3 6h12M9 3v3M5 9l7 8M13 6Q11 15 3 18M13 21l4-10 4 10M15 18h4',
+    artwork:'M3 4h18v16H3zM3 17l6-6 4 4 3-3 5 5M16 8h.1',
+    calendar:'M3 5h18v16H3zM7 3v4M17 3v4M3 10h18M8 15l3 3 5-5',
+    tools:'M14 4a5 5 0 0 0-5 7l-6 6 4 4 6-6a6 6 0 0 0 7-7l-4 4-4-4 4-4z',
+    grid:'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+    list:'M3 6h1m4 0h13M3 12h1m4 0h13M3 18h1m4 0h13'
+  }
+  const Glyph = ({name})=>h('svg',{class:'jo-icon',viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',
+    'stroke-width':name==='close'?2.2:1.8,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'},[h('path',{d:paths[name]})])
   const props = ['api','pluginId','initialConfig','show_switch']
   const emits = ['layout','close','save','switch']
   const unwrap = x => x && typeof x.success === 'boolean' && 'data' in x && x.success ? x.data : x
@@ -66,17 +85,18 @@ function create(Vue) {
   }
 
   const Page = {
-    props,emits,components:{Style,Picture},render:/*Page*/,
+    props,emits,components:{Style,Picture,Glyph},render:/*Page*/,
     setup(p,{emit}) {
       emit('layout',{maxWidth:'76rem'})
       const api=p.api, data=ref(null), page=ref(1), total=ref(0), rows=ref([])
       const section=ref('issues'), state=ref(''), query=ref(''), posters=ref(false)
       const chosen=ref([]), modal=ref(null), number=ref(''), loading=ref(false), error=ref(''), submitting=ref(false)
+      const notice=ref('')
       const tabs=[['issues','待处理'],['history','入库记录'],['services','服务状态'],['report','维护结果']]
       const filters=computed(()=>section.value==='issues'?
         [['','全部状态'],['number','需改番号'],['no_meta','未找到资料'],['network','来源异常'],['review','需复核'],['scheduled','已安排']]:
         [['','全部记录'],['today','今日成功'],['成功','整理成功'],['missing','附件缺失'],['complete','附件齐全'],['失败','失败'],['跳过','跳过']])
-      const actions={retry:'安排重试',correct:'修正并重试',review:'标记已复核',repair:'补缺失附件',subtitle:'只补字幕',audit:'检查附件',translate:'重新翻译',poster:'更换封面',rescrape:'重新刮削'}
+      const actions={cancelOffline:'取消 115 批量离线任务',retry:'安排重试',correct:'修正并重试',review:'标记已复核',repair:'补缺失附件',subtitle:'只补字幕',audit:'检查附件',translate:'重新翻译',poster:'更换封面',rescrape:'重新刮削'}
       const hints={
         number:'未识别出有效番号，请核对文件名并填写正确番号。',
         network:'连接或刮削源异常，系统将按退避时间重试。',
@@ -115,10 +135,10 @@ function create(Vue) {
       const cards=computed(()=>{
         const d=data.value
         return d?[
-          ['今日入库',d.stats.today_ok,'累计成功 '+d.stats.total_ok+' 条','history','today','ok','mdi-movie-open-check-outline'],
-          ['待处理',d.issue_total,'115 失败与人工复核','issues','','warn','mdi-clipboard-alert-outline'],
-          ['附件缺失',d.checked?d.missing:'—',d.checked?'已检查 '+d.checked+' 条':'尚未检查','history','missing','blue','mdi-folder-search-outline'],
-          ['服务冷却',services.value.filter(s=>s.state==='冷却中').length,'查看来源与连接状态','services','','blue','mdi-pulse']
+          ['今日入库',d.stats.today_ok,'累计成功 '+d.stats.total_ok+' 条','history','today','ok','film'],
+          ['待处理',d.issue_total,'115 失败与人工复核','issues','','warn','pending'],
+          ['附件缺失',d.checked?d.missing:'—',d.checked?'已检查 '+d.checked+' 条':'尚未检查','history','missing','blue','folder'],
+          ['服务冷却',services.value.filter(s=>s.state==='冷却中').length,'查看来源与连接状态','services','','blue','pulse']
         ]:[]
       })
       const tasks=computed(()=>data.value?.report||{})
@@ -157,15 +177,32 @@ function create(Vue) {
           const info=unwrap(await api.get(root+'overview'))
           if(closed||token!==request)return
           const finished=data.value?.busy&&!info.busy
+          if(data.value?.offline?.cancelling && !info.offline.cancelling)
+            notice.value=info.offline.queue_id===data.value.offline.queue_id?'任务已停止，归档失败，请重新取消':'已取消离线任务，队列和断点已备份'
           data.value=info;error.value=''
           if(full||finished)await loadRows()
-          if(!closed&&token===request&&(info.busy||info.manual?.running||info.offline.running||info.retranslate?.running))
-            timer=setTimeout(()=>refresh(false),info.busy?1500:8000)
+          if(!closed&&token===request&&(info.busy||info.manual?.running||info.offline.cancelling||info.offline.running||info.retranslate?.running))
+            timer=setTimeout(()=>refresh(false),(info.busy||info.offline.cancelling)?1500:8000)
         } catch {error.value='读取插件状态失败，请刷新重试'}
       }
       function open(action,items=[],before=0){
         number.value=items[0]?.corrected||''
-        modal.value={action,items,before,row:items[0]}
+        modal.value={action,items,before,row:items[0],offline:bo.value}
+      }
+      async function cancelOffline(){
+        if(submitting.value)return
+        const dialog=modal.value
+        submitting.value=true
+        try {
+          const res=unwrap(await api.post(root+'cancel_offline',null,{params:{queue_id:dialog.offline.queue_id}}))
+          if(!res?.success){dialog.error=res?.message||'取消失败，请刷新后再试';return}
+          modal.value=null
+          notice.value=res.pending?'正在停止当前批次…':'已取消离线任务，队列和断点已备份'
+          await refresh(false)
+          if(res.pending && !error.value && !bo.value.cancelling)
+            notice.value=bo.value.queue_id===dialog.offline.queue_id?'归档失败，请重新取消':'已取消离线任务，队列和断点已备份'
+        } catch {dialog.error='请求未确认，请关闭提示并刷新查看任务状态'}
+        finally{submitting.value=false}
       }
       async function submit(){
         if(busy.value||!data.value.enabled)return
@@ -190,7 +227,7 @@ function create(Vue) {
       onUnmounted(()=>{closed=true;clearTimeout(timer);clearTimeout(debounce)})
       return {data,section,query,state,posters,chosen,loading,busy,modal,number,error,submitting,tabs,filters,actions,details,
         cards,hints,filteredServices,bo,rows,checked,eligible,canRetry,reportLine,missing,tasks,when,short,page,total,
-        refresh,go,search,next,open,submit,all,root,...testTools(api)}
+        refresh,go,search,next,open,submit,all,root,notice,cancelOffline,...testTools(api)}
     }
   }
   /*CONFIG_SETUP*/

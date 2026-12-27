@@ -185,6 +185,61 @@ class TestOrganizerV2(unittest.TestCase):
         with patch("time.time", return_value=time.time()+301):
             self.assertTrue(tr.is_ai_ready())
 
+    def test_cancel_paused_archive_and_stale_dialog(self):
+        p = self.p
+        mgr = p._batch_offline = BatchOfflineManager(self.root, lambda: {"quota_resume": True}, set, lambda: None)
+        mgr.queue_path.write_text(json.dumps({"items": [1, 2, 3]}))
+        state = mgr._load_state()
+        state.update(status="paused", next_index=1, paused_reason="115 离线配额不足")
+        mgr._save_state(state)
+        old = mgr.get_status()["queue_id"]
+        other = self.root / "other"
+        other.write_text(json.dumps({"items": [4, 5, 6]}))
+        other.replace(mgr.queue_path)
+        self.assertFalse(p.api_cancel_offline(old)["success"])
+        self.assertFalse(p.api_cancel_offline("")["success"])
+        ident = mgr.get_status()["queue_id"]
+        route = next(api for api in p.get_api() if api["path"] == "/cancel_offline")
+        self.assertEqual((route["auth"], route["methods"]), ("bear", ["POST"]))
+        with patch("javorganizer.batch_offline.requests.post") as post:
+            self.assertTrue(p.api_cancel_offline(ident)["success"])
+            self.assertEqual("idle", mgr.get_status()["status"])
+            self.assertFalse(mgr.start()["success"])
+            self.assertTrue(mgr.check_quota()["skipped"])
+            post.assert_not_called()
+        self.assertFalse(p.api_cancel_offline(ident)["success"])
+        saved, = (self.root / "cancelled_offline").iterdir()
+        self.assertEqual([4, 5, 6], json.loads((saved / mgr.queue_path.name).read_text())["items"])
+        self.assertEqual(state, json.loads((saved / mgr.state_path.name).read_text()))
+
+    def test_cancel_waits_for_last_checkpoint(self):
+        import threading
+        mgr = BatchOfflineManager(self.root, dict, set, lambda: None)
+        mgr.queue_path.write_text(json.dumps({"items": [1, 2]}))
+        stopped = threading.Event()
+        release = threading.Event()
+        def worker(stop, *args):
+            stop.wait(3)
+            stopped.set()
+            release.wait(3)
+            st = mgr._load_state()
+            st.update(next_index=1, status="paused")
+            mgr._save_state(st)
+        with patch.object(mgr, "_worker_loop", side_effect=worker):
+            ident = mgr.start()["status"]["queue_id"]
+            self.assertTrue(mgr.cancel(ident)["pending"])
+            self.assertTrue(stopped.wait(2))
+            self.assertTrue(mgr.get_status()["cancelling"])
+            self.assertFalse(mgr.start()["success"])
+            release.set()
+            for _ in range(150):
+                if not mgr.state_path.exists() and not mgr.queue_path.exists():
+                    break
+                time.sleep(.02)
+            self.assertEqual(0, mgr.get_status()["total_items"])
+            state, = (self.root / "cancelled_offline").glob("*/batch_offline_state.json")
+            self.assertEqual(1, json.loads(state.read_text())["next_index"])
+
     def test_quota_manual_pause_and_resume(self):
         cfg = {"cloud115_cookie": "dummy", "quota_alert": True}
         mgr = BatchOfflineManager(self.root, lambda: cfg, set, lambda: None, self.p._send_plugin_notify)
