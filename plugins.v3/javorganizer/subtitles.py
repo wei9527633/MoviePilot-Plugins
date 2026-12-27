@@ -745,16 +745,20 @@ class SubtitleFinder:
     def _from_local_sibling(self, source_video: Path, out_dir: Path, stem: str, number: str) -> Optional[SubtitleResult]:
         if not source_video.parent.exists():
             return None
+        from .safety import match_subs, subtitle_language
         candidates: List[Tuple[int, Path]] = []
         for item in source_video.parent.iterdir():
             if item.is_file() and item.suffix.lower() in SUB_EXTS:
-                candidates.append((self._score_sub_filename(item.name, number), item))
+                if match_subs(source_video.name, number, [item]):
+                    candidates.append((self._score_sub_filename(item.name, number), item))
         if not candidates:
             return None
         candidates.sort(key=lambda x: x[0], reverse=True)
         best = candidates[0][1]
         text = _decode_bytes_to_utf8(best.read_bytes())
-        lang = "chs" if _is_chinese_text(text) else "und"
+        lang = subtitle_language(best.name)
+        if lang == "und" and _is_chinese_text(text):
+            lang = "chs"
         return self._save_subtitle(out_dir, stem, text, best.suffix.lower(), lang, "local_sibling")
 
     def _from_local_library(

@@ -292,7 +292,7 @@ class TranslationDictPack:
 
         conn.execute(f"DROP TABLE IF EXISTS {tmp_tbl}")
         conn.execute(f"CREATE TABLE {tmp_tbl} (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID")
-        conn.execute("BEGIN")
+        conn.execute("SAVEPOINT section_import")
         try:
             count = 0
             batch: List[Tuple[str, str]] = []
@@ -333,11 +333,12 @@ class TranslationDictPack:
             conn.execute(f"ALTER TABLE {tmp_tbl} RENAME TO {tbl}")
             conn.execute("INSERT OR REPLACE INTO meta_state (k, v) VALUES (?, ?)", (f"sha256:{section}", sha256_hex))
             conn.execute("INSERT OR REPLACE INTO meta_state (k, v) VALUES (?, ?)", (f"count:{section}", str(count)))
-            conn.execute("COMMIT")
+            conn.execute("RELEASE section_import")
             return count
         except Exception:
             try:
-                conn.execute("ROLLBACK")
+                conn.execute("ROLLBACK TO section_import")
+                conn.execute("RELEASE section_import")
             except Exception:
                 pass
             try:
@@ -458,6 +459,8 @@ class TranslationDictPack:
 
                 conn = self._open_rw_db()
                 try:
+                    # All sections are one version. Closing without COMMIT rolls back the entire pack.
+                    conn.execute("BEGIN")
                     for sec, info in entries.items():
                         fname = info["file"]
                         exp_sha = info.get("sha256") or ""
@@ -476,6 +479,8 @@ class TranslationDictPack:
                                     f"SHA-256 mismatch for {fname}: expected {exp_sha}, got {actual_sha}"
                                 )
                             parsed_count = self._import_gz_file_to_sqlite(conn, sec, dl_tmp, actual_sha)
+                            if not parsed_count:
+                                raise ValueError("词典分区为空，保留上次版本")
                             downloaded.append(fname)
                             counts[sec] = int(info.get("count") or parsed_count)
                             legacy_gz = self.cache_dir / fname
@@ -487,6 +492,7 @@ class TranslationDictPack:
                                     dl_tmp.unlink()
                                 except Exception:
                                     pass
+                    conn.execute("COMMIT")
                     try:
                         conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
                     except Exception:

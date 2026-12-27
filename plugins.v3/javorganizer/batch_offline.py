@@ -429,6 +429,7 @@ class BatchOfflineManager:
         download_only: Optional[bool] = None,
         suffix: Optional[str] = None,
         clean_junk: Optional[bool] = None,
+        quota_checkpoint: Optional[dict] = None,
     ) -> Dict[str, Any]:
         batch_size = max(1, min(100, int(batch_size or 85)))
         cooldown = max(10, int(cooldown or 60))
@@ -442,6 +443,8 @@ class BatchOfflineManager:
             if not items:
                 return {"success": False, "message": "暂无待离线队列，请先粘贴链接或指定文件/压缩包路径"}
             st = self._load_state(total_items=len(items))
+            if quota_checkpoint is not None and (st != quota_checkpoint or not self.get_config_fn().get("quota_resume")):
+                return {"success": False, "message": "断点或自动续传设置已改变"}
             if int(st.get("next_index") or 0) >= len(items):
                 st["status"] = "completed"
                 self._save_state(st)
@@ -450,6 +453,9 @@ class BatchOfflineManager:
             st["status"] = "running"
             st["paused_reason"] = ""
             st["batch_size"] = batch_size
+            st["resume_options"] = dict(download_only=download_only, suffix=suffix, clean_junk=clean_junk,
+                                        cooldown=cooldown, wait_timeout=wait_timeout, notify=notify)
+            st.pop("quota_notified", None)
             self._save_state(st)
 
             stop_ev = threading.Event()
@@ -463,6 +469,40 @@ class BatchOfflineManager:
             _BO_RT["thread"] = t
             t.start()
             return {"success": True, "status": self.get_status()}
+
+    def check_quota(self):
+        """Only a genuine quota pause may resume. Never submit a probe download."""
+        cfg = self.get_config_fn()
+        st = self._load_state()
+        if (self.is_running() or st["status"] != "paused" or not st["paused_reason"].startswith("115 离线配额不足")
+                or not cfg.get("cloud115_cookie") or not (cfg.get("quota_alert") or cfg.get("quota_resume"))):
+            return {"skipped": True}
+        needed = min(st["batch_size"], st["total_items"] - st["next_index"])
+        if needed <= 0:
+            return {"skipped": True}
+        try:
+            response = requests.get("https://115.com/web/lixian/?ct=lixian&ac=get_quota_package_info",
+                                    headers=self._headers(cfg["cloud115_cookie"]), timeout=15)
+            data = response.json()
+            if response.status_code != 200 or data.get("state") is False:
+                return {"skipped": True}
+            surplus = int(data["surplus"] if "surplus" in data else data["package"]["1"]["surplus"])
+        except Exception:
+            return {"skipped": True}
+        if surplus < needed:
+            return {"remaining": surplus, "ready": False}
+        with _BO_RT["lock"]:
+            if self.is_running() or self._load_state() != st:
+                return {"skipped": True}
+            notify = cfg.get("quota_alert") and not st.get("quota_notified")
+            if notify:
+                st["quota_notified"] = True
+                self._save_state(st)
+        if notify:
+            self._emit_notify(True, "115 离线额度已恢复", f"剩余 {surplus}，下一批需要 {needed}。")
+        if cfg.get("quota_resume"):
+            return self.start(batch_size=st["batch_size"], quota_checkpoint=st, **st.get("resume_options", {}))
+        return {"remaining": surplus, "ready": True}
 
     def pause(self, reason: str = "用户手动暂停") -> Dict[str, Any]:
         with _BO_RT["lock"]:
@@ -887,7 +927,9 @@ class BatchOfflineManager:
                 rq_json = rq.json()
                 if rq_json.get("state") is False and _is_risk_or_auth_error(rq_json.get("errcode") or rq_json.get("errno"), str(rq_json.get("error_msg") or "")):
                     raise RuntimeError(f"115 Cookie 已失效或触发风控: {rq_json.get('error_msg') or rq_json.get('errcode')}")
-                surplus = int(rq_json.get("surplus") or ((rq_json.get("package") or {}).get("1") or {}).get("surplus") or 0)
+                if rq.status_code != 200 or rq_json.get("state") is False:
+                    raise RuntimeError("115 离线额度查询未成功")
+                surplus = int(rq_json["surplus"] if "surplus" in rq_json else rq_json["package"]["1"]["surplus"])
                 if surplus < len(batch):
                     reason = f"115 离线配额不足：剩余 {surplus} < 本批 {len(batch)}（断点 {idx}/{total}）"
                     logger.warning(f"[JavOrganizer] {reason}")

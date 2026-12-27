@@ -133,6 +133,10 @@ class MTeamStore:
                 conn.execute("ALTER TABLE mteam_pushed ADD COLUMN crack_model TEXT DEFAULT ''")
             except sqlite3.OperationalError:
                 pass
+            columns = {r[1] for r in conn.execute("PRAGMA table_info(qb_cleanup_queue)")}
+            for col in ("downloader", "target", "storage", "target_id", "source_stat"):
+                if col not in columns:
+                    conn.execute(f"ALTER TABLE qb_cleanup_queue ADD COLUMN {col} TEXT DEFAULT ''")
             conn.commit()
 
     def record_pushed(
@@ -215,23 +219,26 @@ class MTeamStore:
         source_path: str,
         delay_minutes: float = 5.0,
         torrent_hash: str = "",
+        downloader: str = "", target: str = "", storage: str = "",
+        target_id: str = "", source_stat: str = "",
     ) -> None:
         now_ts = time.time()
         delete_after = now_ts + max(0.5, float(delay_minutes)) * 60.0
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with sqlite3.connect(self.db_path) as conn:
             existing = conn.execute(
-                "SELECT id FROM qb_cleanup_queue WHERE source_path = ? AND status = 'pending' LIMIT 1",
-                (source_path,),
+                "SELECT id FROM qb_cleanup_queue WHERE source_path = ? AND torrent_hash = ? AND downloader = ? AND status = 'pending' LIMIT 1",
+                (source_path, torrent_hash, downloader),
             ).fetchone()
             if existing:
                 return
             conn.execute(
                 """
-                INSERT INTO qb_cleanup_queue (number, source_path, torrent_hash, delete_after, status, created_at)
-                VALUES (?, ?, ?, ?, 'pending', ?)
+                INSERT INTO qb_cleanup_queue (number, source_path, torrent_hash, delete_after, status, created_at,
+                                        downloader, target, storage, target_id, source_stat)
+                VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)
                 """,
-                (number.upper(), source_path, torrent_hash, delete_after, now_str),
+                (number.upper(), source_path, torrent_hash, delete_after, now_str, downloader, target, storage, target_id, source_stat),
             )
             conn.commit()
 
@@ -338,7 +345,10 @@ class MTeamClient:
                     timeout=20,
                 )
                 if r.status_code == 429:
-                    raise MTeamRateLimitError("HTTP 429 Too Many Requests")
+                    err = MTeamRateLimitError("HTTP 429 Too Many Requests")
+                    retry = str(r.headers.get("Retry-After", ""))
+                    err.retry_after = int(retry) if retry.isdecimal() else 0
+                    raise err
                 if r.status_code != 200:
                     continue
                 body = r.json()

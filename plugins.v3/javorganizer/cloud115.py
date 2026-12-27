@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests
 
 from .parser import extract_number, is_video_file, parse_file
+from .safety import assign_subs
 from .subtitles import SUB_EXTS
 
 LIFE_HISTORY_URL = "https://life.115.com/api/1.0/web/1.0/life/life_list"
@@ -104,11 +105,9 @@ def is_disposable_cloud_entry(item: Any, allow_subtitles: bool = False) -> bool:
 
 
 def is_cleanable_watch_subfolder(dir_name: str, sub_entries: List[Any], clean_junk: bool = True) -> bool:
-    """
-    Return True when a 115 watch subfolder should be auto-removed:
-    - completely empty, OR only Synology/macOS/Windows metadata (@eaDir/.DS_Store),
-    - OR (when clean_junk=True) only ad junk, ad subdirs (2048/宣传文件), and/or leftover subtitles.
-    """
+    """Never discard orphan subtitles, videos or an unavailable listing."""
+    if sub_entries is None or any(Path(e.name).suffix.lower() in SUB_EXTS or is_video_file(e.name) for e in sub_entries):
+        return False
     dname = str(dir_name or "").strip()
     if not dname or dname.startswith(".") or dname.lower() in PROTECTED_WATCH_DIRS:
         return False
@@ -160,8 +159,10 @@ def is_cleanable_manual_source_dir(dir_name: str, sub_entries: List[Any]) -> boo
     Return True when a source folder after manual organization can be safely deleted:
     - no real subdirs (only optional system dirs like @eaDir)
     - no remaining real video files (ad promo clips <50MB ignored)
-    - only disposable system/ad/subtitle files or old artwork/NFO/STRM metadata remain.
+    - only disposable system/ad files or old artwork/NFO/STRM metadata remain.
     """
+    if sub_entries is None or any(Path(e.name).suffix.lower() in SUB_EXTS or is_video_file(e.name) for e in sub_entries):
+        return False
     dname = str(dir_name or "").strip()
     if not dname or dname.startswith(".") or dname.lower() in PROTECTED_WATCH_DIRS:
         return False
@@ -279,10 +280,69 @@ class Cloud115Watcher:
                 )
                 """
             )
+            conn.execute("""CREATE TABLE IF NOT EXISTS issues (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, file_key TEXT UNIQUE, src TEXT, reason TEXT, attempts INTEGER,
+                retry_at INTEGER, corrected TEXT DEFAULT '', target TEXT DEFAULT '')""")
+            conn.execute("""INSERT OR IGNORE INTO issues(file_key,src,reason,attempts,retry_at)
+                SELECT file_key,src_path,'no_meta',1,created_at+86400 FROM cloud115_processed
+                WHERE status='skipped_no_meta'""")
             conn.commit()
+
+    def issue_count(self):
+        with sqlite3.connect(self.db_path) as conn:
+            return conn.execute("SELECT count(*) FROM issues").fetchone()[0]
+
+    def issues(self, limit=100):
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            return [dict(r) for r in conn.execute("SELECT * FROM issues ORDER BY id DESC LIMIT ?", (limit,))]
+
+    def report(self, key, src, reason, target=""):
+        with sqlite3.connect(self.db_path) as conn:
+            old = conn.execute("SELECT attempts,reason FROM issues WHERE file_key=?", (key,)).fetchone()
+            n = old[0] + 1 if old and old[1] == reason else 1
+            delay = min(86400 * 7, 86400 * 2**min(3, n-1)) if reason == "no_meta" else min(3600, 300 * 2**min(4, n-1))
+            retry = int(time.time()) + delay if reason in ("no_meta", "network") else -1
+            conn.execute("""INSERT INTO issues(file_key,src,reason,attempts,retry_at,target)
+                VALUES (?,?,?,?,?,?) ON CONFLICT(file_key) DO UPDATE SET reason=excluded.reason,
+                attempts=excluded.attempts,retry_at=excluded.retry_at,target=excluded.target,src=excluded.src""",
+                (key, src, reason, n, retry, target))
+
+    def retry(self, ids, number=""):
+        with sqlite3.connect(self.db_path) as conn:
+            count = 0
+            for ident in ids:
+                row = conn.execute("SELECT file_key,reason FROM issues WHERE rowid=?", (ident,)).fetchone()
+                if not row or row[1] not in ("network", "no_meta", "number"):
+                    continue
+                if row[1] == "number" and not number:
+                    continue
+                conn.execute("UPDATE issues SET retry_at=0,corrected=COALESCE(NULLIF(?,''),corrected) WHERE file_key=?", (number, row[0]))
+                count += 1
+            return count
+
+    def acknowledge(self, ids):
+        with sqlite3.connect(self.db_path) as conn:
+            count = 0
+            for ident in ids:
+                row = conn.execute("SELECT file_key,src,target FROM issues WHERE rowid=? AND retry_at=-1 AND reason!='number'", (ident,)).fetchone()
+                if row:
+                    conn.execute("""INSERT OR IGNORE INTO cloud115_processed(file_key,src_path,dest_path,status,created_at)
+                                    VALUES(?,?,?,'reviewed',?)""", (*row, int(time.time())))
+                    conn.execute("DELETE FROM issues WHERE rowid=?", (ident,))
+                    count += 1
+            return count
+
+    def correction(self, key):
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute("SELECT corrected FROM issues WHERE file_key=?", (key,)).fetchone()
+            return row[0] if row else ""
 
     def is_processed(self, file_key: str, retry_skipped_after_sec: int = SKIPPED_NO_META_RETRY_SEC) -> bool:
         with sqlite3.connect(self.db_path) as conn:
+            issue = conn.execute("SELECT retry_at FROM issues WHERE file_key=?", (file_key,)).fetchone()
+            if issue:
+                return issue[0] < 0 or issue[0] > time.time()
             row = conn.execute(
                 "SELECT status, created_at FROM cloud115_processed WHERE file_key = ?", (file_key,)
             ).fetchone()
@@ -303,6 +363,8 @@ class Cloud115Watcher:
                 "INSERT OR REPLACE INTO cloud115_processed (file_key, src_path, dest_path, status, created_at) VALUES (?, ?, ?, ?, ?)",
                 (file_key, src_path, dest_path, status, int(time.time())),
             )
+            if status != "skipped_no_meta":
+                conn.execute("DELETE FROM issues WHERE file_key=?", (file_key,))
             conn.commit()
 
     def _get_state(self, key: str, default: str = "") -> str:
@@ -541,6 +603,7 @@ class Cloud115Watcher:
 
             top_subs = [e for e in entries if e.type == "file" and Path(e.name).suffix.lower() in SUB_EXTS]
 
+            top_map = assign_subs([e for e in entries if e.type == "file" and is_video_file(e.name)], top_subs)
             for entry in entries:
                 if entry.type == "file":
                     if not is_video_file(entry.name) or _should_skip_video(entry):
@@ -548,16 +611,21 @@ class Cloud115Watcher:
                     fkey = f"{storage_name}:{entry.fileid or entry.path}"
                     if self.is_processed(fkey):
                         continue
-                    if parse_file(entry.path):
-                        candidates.append((entry, top_subs, None))
+                    if parse_file(entry.path) or self.correction(fkey):
+                        candidates.append((entry, top_map[entry.name], None))
+                    else:
+                        self.report(fkey, entry.path, "number")
                 elif entry.type == "dir":
                     dname = (entry.name or "").strip().lower()
                     if dname in exclude_set or dname.startswith("."):
                         continue
                     # Only inspect subfolder if folder name looks like a JAV ID or has no obvious non-AV marker
                     time.sleep(0.5)
-                    sub_entries = storagechain.list_files(entry, recursion=False) or []
+                    sub_entries = storagechain.list_files(entry, recursion=False)
+                    if sub_entries is None:
+                        continue
                     sub_subs = [s for s in sub_entries if s.type == "file" and Path(s.name).suffix.lower() in SUB_EXTS]
+                    sub_map = assign_subs([e for e in sub_entries if e.type == "file" and is_video_file(e.name)], sub_subs)
                     found_in_sub = False
                     for sf in sub_entries:
                         if sf.type != "file" or not is_video_file(sf.name) or _should_skip_video(sf):
@@ -565,9 +633,11 @@ class Cloud115Watcher:
                         fkey = f"{storage_name}:{sf.fileid or sf.path}"
                         if self.is_processed(fkey):
                             continue
-                        if parse_file(sf.path, extra_context=entry.name):
-                            candidates.append((sf, sub_subs, entry))
+                        if parse_file(sf.path, extra_context=entry.name) or self.correction(fkey):
+                            candidates.append((sf, sub_map[sf.name], entry))
                             found_in_sub = True
+                        else:
+                            self.report(fkey, sf.path, "number")
                     if not found_in_sub and is_cleanable_watch_subfolder(entry.name, sub_entries, clean_junk=True):
                         self.last_cleanable_dirs.append((entry, sub_entries))
         return candidates

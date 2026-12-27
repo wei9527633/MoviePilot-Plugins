@@ -103,6 +103,34 @@ class ScraperEngine:
         self.cache_ttl_sec = max(cache_ttl_days, 1) * 86400
         self.gfriends = GfriendsResolver(self.cache_dir, self.client)
         self._init_db()
+        with sqlite3.connect(self.db_path) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS source_health(
+                source TEXT PRIMARY KEY, calls INTEGER, hits INTEGER, errors INTEGER,
+                elapsed REAL, streak INTEGER, until_ts INTEGER)""")
+
+    @property
+    def network_failure(self):
+        return getattr(self.client._local, "network_failure", False)
+
+    def health(self):
+        with sqlite3.connect(self.db_path) as db:
+            db.row_factory = sqlite3.Row
+            return {row["source"]: dict(row) for row in db.execute("SELECT * FROM source_health")}
+
+    def _measured(self, source, number):
+        started = time.monotonic()
+        self.client._local.failure = False
+        result = self._call_source(source, number)
+        error = int(not result and self.client._local.failure)
+        self.client._local.network_failure |= bool(error)
+        with sqlite3.connect(self.db_path) as db:
+            db.execute("""INSERT INTO source_health VALUES(?,1,?,?,?,?,0)
+                ON CONFLICT(source) DO UPDATE SET calls=calls+1,hits=hits+excluded.hits,
+                errors=errors+excluded.errors,elapsed=elapsed+excluded.elapsed,
+                streak=CASE WHEN excluded.errors=1 THEN streak+1 ELSE 0 END,
+                until_ts=CASE WHEN excluded.errors=1 AND streak>=2 THEN ? ELSE 0 END""",
+                (source, int(bool(result)), error, time.monotonic()-started, error, int(time.time())+900))
+        return result
 
     def _init_db(self) -> None:
         with sqlite3.connect(self.db_path) as conn:
@@ -186,6 +214,7 @@ class ScraperEngine:
             if source == "fc2":
                 return fc2.scrape(self.client, number)
         except Exception:
+            self.client._local.failure = True
             return None
         return None
 
@@ -386,6 +415,7 @@ class ScraperEngine:
         return merged
 
     def scrape(self, parsed: ParsedFile, force_refresh: bool = False) -> Optional[JavMetadata]:
+        self.client._local.network_failure = False
         if not force_refresh:
             cached = self.get_cached(parsed.number)
             if cached:
@@ -394,7 +424,10 @@ class ScraperEngine:
                 else:
                     return cached
 
+        health = self.health()
         sources = self._route_sources(parsed.category)
+        sources.sort(key=lambda name: bool(health.get(name, {}).get("streak")))
+        tried = set()
         results: Dict[str, JavMetadata] = {}
         cover_check_cache: Dict[str, bool] = {}
         for src in sources:
@@ -404,7 +437,11 @@ class ScraperEngine:
                 continue
             if src == "javmenu" and results and ("javdb" in results or (has_hd_cover and has_plot)):
                 continue
-            meta = self._call_source(src, parsed.number)
+            if health.get(src, {}).get("until_ts", 0) > time.time():
+                self.client._local.network_failure = True
+                continue
+            tried.add(src)
+            meta = self._measured(src, parsed.number)
             if meta:
                 if parsed.category == "domestic" and _is_japanese_collision_for_domestic(meta):
                     continue
@@ -422,11 +459,11 @@ class ScraperEngine:
                 if len(results) >= 2 and has_hd_cover and has_plot:
                     break
 
-        if results and "avbase" in self.enabled_sources and "avbase" not in results and parsed.category in ("censored", "amateur", "uncensored"):
+        if results and "avbase" in self.enabled_sources and "avbase" not in tried and health.get("avbase", {}).get("until_ts", 0) <= time.time() and parsed.category in ("censored", "amateur", "uncensored"):
             has_plot = any(r.plot for r in results.values())
             has_hd_cover = any(self._is_verified_hd_cover(r.cover_url, cover_check_cache) for r in results.values())
             if not has_hd_cover or not has_plot:
-                av_meta = self._call_source("avbase", parsed.number)
+                av_meta = self._measured("avbase", parsed.number)
                 if av_meta:
                     results["avbase"] = av_meta
 

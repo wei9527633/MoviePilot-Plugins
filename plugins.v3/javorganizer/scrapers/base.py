@@ -29,6 +29,10 @@ class HttpClient:
         self._local = threading.local()
         self._session_override: Optional[requests.Session] = None
 
+    def track_status(self, response):
+        if response.status_code in (401, 403, 408, 429) or response.status_code >= 500:
+            self._local.failure = True
+
     @property
     def session(self) -> requests.Session:
         """Return per-thread requests.Session (or explicit override if assigned)."""
@@ -89,10 +93,12 @@ class HttpClient:
                 timeout=self.timeout,
                 allow_redirects=allow_redirects,
             )
+            self.track_status(resp)
             if resp.status_code == 200:
                 return resp
             return None
         except Exception:
+            self._local.failure = True
             return None
 
     def get_json(
@@ -107,6 +113,7 @@ class HttpClient:
         try:
             return resp.json()
         except Exception:
+            self._local.failure = True
             return None
 
     def post_json(
@@ -124,10 +131,12 @@ class HttpClient:
                 cookies=cookies,
                 timeout=self.timeout,
             )
+            self.track_status(resp)
             if resp.status_code == 200:
                 return resp.json()
             return None
         except Exception:
+            self._local.failure = True
             return None
 
     def get_soup(

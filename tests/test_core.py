@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+from unittest.mock import MagicMock
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -1317,6 +1318,8 @@ class TestNfoAndTranslator(unittest.TestCase):
                 "qb_auto_delete_enabled": False,
             }
 
+            self.assertNotIn("JavOrganizerStrandedRescue", [s["id"] for s in plugin.get_service()])
+            plugin._config["stranded_rescue_enabled"] = True
             svcs = plugin.get_service()
             self.assertIn("JavOrganizerStrandedRescue", [s["id"] for s in svcs])
 
@@ -1686,9 +1689,9 @@ class TestNfoAndTranslator(unittest.TestCase):
             fake_sub_finder.find_and_prepare.return_value = SubtitleResult(local_path=sub_tmp_b, language="chs", source="thunder")
 
             old_dir = FileItem(storage="u115", type="dir", path="/媒体库/小姐姐/岛国AV/有码/SSIS-123/", name="SSIS-123", fileid="d1")
-            vid = FileItem(storage="u115", type="file", path="/媒体库/小姐姐/岛国AV/有码/SSIS-123/SSIS-123.mp4", name="SSIS-123.mp4", fileid="f1")
+            vid = FileItem(storage="u115", type="file", path="/媒体库/小姐姐/岛国AV/有码/SSIS-123/SSIS-123.mp4", name="SSIS-123.mp4", fileid="f1", size=1024**3)
             new_dir = FileItem(storage="u115", type="dir", path="/媒体库/小姐姐/岛国AV/有码中字/SSIS-123/", name="SSIS-123", fileid="d2")
-            new_vid = FileItem(storage="u115", type="file", path="/媒体库/小姐姐/岛国AV/有码中字/SSIS-123/SSIS-123.mp4", name="SSIS-123.mp4", fileid="f1")
+            new_vid = FileItem(storage="u115", type="file", path="/媒体库/小姐姐/岛国AV/有码中字/SSIS-123/SSIS-123.mp4", name="SSIS-123.mp4", fileid="f1", size=1024**3)
 
             fake_sc = MagicMock()
             fake_sc.get_item.side_effect = lambda fi: new_vid if "有码中字" in fi.path and fi.type != "dir" else None
@@ -1717,9 +1720,9 @@ class TestNfoAndTranslator(unittest.TestCase):
 
         self.assertTrue(is_cleanable_watch_subfolder("VAGU-296", []))
         self.assertTrue(is_cleanable_watch_subfolder("HSODA-053", [FileItem(storage="u115", type="dir", path="/云下载/HSODA-053/@eaDir/", name="@eaDir")]))
-        self.assertTrue(is_cleanable_watch_subfolder("MIDA-459", [FileItem(storage="u115", type="file", path="/云下载/MIDA-459/MIDA-459-U.ltx.srt", name="MIDA-459-U.ltx.srt", size=11042)]))
+        self.assertFalse(is_cleanable_watch_subfolder("MIDA-459", [FileItem(storage="u115", type="file", path="/云下载/MIDA-459/MIDA-459-U.ltx.srt", name="MIDA-459-U.ltx.srt", size=11042)]))
         self.assertTrue(is_cleanable_watch_subfolder("SSDV-19", [FileItem(storage="u115", type="file", path="/云下载/SSDV-19/(_1024社区最新地址.mht", name="(_1024社区最新地址.mht", size=500000)]))
-        self.assertTrue(is_cleanable_watch_subfolder("390JAC-174_LTX", [
+        self.assertFalse(is_cleanable_watch_subfolder("390JAC-174_LTX", [
             FileItem(storage="u115", type="dir", path="/云下载/390JAC-174_LTX/2048/", name="2048"),
             FileItem(storage="u115", type="dir", path="/云下载/390JAC-174_LTX/宣傳文件/", name="宣傳文件"),
             FileItem(storage="u115", type="file", path="/云下载/390JAC-174_LTX/三国志H版HH.22HY.CC.mp4", name="三国志H版HH.22HY.CC.mp4", size=1769855),
@@ -1784,10 +1787,10 @@ class TestNfoAndTranslator(unittest.TestCase):
                  patch("time.sleep"):
                 res = plugin.run_cloud115_watch(force=True)
 
-            self.assertEqual(len(res["cleaned_dirs"]), 3)
+            self.assertEqual(len(res["cleaned_dirs"]), 2)
             self.assertIn("/云下载/VAGU-296/", res["cleaned_dirs"])
             self.assertIn("/云下载/HSODA-053/", res["cleaned_dirs"])
-            self.assertIn("/云下载/MIDA-459/", res["cleaned_dirs"])
+            self.assertNotIn("/云下载/MIDA-459/", res["cleaned_dirs"])
             deleted_paths = [c.args[0].path for c in fake_oper.delete.call_args_list]
             self.assertNotIn("/云下载/个人备份/", deleted_paths)
 
@@ -1968,13 +1971,15 @@ class TestNfoAndTranslator(unittest.TestCase):
             self.assertTrue((dup_dir / "WAAA-408-LTX-C.mp4").exists())
             self.assertIn("刷新后的标题", (dest_dir / "WAAA-408-LTX-C.nfo").read_text(encoding="utf-8"))
 
-            # on_exists="overwrite" replaces target video and cleans old source dir
+            # Explicit overwrite replaces the video but retains a conflicting subtitle.
             with patch.object(plugin, "_scrape_and_translate", return_value=meta_refreshed), \
                  patch("javorganizer.generate_artwork_files", return_value={}):
                 res_ov = plugin.run_manual_rescrape_dirs(str(dup_dir), forced_tag="ltx", sync_emby=False, on_exists="overwrite")
             self.assertTrue(res_ov["success"])
             self.assertEqual((dest_dir / "WAAA-408-LTX-C.mp4").read_bytes(), b"new-dup")
-            self.assertFalse(dup_dir.exists())
+            self.assertFalse((dup_dir / "WAAA-408-LTX-C.mp4").exists())
+            self.assertEqual((dup_dir / "WAAA-408.chs.srt").read_text(), "sub")
+            self.assertIn("hi", (dest_dir / "WAAA-408-LTX-C.chs.srt").read_text())
 
     def test_manual_organize_115_cross_dir_and_same_dir_rename(self):
         import threading
@@ -2477,7 +2482,11 @@ class TestPerfAndSafetyV1212(unittest.TestCase):
             p2 = FileItem(storage="u115", type="dir", path="/云下载/IPX-902/", name="IPX-902", fileid="802")
 
             fake_sc = MagicMock()
-            fake_sc.get_item.side_effect = lambda fi: FileItem(storage="u115", type="dir", path=fi.path, name="dir", fileid="700")
+            fake_sc.list_files.return_value = []
+            def verified_item(fi):
+                v = v1 if "901" in fi.path else v2
+                return FileItem(storage="u115", type="file", path=fi.path, name=Path(fi.path).name, fileid=v.fileid, size=v.size)
+            fake_sc.get_item.side_effect = verified_item
             fake_oper = MagicMock()
             fake_oper.move.return_value = True
 
@@ -2846,7 +2855,9 @@ class V131ScraperAndParserTests(unittest.TestCase):
             with patch.object(eng, "_call_source", side_effect=fake_call):
                 meta = eng.scrape(ParsedFile(raw_name="259LUXU-714-LTX.mp4", number="259LUXU-714", category="amateur"), force_refresh=True)
                 self.assertIsNotNone(meta)
-                self.assertEqual(calls, ["jav321"])
+                self.assertEqual(calls[0], "jav321")
+                self.assertIn("javdb", calls)  # blocked jav321 image needs another source
+                self.assertEqual(calls.count("avbase"), 1)
 
                 calls.clear()
                 meta2 = eng.scrape(ParsedFile(raw_name="CAWD-932.mp4", number="CAWD-932", category="censored"), force_refresh=True)
@@ -3227,7 +3238,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "1.5.5")
+        self.assertEqual(JavOrganizer.plugin_version, "2.0.0")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -4004,8 +4015,8 @@ class TestV140Enhancements(unittest.TestCase):
         self.assertTrue(used_ai)
         self.assertEqual(t_zh, "繁体中文标题")
         self.assertEqual(p_zh, "剧情简介内容")
-        self.assertEqual(calls[0], ("日本語タイトル", ""))
-        self.assertEqual(calls[1], ("あらすじ本文", "繁体中文标题"))
+        self.assertEqual(calls, [("日本語タイトル\nあらすじ本文", ""),
+                                 ("日本語タイトル", ""), ("あらすじ本文", "繁体中文标题")])
 
         # Offline fallback respects fallback_google_on_block
         with patch.object(tr, "_translate_sakura", return_value=""), \
@@ -4109,11 +4120,11 @@ class TestV140Enhancements(unittest.TestCase):
             out_meta = tr2.translate_metadata(meta)
 
         self.assertEqual(out_meta.actors, ["凉森玲梦"])
-        self.assertEqual(len(seen_user_prompts), 2)
+        self.assertEqual(len(seen_user_prompts), 3)
         self.assertIn("涼森れむ->凉森玲梦 #女优名", seen_user_prompts[0])
         self.assertIn("AV DEBUT->AV出道", seen_user_prompts[0])
         self.assertIn("涼森れむ->凉森玲梦 #女优名", seen_user_prompts[1])
-        self.assertIn("历史翻译：译文输出", seen_user_prompts[1])
+        self.assertIn("历史翻译：译文输出", seen_user_prompts[2])
 
         # 4) UI form contains sakura_custom_glossary and 14B preset
         plugin = JavOrganizer.__new__(JavOrganizer)
@@ -4780,12 +4791,10 @@ class TestV140Enhancements(unittest.TestCase):
         self.assertFalse(_is_preferred_hd_cover("https://www.jav321.com/images/348ntr/117/pb_e_348ntr-117.jpg"))
         self.assertTrue(_is_preferred_hd_cover("https://image.mgstage.com/images/sp/348ntr/117/pake-03_sp-348ntr-117.jpg"))
 
-        eng = ScraperEngine.__new__(ScraperEngine)
-        eng.client = MagicMock()
-        eng.enabled_sources = ["jav321", "avbase"]
-        eng._is_verified_hd_cover = lambda url, cache: True
-        eng._cache_get = lambda number: None
-        eng._cache_set = lambda number, meta: None
+        from unittest.mock import patch
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        eng = ScraperEngine(Path(tmp.name), enabled_sources=["jav321", "avbase"])
 
         meta_321 = JavMetadata(
             number="348NTR-117",
@@ -4825,7 +4834,7 @@ class TestV140Enhancements(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name in ("get_service", "run_local_watch", "run_stranded_rescue"):
                 methods[node.name] = ast.get_source_segment(src, node) or ""
 
-        self.assertIn('plugin_version = "1.5.7"', src)
+        self.assertIn('plugin_version = "2.0.0"', src)
         self.assertIn('"stranded_rescue_enabled": False', src)
         self.assertIn('_switch("stranded_rescue_enabled"', src)
 

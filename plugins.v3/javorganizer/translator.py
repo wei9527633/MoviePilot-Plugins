@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import ipaddress
+import threading
+import time
 import json
 import os
 import re
@@ -435,7 +437,25 @@ class Translator:
         self.dict_pack_skip_titles = bool(dict_pack_skip_titles)
         self.ai_override_javdb_title = bool(ai_override_javdb_title)
         self.custom_glossary_entries = parse_custom_glossary(custom_glossary)
-        self.last_ai_error: str = ""
+        self._thread = threading.local()
+        self._health_lock = threading.Lock()
+        self.consecutive_errors = 0
+        self.cooldown_until = 0
+
+    @property
+    def last_ai_error(self):
+        return getattr(self._thread, "error", "")
+
+    @last_ai_error.setter
+    def last_ai_error(self, error):
+        self._thread.error = error
+        with self._health_lock:
+            if not error:
+                self.consecutive_errors = self.cooldown_until = 0
+            elif not error.startswith(("safety_", "blocked:", "missing_")):
+                self.consecutive_errors += 1
+                if self.consecutive_errors >= 3:
+                    self.cooldown_until = int(time.time()) + 300
 
     def build_sakura_glossary(
         self,
@@ -535,6 +555,8 @@ class Translator:
 
     def is_ai_ready(self) -> bool:
         """Return True when the configured AI translation provider has sufficient credentials/endpoint."""
+        if self.cooldown_until > time.time():
+            return False
         if self.provider == "gemini":
             return bool(self.api_key)
         if self.provider == "openai":
@@ -778,6 +800,8 @@ class Translator:
         """Translate Japanese text using Sakura-GalTransl v3 prompt template via llama.cpp/OpenAI HTTP API."""
         src = (text or "").strip()
         if not src:
+            return ""
+        if self.cooldown_until > time.time():
             return ""
         url = _build_sakura_chat_url(self.base_url)
         if not url:
