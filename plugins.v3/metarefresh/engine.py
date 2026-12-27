@@ -186,6 +186,16 @@ class Engine:
                     ckey = name + ":" + pid
                     start = 0 if cutoff else num(cursors.get(ckey), 0, 0, 10**9)
                     items, cursor = self._read_range(inst, pid, rule, cutoff, start, self._max_items_per_lib)
+                    if (
+                        cutoff
+                        and self._auto_emby_episode
+                        and self._wait_zh_overview
+                        and service.type == "emby"
+                        and rule["mode"] == "missing"
+                        and "overview" in rule["fields"]
+                        and "Episode" in rule["types"].split(",")
+                    ):
+                        items.extend(self._follow_up(inst, pid, scope, rule, items))
                     report["more"] = bool(cursor)
                     if not cutoff:
                         cursors[ckey] = cursor
@@ -199,6 +209,60 @@ class Engine:
                 run["errors"].append("入库事件匹配到多个候选，已暂停相关条目")
             found = [r for r in found if matches[(r[0], r[-1])] == 1]
         return found
+
+    def _follow_up(self, inst, pid, scope, rule, items):
+        """Read previously flagged episodes beyond the recent window, within the same library."""
+        room = min(50, self._budget, self._max_items_per_lib - len(items))
+        if room <= 0:
+            return []
+        known = {str(i["Id"]) for i in items}
+        ids = [
+            k
+            for k in self.ledger.follow_up_ids(scope, room + len(items))
+            if k not in known and rules.VALID_ID.fullmatch(k)
+        ][:room]
+        if not ids:
+            return []
+        url = (
+            f"[HOST]Items?ParentId={quote(pid, safe='')}&Recursive=true&Ids={','.join(ids)}"
+            f"&IncludeItemTypes=Episode&Fields={rule['columns']}&api_key=[APIKEY]"
+        )
+        oldest = datetime.now(timezone.utc) - timedelta(days=90)
+        result = []
+        for item in page_data(inst, url)["Items"]:
+            created = core.parse_iso_datetime(item.get("DateCreated"))
+            if str(item["Id"]) in ids and item.get("Type") == "Episode" and created and created >= oldest:
+                result.append(dict(item, _follow_up=True))
+        return result
+
+    @staticmethod
+    def _overview_status(inst, item, series_ids):
+        """A provider lookup only gates refresh. Never copy data directly into Emby."""
+        unavailable = "无法核对 TMDB 简体中文简介，稍后再查"
+        series = str(item.get("SeriesId") or "")
+        season, episode = item.get("ParentIndexNumber"), item.get("IndexNumber")
+        if not rules.VALID_ID.fullmatch(series) or not all(
+            type(n) is int and n >= 0 for n in (season, episode)
+        ):
+            return unavailable
+        try:
+            if series not in series_ids:
+                parents = page_data(inst, f"[HOST]Items?Ids={series}&Fields=ProviderIds&api_key=[APIKEY]")[
+                    "Items"
+                ]
+                if len(parents) != 1 or parents[0].get("Type") != "Series" or str(parents[0]["Id"]) != series:
+                    return unavailable
+                series_ids[series] = int(parents[0]["ProviderIds"]["Tmdb"])
+            from app.modules.themoviedb.tmdbapi import TmdbApi
+
+            detail = TmdbApi(language="zh-CN").get_tv_episode_detail(series_ids[series], season, episode)
+            if detail.get("season_number") != season or detail.get("episode_number") != episode:
+                return unavailable
+            if not rules.chinese_overview(detail.get("overview")):
+                return "等待 TMDB 简体中文简介"
+            return ""
+        except Exception:
+            return unavailable
 
     def _auto_mode(self, service, item, gaps, rule):
         if (
@@ -276,7 +340,7 @@ class Engine:
                 if uid in pending:
                     self._record_check(pending[uid], item, gaps, early=True)
                     continue
-                if not gaps and (audit or self._smart_missing_check):
+                if not gaps and (audit or self._smart_missing_check or item.get("_follow_up")):
                     resolved.append(uid)
                     continue
                 reason = rules.protection(item)
@@ -288,6 +352,8 @@ class Engine:
                     state, reason = "review", "需要手动确认或切换补全范围"
                 elif audit:
                     state, reason = "missing", "只读检查"
+                elif item.get("_follow_up") and "简介" not in gaps:
+                    state, reason = "review", "简介已补齐，其他字段待检查"
                 elif mode == "emby_episode" and uid in recent_episodes:
                     state, reason = "missing", "24 小时内已替换单集元数据"
                     run["cooled"] += 1
@@ -359,6 +425,8 @@ class Engine:
         )
         if not run["scanned"] and not run["failed"]:
             run["summary"] = "未匹配到入库条目" if queries else "查询正常，范围内无条目"
+        if run.get("waiting"):
+            run["summary"] += f"，等待中文简介 {run['waiting']} 项"
         if not audit:
             remaining = self.ledger.remaining(batch)
             run["queued"] = remaining
@@ -420,6 +488,7 @@ class Engine:
 
     def _submit(self, services, run, cooldown, batch=None):
         ledger = self.ledger
+        series_ids = {}
         if ledger.get("rate_limit_until", 0) > time.time():
             return
         for _ in range(self._budget):
@@ -449,6 +518,18 @@ class Engine:
                     ):
                         ledger.update(key, "queued", "missing", "24 小时内已替换单集元数据")
                         continue
+                    if (
+                        self._wait_zh_overview
+                        and task["mode"] == "emby_episode"
+                        and task["batch"] != "manual"
+                        and "简介" in gaps
+                        and "占位标题" not in gaps
+                    ):
+                        reason = self._overview_status(inst, item, series_ids)
+                        if reason:
+                            ledger.update(key, "queued", "missing", reason, due=0)
+                            run["waiting"] = run.get("waiting", 0) + 1
+                            continue
                 except Exception as exc:
                     ledger.update(
                         key, "queued", "failed", str(exc) if isinstance(exc, ReadError) else "复查失败"

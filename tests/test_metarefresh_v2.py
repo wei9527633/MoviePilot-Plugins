@@ -388,3 +388,75 @@ class V2(unittest.TestCase):
         self.p.action(dict(action="resume"))
         self.p._tick()
         self.inst.post_data.assert_not_called()
+
+    def test_wait_zh_until_available_after_recent_window(self):
+        from datetime import datetime, timedelta, timezone
+
+        self.p._auto_emby_episode = self.p._wait_zh_overview = True
+        episode = self.episode(Name="proper", SeriesId="7", IndexNumber=4, ParentIndexNumber=1)
+        self.p._overview_status = Mock(return_value="等待 TMDB 简体中文简介")
+        self.p.run_meta_refresh()
+        self.assertEqual(self.p.dashboard()["report"]["waiting"], 1)
+        self.inst.post_data.assert_not_called()
+        episode["DateCreated"] = (datetime.now(timezone.utc) - timedelta(days=12)).isoformat()
+        self.inst.get_data.side_effect = lambda url: dict(Items=[episode] if "Ids=42" in url else [])
+        self.p._scan("audit", audit=True)
+        self.assertEqual(self.p.dashboard()["report"]["missing"], 1)
+        self.p._overview_status.assert_called_once()
+        self.p._overview_status.return_value = ""
+        self.p.run_meta_refresh()
+        self.assertIn("ReplaceAllMetadata=true", self.inst.post_data.call_args.kwargs["url"])
+        self.inst.post_data.assert_called_once()
+
+    def test_wait_zh_skip_expired_wrong_ids_and_complete(self):
+        from datetime import datetime, timedelta, timezone
+
+        self.p._auto_emby_episode = self.p._wait_zh_overview = True
+        self.p._smart_missing_check = False
+        episode = self.episode(Name="proper", SeriesId="7", IndexNumber=4, ParentIndexNumber=1)
+        self.p._scan("audit", audit=True)
+        late = dict(episode, DateCreated=(datetime.now(timezone.utc) - timedelta(days=91)).isoformat())
+        complete = dict(episode, Overview="done", DateCreated=datetime.now(timezone.utc).isoformat())
+        self.inst.get_data.side_effect = lambda url: dict(
+            Items=[late, dict(complete, Id="other")] if "Ids=42" in url else []
+        )
+        self.p.run_meta_refresh()
+        self.assertEqual(self.p.dashboard()["report"]["scanned"], 0)
+        self.inst.get_data.side_effect = lambda url: dict(Items=[complete] if "Ids=42" in url else [])
+        self.p.run_meta_refresh()
+        self.assertEqual(self.p.dashboard()["counts"]["complete"], 1)
+        self.inst.post_data.assert_not_called()
+
+    def test_overview_status_checks_season_and_language(self):
+        import sys
+        from unittest.mock import patch
+
+        episode = self.episode(SeriesId="7", IndexNumber=4, ParentIndexNumber=1)
+        api = Mock()
+        series = dict(Id="7", Type="Series", ProviderIds={"Tmdb": "543"})
+        self.inst.get_data.return_value = dict(Items=[series])
+        series_ids = {}
+        with patch.dict(sys.modules, {"app.modules.themoviedb.tmdbapi": SimpleNamespace(TmdbApi=api)}):
+            for overview in ["", None, "English", "한국어", "暂无简介", "剧情简介"]:
+                api.return_value.get_tv_episode_detail.return_value = dict(
+                    overview=overview, season_number=1, episode_number=4
+                )
+                msg = self.p._overview_status(self.inst, episode, series_ids)
+                self.assertEqual(bool(msg), overview != "剧情简介")
+            api.return_value.get_tv_episode_detail.return_value = dict(
+                overview="剧情简介", season_number=2, episode_number=4
+            )
+            self.assertTrue(self.p._overview_status(self.inst, episode, series_ids))
+            api.return_value.get_tv_episode_detail.side_effect = TimeoutError("private")
+            self.assertIn("无法核对", self.p._overview_status(self.inst, episode, series_ids))
+        self.inst.get_data.assert_called_once()
+        api.assert_called_with(language="zh-CN")
+        api.return_value.get_tv_episode_detail.assert_called_with(543, 1, 4)
+
+    def test_wait_zh_does_not_block_placeholder_title(self):
+        self.p._auto_emby_episode = self.p._wait_zh_overview = True
+        self.p._overview_status = Mock(return_value="wait")
+        self.episode()
+        self.p.run_meta_refresh()
+        self.p._overview_status.assert_not_called()
+        self.inst.post_data.assert_called_once()

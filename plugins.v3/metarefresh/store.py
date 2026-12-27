@@ -101,6 +101,18 @@ class Ledger:
                 "SELECT count(*) FROM work WHERE batch=? AND state='queued'", (batch,)
             ).fetchone()[0]
 
+    def follow_up_ids(self, scope, limit):
+        with self.tx() as db:
+            return [
+                r[0]
+                for r in db.execute(
+                    "SELECT item FROM work WHERE scope=? AND state IN ('missing','review') "
+                    "AND mode='emby_episode' AND kind='Episode' AND gaps='简介' "
+                    "AND stamp>? ORDER BY stamp LIMIT ?",
+                    (scope, time.time() - 90 * 86400, limit),
+                )
+            ]
+
     def recent_episodes(self):
         with self.tx() as db:
             return {

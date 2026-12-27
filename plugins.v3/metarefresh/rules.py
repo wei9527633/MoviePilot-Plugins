@@ -105,6 +105,13 @@ def inspect_item(item, rule):
     return missing
 
 
+def chinese_overview(value):
+    text = str(value or "").strip()
+    return bool(re.search(r"[\u3400-\u9fff]", text)) and not re.fullmatch(
+        r"暂无(简介|介绍|剧情|概述)?[。…]*|待更新|无简介", text
+    )
+
+
 def protection(item):
     if item.get("LockData") or item.get("LockedFields"):
         return "已锁定"

@@ -66,7 +66,7 @@ class MetaRefresh(_PluginBase, Engine):
     plugin_name = "媒体库元数据刷新"
     plugin_desc = "Emby / Jellyfin 缺项检查、入库补全与延迟复核，支持任务队列和 Plex 手动整库刷新。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/metarefresh.png"
-    plugin_version = "2.0.2"
+    plugin_version = "2.0.3"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "metarefresh_"
@@ -91,6 +91,7 @@ class MetaRefresh(_PluginBase, Engine):
         self._missing_check_fields: List[str] = list(core.DEFAULT_CHECK_FIELDS)
         self._refresh_placeholder_episode_title = True
         self._auto_emby_episode = False
+        self._wait_zh_overview = False
         self._cooldown_days = 7
         self._event_refresh_enabled = True
         self._event_refresh_delay = 15
@@ -159,6 +160,7 @@ class MetaRefresh(_PluginBase, Engine):
                 config.get("refresh_placeholder_episode_title", True)
             )
             self._auto_emby_episode = config.get("auto_emby_episode") is True
+            self._wait_zh_overview = config.get("wait_zh_overview") is True
             raw_cooldown = config.get("cooldown_days")
             self._cooldown_days = max(0, min(365, 7 if raw_cooldown in (None, "") else int(raw_cooldown)))
             self._event_refresh_enabled = bool(config.get("event_refresh_enabled", True))
@@ -406,6 +408,7 @@ class MetaRefresh(_PluginBase, Engine):
             "missing_check_fields": list(core.DEFAULT_CHECK_FIELDS),
             "refresh_placeholder_episode_title": True,
             "auto_emby_episode": False,
+            "wait_zh_overview": False,
             "cooldown_days": 7,
             "event_refresh_enabled": True,
             "event_refresh_delay": 15,
