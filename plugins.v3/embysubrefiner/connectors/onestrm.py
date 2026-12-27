@@ -195,7 +195,7 @@ def refresh_item(request, fid):
     )
 
 
-def finish_favorite(uid, ref, item, newpath, proof, get, request):
+def favorite_target(uid, ref, item, newpath, proof, get):
     """Resolve only this account's trigger or its verified successor."""
     source = proof.get("source")
     check(source, "缺少原片标识，保留收藏。")
@@ -238,7 +238,7 @@ def finish_favorite(uid, ref, item, newpath, proof, get, request):
         None,
     )
     if not selected:
-        return "触发账号已无此收藏"
+        return None
     for key in {selected, final}:
         check(
             any(
@@ -247,8 +247,26 @@ def finish_favorite(uid, ref, item, newpath, proof, get, request):
             ),
             "无法确认收藏与原片一致，保留收藏。",
         )
-    request("DELETE", f"Users/{uid}/FavoriteItems/{selected}")
-    return "已取消触发账号的收藏"
+    return selected
+
+
+def finish_favorite(uid, ref, item, newpath, proof, get, request):
+    """Only the optional favorite operation can fail without blocking delivery."""
+    try:
+        selected = favorite_target(uid, ref, item, newpath, proof, get)
+    except SyncError as exc:
+        return "", str(exc)
+    except Exception:
+        # Transport and malformed Emby responses must never authorize deletion.
+        return "", "无法读取 Emby 收藏状态，未取消收藏。"
+    if selected is None:
+        return "触发账号已无此收藏", ""
+    try:
+        request("DELETE", f"Users/{uid}/FavoriteItems/{selected}")
+    except Exception:
+        # An ambiguous DELETE must not be replayed against a later favorite.
+        return "", "Emby 未确认取消收藏的结果，请在 Emby 中核对。"
+    return "已取消触发账号的收藏", ""
 
 
 def refresh_parent(get, request, uid, path):
@@ -371,12 +389,6 @@ def verify(q, get, request):
                 if opts.get("refresh"):
                     refresh_item(request, fid)
                 raise
-            if (
-                opts.get("unstar")
-                and not moved
-                and item.get("UserData", {}).get("IsFavorite")
-            ):
-                request("DELETE", f"Users/{uid}/FavoriteItems/{fid}")
             result = [f"Emby 已核对 {len(original)} 条中文字幕"]
             if proof.get("source"):
                 result.append("STRM 原片匹配")
@@ -397,13 +409,17 @@ def verify(q, get, request):
                         {"Updates": [dict(Path=str(old), UpdateType="Deleted")]},
                     )
                     refresh_parent(get, request, uid, old.parent)
-                note = (
-                    finish_favorite(uid, ref, item, newpath, proof, get, request)
-                    if opts.get("unstar")
-                    else "保留收藏"
+                result.append("已迁移")
+            warning = ""
+            if opts.get("unstar"):
+                note, warning = finish_favorite(
+                    uid, ref, item, newpath, proof, get, request
                 )
-                result.append("已迁移，" + note)
-            return dict(message=" · ".join(result))
+                if note:
+                    result.append(note)
+            else:
+                result.append("保留收藏")
+            return dict(message=" · ".join(result), favoriteWarning=warning)
     if opts.get("refresh"):
         refresh_item(request, fid)
     raise SyncError("等待 Emby 读到本次字幕，未取消收藏。")

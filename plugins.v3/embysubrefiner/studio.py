@@ -510,9 +510,15 @@ class Pipeline:
         def patch(**kw):
             j.update(self.store.update(uid, **kw))
 
-        def step(key, percent, **kw):
+        def step(key, percent, note="", **kw):
             patch(
-                step=key, progress=percent, next=0, attempts=0, note="", stage="", **kw
+                step=key,
+                progress=percent,
+                next=0,
+                attempts=0,
+                note=note,
+                stage="",
+                **kw,
             )
 
         def check():
@@ -521,8 +527,14 @@ class Pipeline:
             if self.store.one(uid).get("cancel"):
                 raise InterruptedError()
 
-        def complete(msg):
-            step("done", 100, message=msg, finished=time.time())
+        def complete(msg, favorite_warning=""):
+            step(
+                "done",
+                100,
+                message=msg,
+                finished=time.time(),
+                note=("字幕已交付。" + favorite_warning) if favorite_warning else "",
+            )
             if not opt["keep"]:
                 wav.unlink(missing_ok=True)
             if opt["notify"]:
@@ -713,7 +725,7 @@ class Pipeline:
                     scanProof=j["scanProof"],
                     src=str(srt),
                 )
-                complete(r["message"])
+                complete(r["message"], r.get("favoriteWarning", ""))
         except Stop:
             return
         except InterruptedError:

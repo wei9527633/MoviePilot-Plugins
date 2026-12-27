@@ -1,5 +1,6 @@
 """Offline tests for the production plugin. All files and accounts are synthetic."""
 
+import contextlib
 import hashlib
 import importlib.util
 from pathlib import Path
@@ -20,6 +21,7 @@ def load(path):
 
 
 st = load(ROOT / "studio.py")
+sync = load(ROOT / "connectors/onestrm.py")
 nas = load(ROOT / "connectors/nas_files.py")
 SRT = "1\n00:00:00,000 --> 00:00:00,750\n部長\n"
 
@@ -243,3 +245,186 @@ class StudioTest(unittest.TestCase):
         nas.clean(self.base, plan)
         self.assertFalse(old.exists())
         self.assertTrue(new.is_dir())
+
+
+class FavoriteDeliveryTest(unittest.TestCase):
+    """Use the real connector and task store with synthetic Emby responses."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.opt = st.options(
+            dict(
+                enabled=True,
+                users=["trigger"],
+                server="test",
+                upload=True,
+                embyRoot="/media",
+                localRoot=str(self.base),
+                cloudRoot="/cloud",
+                unstar=True,
+                moveTo="/cloud/new",
+                notify=False,
+            )
+        )
+        self.opt["refresh"] = False
+        self.ref = dict(
+            host="http://localhost",
+            user="trigger",
+            id="10",
+            path="/media/old/demo/demo.strm",
+            name="demo",
+        )
+        self.store = st.Store(self.base)
+        self.store.scan("scope", [self.ref], self.opt, st.identity(self.ref))
+        self.uid = self.store.all()[0]["id"]
+        self.srt = self.base / "projects" / self.uid / "chs.srt"
+        self.srt.parent.mkdir(parents=True)
+        self.srt.write_text(SRT, encoding="utf-8")
+        self.store.update(
+            self.uid,
+            step="verify",
+            progress=96,
+            film={},
+            count=1,
+            subtitleHash=hashlib.sha256(self.srt.read_bytes()).hexdigest(),
+            scanProof=dict(source=sync.source_id("sample")),
+            scanPath="/cloud/new/demo",
+        )
+        self.media = dict(
+            Id="m",
+            Path="http://localhost/movie?pc=sample",
+            MediaStreams=[dict(Type="Subtitle", IsExternal=True, Codec="srt", Index=2)],
+        )
+        self.final = dict(
+            Id="20",
+            Path="/media/new/demo/demo.strm",
+            UserData=dict(IsFavorite=False),
+            MediaSources=[self.media],
+        )
+        self.old = dict(
+            Id="10",
+            Path=self.ref["path"],
+            UserData=dict(IsFavorite=True),
+            MediaSources=[dict(Path="http://localhost/movie?pickcode=sample")],
+        )
+        self.items = [self.old, self.final]
+        self.lookup = Mock(
+            side_effect=lambda: dict(Items=self.items, TotalRecordCount=len(self.items))
+        )
+        self.request = Mock()
+        self.cleanup = Mock(return_value="迁移核验通过")
+        self.content = SRT
+        self.client = Mock(cfg=self.opt)
+        self.client.call.side_effect = self.connector
+        self.pipeline = st.Pipeline(self.store, self.client, threading.Event(), Mock())
+
+    def get(self, route, params, stream=False):
+        if stream:
+            return contextlib.nullcontext(
+                Mock(iter_content=lambda _: [self.content.encode()])
+            )
+        resp = Mock()
+        if "Ids" in params:
+            resp.json = self.lookup
+        elif "Path" in params:
+            resp.json.return_value = dict(Items=[self.final])
+        else:
+            resp.json.return_value = self.final
+        return resp
+
+    def connector(self, op, **params):
+        self.assertEqual(op, "verifyScan")
+        return sync.verify(dict(params, _complete=self.cleanup), self.get, self.request)
+
+    def completed(self):
+        self.pipeline.tick()
+        self.pipeline.tick()  # No replay, even after a lost DELETE response.
+        job = self.store.one(self.uid)
+        self.assertEqual((job["step"], job["progress"], job["next"]), ("done", 100, 0))
+        self.assertFalse(job.get("hold"))
+        self.assertIn("Emby 已核对 1 条", job["message"])
+        self.client.call.assert_called_once()
+        self.client.worker.assert_not_called()
+        return job
+
+    def test_stale_favorite_does_not_block_verified_delivery(self):
+        self.old["MediaSources"] = []
+        job = self.completed()
+        self.assertIn("保留收藏", job["note"])
+        self.assertIn("迁移核验通过", job["message"])
+        self.request.assert_not_called()
+
+    def test_disappeared_favorite(self):
+        self.items = [self.final]
+        job = self.completed()
+        self.assertIn("已无此收藏", job["message"])
+        self.assertFalse(job["note"])
+        self.request.assert_not_called()
+
+    def test_verified_old_favorite(self):
+        self.assertIn("已取消", self.completed()["message"])
+        self.request.assert_called_once_with("DELETE", "Users/trigger/FavoriteItems/10")
+
+    def test_verified_successor(self):
+        self.items = [self.final]
+        self.final["UserData"]["IsFavorite"] = True
+        self.completed()
+        self.request.assert_called_once_with("DELETE", "Users/trigger/FavoriteItems/20")
+
+    def test_changed_account_path(self):
+        self.old["Path"] = "/media/other/movie.strm"
+        self.assertIn("保留收藏", self.completed()["note"])
+        self.request.assert_not_called()
+
+    def test_lookup_timeout(self):
+        self.lookup.side_effect = TimeoutError("private detail")
+        job = self.completed()
+        self.assertIn("未取消收藏", job["note"])
+        self.assertNotIn("private detail", str(job))
+        self.request.assert_not_called()
+
+    def test_ambiguous_delete_not_retried(self):
+        self.request.side_effect = TimeoutError()
+        self.assertIn("未确认取消收藏", self.completed()["note"])
+        self.request.assert_called_once()
+
+    def test_in_place_delivery_also_checks_source(self):
+        self.final.update(Id="10", Path=self.ref["path"])
+        self.old["MediaSources"] = [dict(Path="http://localhost/movie?pc=other")]
+        self.items = [self.old]
+        self.opt["moveTo"] = ""
+        self.store.update(self.uid, opt=self.opt, scanPath="/cloud/old/demo")
+        self.assertIn("保留收藏", self.completed()["note"])
+        self.request.assert_not_called()
+
+    def test_disabled_unstar(self):
+        self.opt["unstar"] = False
+        self.store.update(self.uid, opt=self.opt)
+        self.completed()
+        self.lookup.assert_not_called()
+        self.request.assert_not_called()
+
+    def test_wrong_source_still_blocks_delivery(self):
+        self.media["Path"] = "http://localhost/movie?pc=other"
+        self.pipeline.tick()
+        self.assertEqual(self.store.one(self.uid)["step"], "verify")
+        self.cleanup.assert_not_called()
+        self.lookup.assert_not_called()
+        self.request.assert_not_called()
+
+    def test_wrong_subtitle_still_blocks_delivery(self):
+        self.content = SRT.replace("部長", "other")
+        self.pipeline.tick()
+        self.assertEqual(self.store.one(self.uid)["step"], "verify")
+        self.cleanup.assert_not_called()
+        self.request.assert_not_called()
+
+    def test_migration_error_still_blocks_delivery(self):
+        self.cleanup.side_effect = sync.SyncError("missing NFO")
+        self.pipeline.tick()
+        self.assertEqual(self.store.one(self.uid)["step"], "verify")
+        self.cleanup.assert_called_once()
+        self.lookup.assert_not_called()
+        self.request.assert_not_called()

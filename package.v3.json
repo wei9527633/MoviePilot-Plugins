@@ -121,7 +121,7 @@
     "name": "精翻字幕助手",
     "description": "Emby 收藏自动精翻，日语使用 MOSS 与 Qwen 复听，其他语种使用 Whisper，支持双语校对与 OneStrm 交付。",
     "labels": "媒体库,字幕,AI,Emby,115",
-    "version": "2.0.1",
+    "version": "2.0.2",
     "icon": "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner-v2.png",
     "author": "wei9527633",
     "level": 1,
@@ -129,6 +129,7 @@
     "v3": true,
     "system_version": ">=3.0.0,<4",
     "history": {
+      "v2.0.2": "修复字幕已交付却因 Emby 收藏核对失败停在 96% 的问题。收藏已消失时正常完成，身份存疑时保留收藏并在历史中提示。原片、字幕和迁移清理核验保持不变。",
       "v2.0.1": "插件卡片改用工作台的三条绿色声柱标志，更新图标地址。听写、翻译及交付流程保持不变。",
       "v2.0.0": "迁入 Studio 的日语 MOSS BF16、Qwen 局部复听、Whisper 多语种和 Sakura 翻译。新增缩略图队列、双语校对、分块续传、115 直连和 OneStrm 核验。需同步部署协议 2 Worker 和独立网盘组件。",
       "v1.10.0": "日语多路对白复核保留首轮候选，用假名与音素独立核对改写，补查近音实词、说话对象、问答和跨句断句。候选冲突或证据不足时保留首轮结果。请同步更新 Worker 与整个 review 目录。",
