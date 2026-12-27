@@ -1,0 +1,17 @@
+<section class="csl-cloud">
+  <p v-if="busy">正在检查已保存的来源…</p>
+  <p v-else-if="error">读取失败 <button @click="check">重试</button></p>
+  <template v-else-if="info">
+    <p v-if="!info.sources.length">当前使用手动凭据。</p>
+    <article v-for="s in info.sources" :key="s.label">
+      <b>{{s.label}}</b><small>{{s.updated || '无上传时间'}}</small>
+      <p v-if="s.error" class="issue">{{s.error}}</p>
+      <div class="csl-flex" v-for="(c,k) in s.sites" :key="k">
+        {{info.sites[k]}}{{info.selected.includes(k)?'':'（停用）'}}
+        <span :class="c.available?(c.status==='即将过期'?'auto':'ok'):'issue'">{{c.status}}</span>
+        <small v-if="c.expires">{{c.expires}} 到期</small>
+      </div>
+    </article>
+    <small>按上传时间优先检查新凭据。这里仅检查快照，登录和 UID 以账号核验为准。</small>
+  </template>
+</section>

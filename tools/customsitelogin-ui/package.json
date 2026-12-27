@@ -1,0 +1,6 @@
+{
+  "name": "customsitelogin-ui",
+  "private": true,
+  "scripts": {"build": "node build.cjs"},
+  "devDependencies": {"@vue/compiler-dom": "3.5.13"}
+}

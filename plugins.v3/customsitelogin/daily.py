@@ -37,7 +37,7 @@ def failure_kind(result):
     reason = result.get('checkin_failure_reason') or ''
     if result.get('checkin_stop_for_day'):
         return 'quota'
-    if statuses.intersection({'uid_mismatch', 'AccountMismatch', 'AccountOrDayMismatch'}):
+    if statuses.intersection({'uid_required', 'uid_mismatch', 'AccountMismatch', 'AccountOrDayMismatch'}):
         return 'identity'
     if not result.get('logged_in') and statuses.intersection({
             'account_not_verified', 'NoCookieCloudSession', 'MissingCredential'}):

@@ -1,0 +1,38 @@
+<div class="csl">
+  <Style/>
+  <header>
+    <div class="csl-logo"><Glyph name="tune"/></div>
+    <div><b>站点自动签到</b><small>插件设置 · {{model.enabled?'已开启':'已关闭'}}</small></div>
+    <button class="csl-close" aria-label="关闭设置" @click="$emit('close')"><Glyph name="close"/></button>
+  </header>
+  <main>
+    <p v-if="error">未能完整读取配置，已阻止保存。<button @click="load">重试</button></p>
+    <p v-else-if="!ready">正在加载设置…</p>
+    <div v-else class="csl-config">
+      <aside><button v-for="(g,i) in sections" :key="g" :class="{active:group===i}" @click="group=i">{{g}}</button></aside>
+      <div>
+        <div class="csl-form"><component :is="Fields" :key="group"/></div>
+        <div v-if="group===0">
+          <small>执行计划 · 北京时间</small>
+          <button class="csl-plan" v-for="(k,i) in ['sehuatang','chiphell','dian115']" :key="k" @click="group=i+1">
+            {{sections[i+1]}}<small>{{model.enabled_sites?.includes(k)?model[k+'_cron']:'未启用'}}</small>编辑
+          </button>
+        </div>
+        <template v-if="group===5">
+          <button @click="showCloud=!showCloud">{{showCloud?'收起':'检查已保存的凭据'}}</button>
+          <Snapshot v-if="showCloud" :api="api"/>
+        </template>
+      </div>
+    </div>
+  </main>
+  <footer>
+    <button v-if="show_switch!==false" @click="$emit('switch')">查看数据</button>
+    <small class="csl-push">保存后生效</small>
+    <button class="csl-primary" :disabled="!ready" @click="save">保存设置</button>
+  </footer>
+  <dialog ref="confirm" aria-label="确认设置">
+    <header>确认保存<button class="csl-close" aria-label="关闭确认" @click="confirm.close()"><Glyph name="close"/></button></header>
+    <section>账号和凭据变更会在保存后生效，勾选删除的账号会被移除。更新凭据或勾选立即执行时，可能触发相应站点任务。<p v-if="model.dian115_wheel">颠影转盘每次消耗 5 积分，每日最多 20 次。</p></section>
+    <footer><button @click="confirm.close()">取消</button><button class="csl-primary" @click="save">确认保存</button></footer>
+  </dialog>
+</div>

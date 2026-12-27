@@ -14,7 +14,7 @@ from app.sdk.services import NotificationHelper
 from app.log import logger
 from app.runtime.settings import get_runtime_setting
 from app.foundation.crypto import CryptoJsUtils, HashUtils
-from . import accounts, core, ui, checkin, retry, dian115, notification, daily, review
+from . import accounts, core, ui, checkin, retry, dian115, notification, daily, review, cloud, panel
 from fastapi import Body
 
 _LOCKS = {key: threading.Lock() for key in core.SITES}
@@ -25,7 +25,7 @@ _STATE_LOCK = threading.RLock()
 class CustomSiteLogin(_PluginBase):
     plugin_name = '站点自动签到'
     plugin_desc = '色花堂、Chiphell、颠影多账号签到，按账号核验与补签，提供近 30 天日历、本月收益和晚间查漏汇总。'
-    plugin_version = '3.0.0'
+    plugin_version = '3.1.0'
     plugin_author = 'wei9527633'
     author_url = 'https://github.com/wei9527633/MoviePilot-Plugins'
     plugin_icon = 'https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/customsitelogin.png'
@@ -170,6 +170,12 @@ class CustomSiteLogin(_PluginBase):
                     raise ValueError
             except (TypeError, ValueError):
                 self._keep_days = 30
+            self._dual_cloud = bool(config.get('dual_cloud', True))
+            self._panel_tasks = {}
+            self._cloud_poll = bool(get_runtime_setting('COOKIECLOUD_HOST') and (
+                self._dual_cloud or not get_runtime_setting('COOKIECLOUD_ENABLE_LOCAL')))
+            self._dian_snapshot_checked = cloud.local_stamp(get_runtime_setting)
+            self._next_cloud_check = self._now() + timedelta(minutes=15)
             self._enabled = bool(config.get('enabled', False))
             self._notify = bool(config.get('notify', False))
             self._notification_channel_ids = notification.selected_ids(
@@ -296,67 +302,38 @@ class CustomSiteLogin(_PluginBase):
             accounts.parse_site_cookie(cookie, site_id)
             sources = [{'label': core.SITES[site_id]['name'] + ' 手动 Cookie',
                         'manual_cookie': cookie}]
-        elif get_runtime_setting('COOKIECLOUD_ENABLE_LOCAL'):
-            sources = [{
-                'label': 'MP 默认 CookieCloud 来源',
-                'key': get_runtime_setting('COOKIECLOUD_KEY') or '',
-                'password': get_runtime_setting('COOKIECLOUD_PASSWORD') or '',
-            }]
-        # MP CookieCloud contains browser cookies, not a portable UID field.
-        # When no pin exists, the authenticated site response supplies the UID.
         else:
-            sources = []  # Fetch through MoviePilot's configured remote CookieCloud.
+            if (self._uids.get(site_id) or uid not in ('', '0')) and not valid_uid:
+                raise ValueError('saved identity changed')
+            sources = []  # All configured snapshots are read together by cloud.collect.
         return uid if valid_uid else None, sources
 
+    def _collect_cloud(self, now):
+        sites = [site for site in ('chiphell', 'dian115') if self._source_modes.get(site) == 'mp']
+        if not sites:
+            return {}, []
+        return cloud.collect(get_runtime_setting, self._decrypt, now, sites,
+                             dual=getattr(self, '_dual_cloud', True))
+
     def _load_site_candidates(self, site_id, specs, now):
-        cloud_specs = [spec for spec in specs if not spec.get('manual_cookie')]
-        manual_specs = [spec for spec in specs if spec.get('manual_cookie')]
-        candidates, errors = core.load_candidates(
-            cloud_specs, Path(get_runtime_setting('COOKIE_PATH')), self._decrypt,
-            now, core.SITES[site_id]['domains']) if cloud_specs else ([], [])
-        for spec in manual_specs:
+        if site_id in ('chiphell', 'dian115') and self._source_modes.get(site_id) == 'mp':
+            rows, reports = self._collect_cloud(now)
+            candidates = rows[site_id]
+            errors = []
+            for entry in reports:
+                detail = entry['sites'].get(site_id, {})
+                if not detail.get('available'):
+                    reason = ('cloud_download_empty' if entry.get('error') else
+                              'dian_missing_portal_token' if site_id == 'dian115' else 'chiphell_auth_missing')
+                    errors.append({'source': entry['label'], 'reason': reason})
+            return candidates, errors
+        candidates, errors = [], []
+        for spec in specs:
             try:
                 candidates.append(accounts.manual_candidate(spec, now, site_id))
             except Exception as exc:
                 errors.append({'source': spec['label'], 'reason': type(exc).__name__})
-        candidates.sort(key=lambda row: core.stamp(row['updated_at']), reverse=True)
         return candidates, errors
-
-    def _refresh_cookiecloud_candidates(self, site_id, now):
-        """Download the latest MP CookieCloud snapshot once, without persisting secrets."""
-        if self._source_modes.get(site_id) != 'mp':
-            return [], {'attempted': False, 'found': False}
-        try:
-            if not all(get_runtime_setting(key) for key in ('COOKIECLOUD_KEY', 'COOKIECLOUD_PASSWORD')):
-                return [], {'attempted': False, 'found': False, 'reason': 'cloud_not_configured'}
-            if get_runtime_setting('COOKIECLOUD_ENABLE_LOCAL'):
-                # Re-read with original scope and expiry; flattened headers lose this metadata.
-                _, specs = self._source_specs(site_id)
-                candidates, errors = self._load_site_candidates(site_id, specs, now)
-                status = {'attempted': True, 'found': bool(candidates), 'kind': 'local_snapshot'}
-                if errors:
-                    status['reason'] = errors[0]['reason']
-                return candidates, status
-            if not get_runtime_setting('COOKIECLOUD_HOST'):
-                return [], {'attempted': False, 'found': False, 'reason': 'cloud_not_configured'}
-            try:
-                from app.sdk._legacy.cookiecloud import CookieCloudHelper
-            except ImportError:
-                from app.helper.cookiecloud import CookieCloudHelper
-            downloaded, _ = CookieCloudHelper().download()
-            candidates = accounts.cookiecloud_candidates(
-                downloaded, core.SITES[site_id]['domains'], site_id, now)
-            logger.info('自定义网站自动登录 [{}]：已请求 MP CookieCloud 即时同步，{}'.format(
-                core.SITES[site_id]['name'], '找到可用登录态' if candidates else '未找到可用登录态'))
-            status = {'attempted': True, 'found': bool(candidates), 'kind': 'remote'}
-            if not candidates:
-                status['reason'] = ('chiphell_cloud_missing_auth' if site_id == 'chiphell' else 'dian_missing_portal_token') if downloaded else 'cloud_download_empty'
-            return candidates, status
-        except Exception as exc:
-            logger.warning('自定义网站自动登录 [{}]：MP CookieCloud 即时同步未完成 {}'.format(
-                core.SITES[site_id]['name'], type(exc).__name__))
-            return [], {'attempted': True, 'found': False,
-                        'error_type': type(exc).__name__}
 
     def _apply_local_source(self, key, password):
         """Validate a new local upload before replacing only the local source secret."""
@@ -427,38 +404,15 @@ class CustomSiteLogin(_PluginBase):
         self._uids['chiphell'] = uid
 
     def _check_chiphell_cookiecloud(self, candidates, uid, now, run, cancelled):
-        """Verify the cached account first and try each distinct session at most once."""
+        """Use the newest upload first, preserving the UID-bound cache as a fallback."""
         cached = self._chiphell_cached_candidate(uid, now)
-        if cached:
-            candidates.insert(0, cached)
-        seen = set()
-
-        def distinct(rows):
-            output = []
-            for row in rows:
-                signature = frozenset(
-                    (c['name'], c['value'], c['domain'].lstrip('.').lower(), c.get('path') or '/')
-                    for c in row['cookies'])
-                if signature not in seen:
-                    seen.add(signature)
-                    output.append(row)
-            return output
-
-        candidates = distinct(candidates)
-        status = {'attempted': False, 'found': False}
+        candidates = cloud.ordered('chiphell', candidates + ([cached] if cached else []))
+        if not uid and len(candidates) > 1:
+            return dict(day=now.date().isoformat(), checked_at=now.isoformat(), logged_in=False,
+                        status='failed', attempts=[{'status': 'uid_required'}]), {}, None
         result = run(candidates)
-        if not result.get('logged_in') and not cancelled():
-            fresh, status = self._refresh_cookiecloud_candidates('chiphell', self._now())
-            if fresh:
-                fresh = distinct(fresh)
-                if fresh:
-                    retried = run(fresh)
-                    retried['attempts'] = result['attempts'] + retried['attempts']
-                    result, candidates = retried, fresh
-                else:
-                    status['reason'] = 'cloud_same_cookies'
         selected = result.pop('_candidate_index', None)
-        return result, status, candidates[selected] if selected is not None else None
+        return result, {}, candidates[selected] if selected is not None else None
 
     def _read_chiphell_profile(self):
         """One explicit profile lookup. Never changes bindings, credentials, or task history."""
@@ -608,6 +562,8 @@ class CustomSiteLogin(_PluginBase):
                 cookie = str(site.get('manual_cookie') or '')
             accounts.parse_site_cookie(cookie, site_id)
         if uid:
+            if site_id == 'dian115' and any(str(item.get('uid')) == uid for item in site.get('extra_accounts') or []):
+                raise ValueError('主账号和额外账号不能绑定同一 UID')
             if site_id == 'chiphell' and uid != str(site.get('expected_uid') or ''):
                 site.pop('cookiecloud_verified', None)
             site['expected_uid'] = uid
@@ -633,7 +589,7 @@ class CustomSiteLogin(_PluginBase):
         site['expected_uid'] = uid
         self._write_private(data)
         self._uids[site_id] = uid
-        logger.info(core.SITES[site_id]['name'] + '：已从登录成功的站点响应自动绑定 UID ' + uid)
+        logger.info(core.SITES[site_id]['name'] + ' 已核验并绑定 UID')
         return True
 
     def _update_manual_account(self, account_id, name='', uid='', cookie=''):
@@ -1098,33 +1054,34 @@ class CustomSiteLogin(_PluginBase):
             attempts = []
             seen = set()
 
-            def attempt(rows):
-                nonlocal result
-                for candidate in core.distinct_dian_candidates(rows, seen):
-                    if cancelled():
-                        raise InterruptedError('cancelled')
-                    result = dian115.run_worker(
-                        candidate, uid, proxy, should_stop=cancelled,
-                        read_only=verify_only, wheel=self._dian_wheel,
-                        signin_mode=self._dian_signin_mode)
-                    attempts.append({'source': candidate['label'],
-                                     'status': result.get('dian_error') or result.get('status', 'failed')})
-                    # Once logged in, the worker may already have submitted a task. Do not try another account.
-                    if result.get('logged_in'):
-                        break
-
-            attempt(candidates)
-            if (not (result and result.get('logged_in'))
-                    and self._source_modes.get('dian115') == 'mp' and not cancelled()):
-                fresh, refresh_status = self._refresh_cookiecloud_candidates('dian115', self._now())
-                before = len(attempts)
-                attempt(fresh)
-                if fresh and len(attempts) == before:
-                    refresh_status['reason'] = 'cloud_same_cookies'
+            # Never choose a new identity from ambiguous first-login sessions.
+            extras = getattr(self, '_dian_extra_accounts', [])
+            if (not uid and (len(candidates) > 1 or extras)) or (uid and any(a.get('uid') == uid for a in extras)):
+                candidates = []
+                result = dict(site_id='dian115', uid=uid, day=self._now().date().isoformat(),
+                              checked_at=self._now().isoformat(), logged_in=False, reward_confirmed=False,
+                              status='failed', dian_error='uid_required')
+            for candidate in core.distinct_dian_candidates(candidates, seen):
+                if cancelled():
+                    raise InterruptedError('cancelled')
+                result = dian115.run_worker(
+                    candidate, uid, proxy, should_stop=cancelled,
+                    read_only=verify_only, wheel=self._dian_wheel,
+                    signin_mode=self._dian_signin_mode)
+                attempts.append({'source': candidate['label'],
+                                 'status': result.get('dian_error') or result.get('status', 'failed')})
+                # Identity is checked inside the worker before any submission.
+                # An interrupted write must not be replayed with another snapshot.
+                if (result.get('logged_in') or result.get('wheel_submitted') or result.get('signin_submitted_mode')
+                        or result.get('signin_request_mode') or result.get('dian_error') in
+                        ('SignInSubmissionUncertain', 'WheelResponseUncertain', 'WheelCountNotConfirmed', 'BeijingDayChanged')):
+                    break
             if result is None:
                 result = dict(site_id='dian115', uid=uid, day=self._now().date().isoformat(),
                     checked_at=self._now().isoformat(), logged_in=False, reward_confirmed=False,
                     status='failed', dian_error='NoCookieCloudSession')
+            if uid and result.get('logged_in') and result.get('uid') != uid:
+                raise ValueError('account mismatch')
             result.update(source_errors=errors, attempts=attempts,
                           cookiecloud_refresh=refresh_status)
             with _STATE_LOCK:
@@ -1132,6 +1089,10 @@ class CustomSiteLogin(_PluginBase):
                     raise InterruptedError('cancelled')
                 if verify_only:
                     result['read_only'] = True
+                    if hasattr(self, '_panel_tasks') and not self._panel_tasks.get('dian115/', {}).get('running'):
+                        self._panel_tasks['dian115/'] = dict(
+                            day=result['day'], uid=uid or '', probe=panel.probe_fields(result),
+                            at=core.display_time(result.get('checked_at')) or '')
                     return {'success': bool(result.get('logged_in')), 'data': core.normalise(result)}
                 if result.get('logged_in') and self._source_modes.get('dian115') == 'mp':
                     self._bind_discovered_uid('dian115', result.get('uid'))
@@ -1319,6 +1280,8 @@ class CustomSiteLogin(_PluginBase):
         data.setdefault('mac', {'key': '', 'password': ''})
         sites = data.setdefault('sites', {})
         site = sites.setdefault('dian115', {})
+        if uid == str(site.get('expected_uid')):
+            raise ValueError('额外账号不能与主账号绑定同一 UID')
         extras = [item for item in (site.get('extra_accounts') or []) if isinstance(item, dict)]
         entry = {'id': f'uid_{uid}', 'name': name, 'uid': uid, 'cookie': cookie}
         updated = []
@@ -1402,6 +1365,10 @@ class CustomSiteLogin(_PluginBase):
             label = acct['label']
             bound_uid = str(acct.get('uid') or extra_uids.get(aid) or '').strip()
             state_key = bound_uid or aid
+            if not bound_uid or bound_uid == self._uids.get('dian115'):
+                collected.append(dict(account_id=aid, label=label, save_key=state_key, skipped=True,
+                                      result=dict(day=today, uid=bound_uid, logged_in=False, dian_error='uid_required')))
+                continue
             prev = extra_success.get(state_key) or {}
             already_done = (
                 prev.get('day') == today
@@ -1422,7 +1389,9 @@ class CustomSiteLogin(_PluginBase):
                     read_only=verify_only, wheel=self._dian_wheel,
                     signin_mode=self._dian_signin_mode,
                 )
-                res_uid = str(res.get('uid') or bound_uid or '')
+                if str(res.get('uid') or '') != bound_uid:
+                    raise ValueError('account mismatch')
+                res_uid = bound_uid
                 if not verify_only and res.get('logged_in') and res_uid and res_uid.isdigit() and res_uid != '0':
                     extra_uids[aid] = res_uid
                     self.save_data('dian115_extra_uids_v1', extra_uids)
@@ -1589,25 +1558,23 @@ class CustomSiteLogin(_PluginBase):
         now = self._now()
         uid = self._uids.get('dian115')
         state = self.get_data('dian115_retry_v1') or {}
-        # Only revisit a missing local session after CookieCloud writes a new
-        # snapshot. Never poll the website or remote CookieCloud every minute.
+        # Local file changes are cheap. Poll the standalone server at most every
+        # 15 minutes when a scheduled job is specifically waiting for a credential.
         missing = state.get('status') == 'credentials' or (
             state.get('status') == 'exhausted' and state.get('last_reason') == 'NoCookieCloudSession')
         if (state.get('day') == now.date().isoformat() and state.get('uid') == str(uid or '')
-                and missing and self._source_modes.get('dian115') == 'mp'
-                and get_runtime_setting('COOKIECLOUD_ENABLE_LOCAL')):
-            key = str(get_runtime_setting('COOKIECLOUD_KEY') or '')
-            if re.fullmatch(r'[a-zA-Z0-9]{5,128}', key):
-                try:
-                    stamp = (Path(get_runtime_setting('COOKIE_PATH')) / (key + '.json')).stat().st_mtime_ns
-                except OSError:
-                    stamp = None
-                if stamp and stamp != getattr(self, '_dian_snapshot_checked', None):
-                    _, specs = self._source_specs('dian115')
-                    candidates, _ = self._load_site_candidates('dian115', specs, now)
-                    if candidates:
-                        return self._run_dian115(account_id='')
-                    self._dian_snapshot_checked = stamp
+                and missing and self._source_modes.get('dian115') == 'mp'):
+            local = get_runtime_setting('COOKIECLOUD_ENABLE_LOCAL')
+            stamp = cloud.local_stamp(get_runtime_setting)
+            changed = stamp and stamp != getattr(self, '_dian_snapshot_checked', None)
+            remote = (not local or getattr(self, '_dual_cloud', True)) and get_runtime_setting('COOKIECLOUD_HOST')
+            if changed or (remote and now >= getattr(self, '_next_cloud_check', now)):
+                self._dian_snapshot_checked = stamp
+                self._next_cloud_check = now + timedelta(minutes=15)
+                _, specs = self._source_specs('dian115')
+                candidates, _ = self._load_site_candidates('dian115', specs, now)
+                if candidates:
+                    return self._run_dian115(account_id='')
         if (state.get('day') != now.date().isoformat()
                 or state.get('uid') != str(uid or '')
                 or state.get('status') not in ('waiting', 'running')):
@@ -1953,8 +1920,32 @@ class CustomSiteLogin(_PluginBase):
         return any(row.get('day') == today for row in (
             self.get_data(site_id + '_history_v1') or []))
 
+    @staticmethod
+    def get_render_mode():
+        if (Path(__file__).parent / 'ui' / 'remoteEntry.js').is_file():
+            return 'vue', 'ui'
+        return 'vuetify', None
+
+    def dashboard(self):
+        return panel.dashboard(self)
+
+    def credentials(self):
+        return panel.credentials(self)
+
+    def account_action(self, request: dict = Body(...)):
+        with _STATE_LOCK:
+            return panel.start(self, request)
+
     def get_api(self):
-        return [{'path':'/accounts/sehuatang','endpoint':self.sehuatang_accounts,'methods':['GET'],'auth':'apikey','summary':'列出已配置的色花堂账号，不返回 CookieCloud 凭据'},
+        return [*[
+                    {'path': '/' + key, 'endpoint': endpoint, 'methods': [method], 'auth': 'bear', 'summary': summary}
+                    for key, endpoint, method, summary in (
+                        ('dashboard', self.dashboard, 'GET', '签到概览与账号日历'),
+                        ('credentials', self.credentials, 'GET', '检查 CookieCloud 快照与有效期'),
+                        ('account_action', self.account_action, 'POST', '核验或执行单账号任务'),
+                    )
+                ],
+                {'path':'/accounts/sehuatang','endpoint':self.sehuatang_accounts,'methods':['GET'],'auth':'apikey','summary':'列出已配置的色花堂账号，不返回 CookieCloud 凭据'},
                 {'path':'/login/sehuatang/{account_id}','endpoint':self.login_sehuatang_account,'methods':['POST'],'auth':'apikey','summary':'核验指定色花堂账号登录与每日登录奖励，不提交验证码签到'},
                 {'path':'/status/sehuatang/{account_id}','endpoint':self.sehuatang_account_status,'methods':['GET'],'auth':'apikey','summary':'读取指定色花堂账号的独立登录历史'},
                 {'path':'/verify/dian115','endpoint':self.verify_dian115,'methods':['POST'],'auth':'apikey','summary':'只读核验颠影账号、签到和转盘次数，不消耗积分'},
@@ -2115,7 +2106,7 @@ class CustomSiteLogin(_PluginBase):
 
     @staticmethod
     def _details(row):
-        labels = {'confirmed': '奖励已确认', 'unconfirmed': '已登录，奖励未确认', 'account_not_verified': '站点未确认登录，Cookie 可能已失效',
+        labels = {'uid_required': '多个来源的登录身份不同，请先绑定 UID', 'confirmed': '奖励已确认', 'unconfirmed': '已登录，奖励未确认', 'account_not_verified': '站点未确认登录，Cookie 可能已失效',
                   'profile_not_verified': '个人资料页未返回可核对的登录 UID，请检查 Cookie 是否有效',
                   'uid_mismatch': '站点返回的 UID 与绑定账号不符',
                   'snapshot_missing': '未收到本地 CookieCloud 快照',

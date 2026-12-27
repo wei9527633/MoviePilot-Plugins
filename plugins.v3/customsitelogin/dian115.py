@@ -186,6 +186,8 @@ def update_retry_state(previous, result, now, uid,
                                result.get('status') or '未完成')[:120]
     if result.get('dian_error') == 'NoCookieCloudSession':
         value.update(status='credentials', next_retry_at=None)
+    elif result.get('dian_error') in ('uid_required', 'AccountMismatch'):
+        value.update(status='blocked', next_retry_at=None)
     elif result.get('reward_confirmed') or result.get('wheel_status') == 'complete':
         value.update(status='done', next_retry_at=None)
     elif result.get('wheel_status') in TERMINAL_WHEEL_STATES:

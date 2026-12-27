@@ -268,7 +268,7 @@ def form(plugin):
         ]))
     account_editor = node(
         'VExpansionPanels', content=account_panels, multiple=True,
-        style='display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;margin-bottom:12px;align-items:start;') if account_panels else node(
+        style='display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:10px;margin-bottom:12px;align-items:start;') if account_panels else node(
             'VChip', text='尚未绑定色花堂账号', variant='tonal', size='small',
             style='margin-bottom:12px;')
 
@@ -289,13 +289,13 @@ def form(plugin):
             ], **{'hide-actions': True}, style='min-height:48px;'),
             node('VExpansionPanelText', content=[
                 node('VSelect', model=site_id + '_source_mode', label='Cookie 来源',
-                     items=[{'title':'MoviePilot CookieCloud','value':'mp'},
+                     items=[{'title':'CookieCloud 自动选择','value':'mp'},
                             {'title':'手动输入 Cookie','value':'manual'}],
                      variant='outlined', density='comfortable',
                      **{'hide-details':True}, style='margin-bottom:12px;'),
                 node('VRow', content=[
                     col(field(site_id + '_manual_uid', '数字 UID（可留空自动识别）', autocomplete='off',
-                              hint='手动模式建议填写以防串号' if not chiphell else '留空可在站点页点击读取 UID'), md=6),
+                              hint='手动模式须填 UID。自动模式首次遇到多个会话须先指定 UID' if not chiphell else '留空可在站点页点击读取 UID'), md=6),
                     col(field(site_id + '_manual_cookie', '完整 Cookie（手动模式必填）',
                               autocomplete='off', hint=cookie_hint), md=6),
                 ]),
@@ -329,7 +329,7 @@ def form(plugin):
                     col(field('sehuatang_manual_uid', '数字 UID', autocomplete='off',
                               hint='资料页 uid= 后的数字'), md=6),
                     col(field('sehuatang_manual_cookie', '完整 Cookie', autocomplete='off',
-                              hint='明文核对，保存后不回显'), md=6),
+                              hint='保存后不回显'), md=6),
                 ]),
                 manual_feedback,
             ]),
@@ -337,7 +337,7 @@ def form(plugin):
         switch('sehuatang_checkin', '开启验证码签到', '关闭时仅核验登录与每日登录奖励'),
         schedule('sehuatang'),
     ])
-    grid_style = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;margin-bottom:12px;align-items:start;'
+    grid_style = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:10px;margin-bottom:12px;align-items:start;'
     chiphell = section('3 · Chiphell', '访问领取每日登录奖励并核验流水。', [
         node('VExpansionPanels', content=[site_credential_panel('chiphell', '需包含 *_saltkey 与 *_auth')],
              multiple=True, style=grid_style),
@@ -382,7 +382,7 @@ def form(plugin):
                               hint='防串号校验'), md=6),
                 ]),
                 field('dian115_manual_add_cookie', '完整 Cookie', autocomplete='off',
-                      hint='需包含 portal_token；明文核对，保存后不回显'),
+                      hint='需包含 portal_token；保存后不回显'),
                 dian_extra_feedback,
             ]),
         ], value='dian-add-account')], style='margin-bottom:20px;'),
@@ -398,16 +398,8 @@ def form(plugin):
         schedule('dian115'),
     ])
     channel_options = plugin.notification_channel_options()
-    defaults.update(evening_review=True, daily_summary=True, proof_keep_days=30)
-    maintenance = section('6 · 每日查漏与凭证', '按北京时间运行。手动补签单独执行，仍受站点限额和未决提交保护。', [
-        node('VRow', content=[
-            col(switch('evening_review', '22:30 查漏补签', '跳过已完成账号，先复核再决定是否补签'), md=6),
-            col(switch('daily_summary', '22:30 每日汇总', '需开启结果通知，汇总所有已启用账号'), md=6),
-            col(field('proof_keep_days', '签到凭证保留天数', type='number', min=0, max=3650,
-                      hint='默认 30 天，每天 03:15 清理过期余额截图。填 0 关闭清理。')),
-        ]),
-    ])
-    notifications = section('5 · 结果通知', '通过 MoviePilot 渠道推送卡片式汇总通知。', [
+    defaults.update(dual_cloud=True, evening_review=True, daily_summary=True, proof_keep_days=30)
+    notifications = section('5 · 通知与每日查漏', '通过 MoviePilot 渠道推送卡片式汇总通知。', [
         node('VRow', content=[
             col(switch('notify', '推送执行结果', '多账号结果合并为卡片消息'), md=6),
             col(node('VSelect', model='notification_channels', label='通知渠道（留空走默认规则）',
@@ -416,6 +408,18 @@ def form(plugin):
                      **{'closable-chips':True, 'hide-details':True,
                         'no-data-text':'未读取到已启用的通知渠道'}), md=6),
         ], align='center'),
+        node('VRow', content=[
+            col(switch('evening_review', '22:30 查漏补签', '跳过已完成账号，先复核再决定是否补签'), md=6),
+            col(switch('daily_summary', '22:30 每日汇总', '需开启结果通知，汇总所有已启用账号'), md=6),
+        ]),
+    ])
+    maintenance = section('6 · 凭据与存储', '仅适用于选择 CookieCloud 的主账号。手动 Cookie 独立保存。', [
+        switch('dual_cloud', '自动读取两个 CookieCloud 来源',
+               '内置服务开启时，同时读取已配置的独立服务。按上传时间从新到旧核对登录和 UID，关闭后沿用 MoviePilot 默认来源。'),
+        node('VRow', content=[
+            col(field('proof_keep_days', '签到凭证保留天数', type='number', min=0, max=3650,
+                      hint='默认 30 天，每天 03:15 清理过期余额截图。填 0 关闭清理。')),
+        ]),
     ])
     defaults['notification_channels'] = list(
         getattr(plugin, '_notification_channel_ids', []))
