@@ -103,7 +103,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "番号刮削助手"
     plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "1.5.6"
+    plugin_version = "1.5.7"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -730,7 +730,11 @@ class JavOrganizer(_PluginBase):
                     "kwargs": {},
                 }
             )
-        if not bool(self._config.get("local_watch_enabled", False)) and self._watch_local_dirs():
+        if (
+            bool(self._config.get("stranded_rescue_enabled", False))
+            and not bool(self._config.get("local_watch_enabled", False))
+            and self._watch_local_dirs()
+        ):
             services.append(
                 {
                     "id": "JavOrganizerStrandedRescue",
@@ -3699,8 +3703,8 @@ class JavOrganizer(_PluginBase):
             summary["scanned"] = len(candidates)
             if candidates:
                 self._send_plugin_notify(
-                    "▶️ JavOrganizer 开始 115 转存任务",
-                    f"• 扫描到待整理影片：{len(candidates)} 部\n• 监控目录：{', '.join(self._cloud115_watch_dirs())}",
+                    "▶️ JavOrganizer 开始本地监控整理任务",
+                    f"• 扫描到待整理影片：{len(candidates)} 部\n• 本地监控目录：{', '.join(self._watch_local_dirs())}",
                 )
             item_delay = max(0.0, float((self._config or {}).get("local_watch_item_delay", 0) or 0))
             for idx, fp in enumerate(candidates):
@@ -3769,8 +3773,8 @@ class JavOrganizer(_PluginBase):
             summary["scanned"] = len(candidates)
             if candidates:
                 self._send_plugin_notify(
-                    "▶️ JavOrganizer 开始 115 转存任务",
-                    f"• 扫描到待整理影片：{len(candidates)} 部\n• 监控目录：{', '.join(self._cloud115_watch_dirs())}",
+                    "▶️ JavOrganizer 开始滞留影片定时补救",
+                    f"• 扫描到滞留未入库影片：{len(candidates)} 部\n• 本地扫描目录：{', '.join(self._watch_local_dirs())}",
                 )
             for fp in candidates[:max(1, int(max_per_run))]:
                 if not self._enabled:
@@ -8213,6 +8217,9 @@ class JavOrganizer(_PluginBase):
                                 _switch("local_watch_enabled", "启用本地目录定时扫描整理", md=6, tip="定时扫描上方本地目录并自动刮削整理入库（无需依赖 MP 转移链）"),
                                 _switch("local_watch_run_once", "保存后立即扫描一次本地目录", md=6, tip="保存设置后立即在后台扫描一次上述本地目录", color="success"),
                             ),
+                            _row(
+                                _switch("stranded_rescue_enabled", "启用 qB 滞留影片定时补救", md=6, tip="关闭本地定时监控时，每 15 分钟自动补救上方本地目录中下载完成超过 10 分钟仍未入库的影片"),
+                            ),
                         ],
                     ),
                     (
@@ -9391,6 +9398,7 @@ class JavOrganizer(_PluginBase):
             "target_storage": "u115",
             "local_transfer_mode": "link",
             "local_watch_enabled": False,
+            "stranded_rescue_enabled": False,
             "local_watch_interval": 5,
             "local_watch_item_delay": 0,
             "local_watch_run_once": False,

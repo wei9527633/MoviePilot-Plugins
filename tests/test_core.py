@@ -4813,6 +4813,65 @@ class TestV140Enhancements(unittest.TestCase):
         self.assertEqual(merged.cover_url, "https://image.mgstage.com/images/sp/348ntr/117/pake-03_sp-348ntr-117.jpg")
         self.assertEqual(merged.poster_url, "")
 
+    def test_v157_stranded_rescue_switch_and_local_notify_copy(self):
+        import ast
+
+        init_path = Path(__file__).resolve().parent.parent / "plugins.v3" / "javorganizer" / "__init__.py"
+        src = init_path.read_text(encoding="utf-8")
+        tree = ast.parse(src)
+
+        methods = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name in ("get_service", "run_local_watch", "run_stranded_rescue"):
+                methods[node.name] = ast.get_source_segment(src, node) or ""
+
+        self.assertIn('plugin_version = "1.5.7"', src)
+        self.assertIn('"stranded_rescue_enabled": False', src)
+        self.assertIn('_switch("stranded_rescue_enabled"', src)
+
+        # run_local_watch & run_stranded_rescue must NOT hardcode 115 transfer copy or cloud115_watch_dirs
+        for mname in ("run_local_watch", "run_stranded_rescue"):
+            msrc = methods[mname]
+            self.assertNotIn("开始 115 转存任务", msrc, f"{mname} still uses 115 notify title")
+            self.assertNotIn("_cloud115_watch_dirs", msrc, f"{mname} still references _cloud115_watch_dirs")
+            self.assertIn("_watch_local_dirs", msrc)
+
+        # Execute get_service directly with lightweight stubs to verify trigger gating
+        class _DummyTrigger:
+            def __init__(self, **kw):
+                self.kw = kw
+
+        ns = {"IntervalTrigger": _DummyTrigger, "List": list, "Dict": dict, "Any": object}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == "get_service":
+                exec(compile(ast.Module(body=[node], type_ignores=[]), "<get_service>", "exec"), ns)
+                break
+        get_service_fn = ns["get_service"]
+
+        class _StubPlugin:
+            def __init__(self, cfg):
+                self._enabled = True
+                self._config = cfg
+            def _watch_local_dirs(self):
+                return ["/downloads/jav"]
+            def run_local_watch(self): pass
+            def run_cloud115_watch(self): pass
+            def run_mteam_batch(self): pass
+            def run_qb_cleanup(self): pass
+            def run_tg_progress_report(self): pass
+            def run_stranded_rescue(self): pass
+            def run_sync_dict_pack(self): pass
+
+        # Default (both switches off): must NOT schedule JavOrganizerStrandedRescue
+        svcs_off = get_service_fn(_StubPlugin({"local_watch_enabled": False, "cloud115_enabled": False, "qb_auto_delete_enabled": False}))
+        ids_off = [s["id"] for s in svcs_off]
+        self.assertNotIn("JavOrganizerStrandedRescue", ids_off)
+
+        # Explicit stranded_rescue_enabled=True with local_watch_enabled=False: schedules JavOrganizerStrandedRescue
+        svcs_on = get_service_fn(_StubPlugin({"local_watch_enabled": False, "stranded_rescue_enabled": True, "qb_auto_delete_enabled": False}))
+        ids_on = [s["id"] for s in svcs_on]
+        self.assertIn("JavOrganizerStrandedRescue", ids_on)
+
 
 if __name__ == "__main__":
     unittest.main()
