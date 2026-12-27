@@ -97,8 +97,8 @@
                   <div class="jo-line"><strong :title="short(r.src)">{{short(r.src)}}</strong><em :class="r.retry_at===0?'ok':r.retry_at<0?'warn':''">{{r.retry_at===0?'已安排重试':r.label}}</em></div>
                   <small>115 转存 · 已尝试 {{r.attempts}} 次<span v-if="r.corrected"> · {{r.corrected}}</span></small>
                 </div>
-                <div class="jo-meta"><Glyph name="clock"/>{{when(r.retry_at)}}</div>
-                <div class="jo-actions"><button @click="open('detail',[r])">{{r.retry_at<0&&r.reason!=='number'?'核对文件':'详情'}}</button>
+                <div class="jo-meta"><Glyph name="clock"/>{{r.retry_at<0&&canRetry(r)?'已停止自动重试':when(r.retry_at)}}</div>
+                <div class="jo-actions"><button @click="open('detail',[r])">{{r.retry_at<0&&!canRetry(r)&&r.reason!=='number'?'核对文件':'详情'}}</button>
                   <button class="jo-link" v-if="canRetry(r)" :disabled="busy" @click="open('retry',[r])">重试</button>
                   <button class="jo-link" v-else-if="r.reason==='number'&&r.retry_at!==0" @click="open('correct',[r])">改番号</button></div>
               </template>

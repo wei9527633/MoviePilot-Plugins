@@ -109,8 +109,8 @@ function create(Vue) {
       const actions={cancelOffline:'取消 115 批量离线任务',retry:'安排重试',correct:'修正并重试',review:'标记已复核',repair:'补缺失附件',subtitle:'只补字幕',audit:'检查附件',translate:'重新翻译',poster:'更换封面',rescrape:'重新刮削'}
       const hints={
         number:'未识别出有效番号，请核对文件名并填写正确番号。',
-        network:'连接或刮削源异常，系统将按退避时间重试。',
-        no_meta:'尚未匹配到资料。可以核对番号，或等待下轮重试。',
+        network:'连接或刮削源异常。首次失败后最多自动重试两次，分别等待 5 和 10 分钟。手动重试只执行一次。',
+        no_meta:'未匹配到资料，已停止自动重试。可修改番号或在资料上线后手动重试。',
         verify:'转存结果尚未核实，请核对两端文件和大小后再确认。',
         conflict:'目标已有文件，请核对版本和文件大小，避免覆盖。',
         subtitle:'请核对字幕是否已正确匹配和转存。'

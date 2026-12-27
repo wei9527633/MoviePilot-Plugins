@@ -106,7 +106,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "番号刮削助手"
     plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer-v2.png"
-    plugin_version = "2.2.0"
+    plugin_version = "2.2.1"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -3014,10 +3014,13 @@ class JavOrganizer(_PluginBase):
             finally:
                 _U115_LOCK.release()
             summary["scanned"] = len(candidates)
-            if candidates:
+            new_count = self._watcher.count_new(
+                f"{cloud_storage}:{video.fileid or video.path}" for video, _, _ in candidates
+            ) if candidates else 0
+            if new_count:
                 self._send_plugin_notify(
                     "▶️ JavOrganizer 开始 115 转存任务",
-                    f"• 扫描到待整理影片：{len(candidates)} 部\n• 监控目录：{', '.join(self._cloud115_watch_dirs())}",
+                    f"• 新增待整理影片：{new_count} 部\n• 监控目录：{', '.join(self._cloud115_watch_dirs())}",
                 )
             mode = str(self._config.get("cloud115_mode", "move") or "move").lower()
             preserve_suffix = bool(self._config.get("preserve_suffix", True))

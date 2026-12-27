@@ -3238,7 +3238,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "2.2.0")
+        self.assertEqual(JavOrganizer.plugin_version, "2.2.1")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -4494,7 +4494,7 @@ class TestV140Enhancements(unittest.TestCase):
                 )
                 conn.commit()
             self.assertTrue(watcher.is_processed("k_recent_skip"))
-            self.assertFalse(watcher.is_processed("k_old_skip"))
+            self.assertTrue(watcher.is_processed("k_old_skip"))
             self.assertTrue(watcher.is_processed("k_old_done"))
 
         for msg in ("非常抱歉，找不到您要的商品。", "お探しの商品が見つかりません"):
@@ -4834,7 +4834,7 @@ class TestV140Enhancements(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name in ("get_service", "run_local_watch", "run_stranded_rescue"):
                 methods[node.name] = ast.get_source_segment(src, node) or ""
 
-        self.assertIn('plugin_version = "2.2.0"', src)
+        self.assertIn('plugin_version = "2.2.1"', src)
         self.assertIn('"stranded_rescue_enabled": False', src)
         self.assertIn('_switch("stranded_rescue_enabled"', src)
 

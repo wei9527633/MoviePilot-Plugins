@@ -15,7 +15,7 @@ from .subtitles import SUB_EXTS
 
 LIFE_HISTORY_URL = "https://life.115.com/api/1.0/web/1.0/life/life_list"
 MIN_VIDEO_SIZE_BYTES = 50 * 1024 * 1024
-SKIPPED_NO_META_RETRY_SEC = 86400
+NETWORK_RETRY_DELAYS = (300, 600)
 
 SYSTEM_JUNK_DIRS = {"@eadir", ".@__thumb", "#recycle", "__macosx"}
 JUNK_AD_DIRS = {"2048", "宣传文件", "广告", "推广", "广告文件", "最新地址", "网址", "福利"}
@@ -284,8 +284,11 @@ class Cloud115Watcher:
                 id INTEGER PRIMARY KEY AUTOINCREMENT, file_key TEXT UNIQUE, src TEXT, reason TEXT, attempts INTEGER,
                 retry_at INTEGER, corrected TEXT DEFAULT '', target TEXT DEFAULT '')""")
             conn.execute("""INSERT OR IGNORE INTO issues(file_key,src,reason,attempts,retry_at)
-                SELECT file_key,src_path,'no_meta',1,created_at+86400 FROM cloud115_processed
+                SELECT file_key,src_path,'no_meta',1,-1 FROM cloud115_processed
                 WHERE status='skipped_no_meta'""")
+            # Keep explicitly requested retries (retry_at=0) across reloads.
+            conn.execute("""UPDATE issues SET retry_at=-1 WHERE retry_at>0 AND
+                (reason='no_meta' OR (reason='network' AND attempts>?))""", (len(NETWORK_RETRY_DELAYS),))
             conn.commit()
 
     def issue_count(self):
@@ -299,10 +302,12 @@ class Cloud115Watcher:
 
     def report(self, key, src, reason, target=""):
         with sqlite3.connect(self.db_path) as conn:
-            old = conn.execute("SELECT attempts,reason FROM issues WHERE file_key=?", (key,)).fetchone()
+            old = conn.execute("SELECT attempts,reason,retry_at FROM issues WHERE file_key=?", (key,)).fetchone()
             n = old[0] + 1 if old and old[1] == reason else 1
-            delay = min(86400 * 7, 86400 * 2**min(3, n-1)) if reason == "no_meta" else min(3600, 300 * 2**min(4, n-1))
-            retry = int(time.time()) + delay if reason in ("no_meta", "network") else -1
+            retry = -1
+            manual = old is not None and old[2] == 0
+            if reason == "network" and not manual and 1 <= n <= len(NETWORK_RETRY_DELAYS):
+                retry = int(time.time()) + NETWORK_RETRY_DELAYS[n - 1]
             conn.execute("""INSERT INTO issues(file_key,src,reason,attempts,retry_at,target)
                 VALUES (?,?,?,?,?,?) ON CONFLICT(file_key) DO UPDATE SET reason=excluded.reason,
                 attempts=excluded.attempts,retry_at=excluded.retry_at,target=excluded.target,src=excluded.src""",
@@ -325,7 +330,7 @@ class Cloud115Watcher:
         with sqlite3.connect(self.db_path) as conn:
             count = 0
             for ident in ids:
-                row = conn.execute("SELECT file_key,src,target FROM issues WHERE rowid=? AND retry_at=-1 AND reason!='number'", (ident,)).fetchone()
+                row = conn.execute("SELECT file_key,src,target FROM issues WHERE rowid=? AND retry_at=-1 AND reason IN ('verify','subtitle','conflict')", (ident,)).fetchone()
                 if row:
                     conn.execute("""INSERT OR IGNORE INTO cloud115_processed(file_key,src_path,dest_path,status,created_at)
                                     VALUES(?,?,?,'reviewed',?)""", (*row, int(time.time())))
@@ -338,24 +343,22 @@ class Cloud115Watcher:
             row = conn.execute("SELECT corrected FROM issues WHERE file_key=?", (key,)).fetchone()
             return row[0] if row else ""
 
-    def is_processed(self, file_key: str, retry_skipped_after_sec: int = SKIPPED_NO_META_RETRY_SEC) -> bool:
+    def count_new(self, keys) -> int:
+        """Existing issues, including manual retries, are not new arrivals."""
+        with sqlite3.connect(self.db_path) as conn:
+            return sum(
+                conn.execute("SELECT 1 FROM issues WHERE file_key=?", (key,)).fetchone() is None
+                for key in keys
+            )
+
+    def is_processed(self, file_key: str) -> bool:
         with sqlite3.connect(self.db_path) as conn:
             issue = conn.execute("SELECT retry_at FROM issues WHERE file_key=?", (file_key,)).fetchone()
             if issue:
                 return issue[0] < 0 or issue[0] > time.time()
-            row = conn.execute(
-                "SELECT status, created_at FROM cloud115_processed WHERE file_key = ?", (file_key,)
-            ).fetchone()
-        if not row:
-            return False
-        status, created_at = row[0], row[1]
-        if (
-            status == "skipped_no_meta"
-            and retry_skipped_after_sec > 0
-            and (int(time.time()) - int(created_at or 0)) >= retry_skipped_after_sec
-        ):
-            return False
-        return True
+            return conn.execute(
+                "SELECT 1 FROM cloud115_processed WHERE file_key = ?", (file_key,)
+            ).fetchone() is not None
 
     def mark_processed(self, file_key: str, src_path: str, dest_path: str, status: str) -> None:
         with sqlite3.connect(self.db_path) as conn:

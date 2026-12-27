@@ -158,7 +158,7 @@ class TestOrganizerV2(unittest.TestCase):
             self.assertEqual(w.issues()[0]["retry_at"], 400)
             w.report("a", "/x", "no_meta")
             w.report("a", "/x", "no_meta")
-            self.assertEqual(w.issues()[0]["retry_at"], 172900)
+            self.assertEqual(w.issues()[0]["retry_at"], -1)
             w = Cloud115Watcher(w.db_path)
             self.assertTrue(w.is_processed("a"))
             self.assertEqual(w.retry([w.issues()[0]["id"]], "TEST-102"), 1)
@@ -449,3 +449,65 @@ class TestOrganizerV2(unittest.TestCase):
         self.assertEqual(w.issue_count(), 1)
         w.mark_processed("test-key", "/x", "/out", "done")
         self.assertFalse(Cloud115Watcher(w.db_path).issues())
+
+    def test_network_retries_end_after_three_attempts(self):
+        w = self.p._watcher
+        for now, due in [(100, 400), (400, 1000), (1000, -1)]:
+            with patch("time.time", return_value=now):
+                self.assertFalse(w.is_processed("net"))
+                w.report("net", "/mock", "network")
+                self.assertEqual(w.issues()[0]["retry_at"], due)
+                self.assertTrue(w.is_processed("net"))
+            w = Cloud115Watcher(w.db_path)
+        with patch("time.time", return_value=10**10):
+            self.assertTrue(w.is_processed("net"))
+            self.assertEqual(w.issues()[0]["attempts"], 3)
+            self.assertEqual(w.acknowledge([w.issues()[0]["id"]]), 0)
+
+    def test_legacy_retries_and_manual_override(self):
+        import sqlite3
+        w = self.p._watcher
+        with sqlite3.connect(w.db_path) as conn:
+            conn.executemany("INSERT INTO issues(file_key,reason,attempts,retry_at) VALUES (?,?,?,?)", [
+                ("empty", "no_meta", 1, 20), ("manual", "no_meta", 1, 0),
+                ("done", "network", 3, 50), ("pending", "network", 2, 60),
+            ])
+        w = Cloud115Watcher(w.db_path)
+        self.assertEqual({r["file_key"]: r["retry_at"] for r in w.issues()},
+                         {"empty": -1, "manual": 0, "done": -1, "pending": 60})
+        self.assertFalse(w.is_processed("manual"))
+        w.report("manual", "/mock", "network")
+        self.assertTrue(Cloud115Watcher(w.db_path).is_processed("manual"))
+        self.assertEqual(w.count_new(["empty", "manual", "pending", "first"]), 1)
+
+    def test_only_new_candidates_notify(self):
+        p = self.p
+        p._config.update(target_storage="u115")
+        old = NS(path="/mock/TEST-101.mp4", name="TEST-101.mp4", fileid="101")
+        new = NS(path="/mock/TEST-102.mp4", name="TEST-102.mp4", fileid="102")
+        p._get_cloud_oper = lambda sc: MagicMock()
+        p._resolve_115_cookie = lambda: ""
+        p._prepare_cloud115_candidate = lambda v, *args: (parse_file(v.name), None, None, None)
+        p._watcher.report("u115:101", old.path, "network")
+        p._watcher.retry([p._watcher.issues()[0]["id"]])
+        p._watcher.scan_watch_dirs = MagicMock(return_value=[(old, [], None)])
+        with patch("javorganizer.StorageChain"):
+            p.run_cloud115_watch(True)
+            p._send_plugin_notify.assert_not_called()
+            p._watcher.retry([p._watcher.issues()[0]["id"]])
+            p._watcher.scan_watch_dirs.return_value.append((new, [], None))
+            p.run_cloud115_watch(True)
+        p._send_plugin_notify.assert_called_once()
+        self.assertIn("新增待整理影片：1 部", p._send_plugin_notify.call_args.args[1])
+        self.assertTrue(all(r["retry_at"] == -1 for r in p._watcher.issues()))
+
+    def test_empty_search_is_not_an_http_failure(self):
+        eng = self.p._scraper
+        with patch("javorganizer.scrapers.engine.jav321.scrape", return_value=None):
+            eng.scrape(parse_file("TEST-101.mp4"), force_refresh=True)
+            self.assertEqual(eng.health()["jav321"]["errors"], 0)
+        eng.client._local.failure = False
+        eng.client.track_status(NS(status_code=404))
+        self.assertFalse(eng.client._local.failure)
+        eng.client.track_status(NS(status_code=429))
+        self.assertTrue(eng.client._local.failure)
