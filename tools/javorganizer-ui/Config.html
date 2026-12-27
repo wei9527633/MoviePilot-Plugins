@@ -1,20 +1,29 @@
 <div class="jo jo-config">
   <Style/>
   <header>
-    <div class="jo-title"><Glyph name="tune"/><div>番号刮削助手<small>插件设置 · {{model.enabled?'已开启':'已关闭'}}</small></div></div>
+    <div class="jo-title"><!--MARK--><div>刮削设置<small>番号刮削助手 · {{model.enabled?'已开启':'已关闭'}}</small></div></div>
     <div class="jo-actions">
       <div class="jo-segment"><button :class="{active:!advanced}" @click="advanced=false">基础</button><button :class="{active:advanced}" @click="advanced=true">高级</button></div>
     </div>
     <button class="jo-close" aria-label="关闭设置" title="关闭" @click="$emit('close')"><Glyph name="close"/></button>
   </header>
-  <div class="jo-main">
+  <div class="jo-main" ref="main">
     <p v-if="loading">正在加载设置…</p>
     <p v-if="error">{{error}} <button @click="init">重试</button></p>
     <div v-if="ready" class="jo-layout">
-      <aside class="jo-menu">
+      <div class="jo-config-tools">
+        <label class="jo-find"><Glyph name="search"/><input type="search" aria-label="搜索设置" v-model="keyword" placeholder="搜索设置，如角标、字幕、115" @keydown.esc.stop="keyword=''"></label>
+        <small v-if="keyword.trim()" role="status">找到 {{matches.length}} 项设置</small>
+        <small v-else>{{advanced?'显示全部设置':'常用设置优先'}} · 修改后点击保存</small>
+      </div>
+      <div v-if="keyword.trim()" class="jo-hits">
+        <p class="jo-empty" v-if="!matches.length">没有匹配的设置，试试其他关键词。</p>
+        <button v-for="hit in matches" :key="hit.key" @click="jump(hit)"><strong>{{hit.label}}</strong><small>{{groups[hit.i][0]}} · {{names[hit.sub]}}　›</small></button>
+      </div>
+      <aside v-show="!keyword.trim()" class="jo-menu">
         <button v-for="(g,i) in groups" :key="g[0]" @click="select(i)" :class="{active:group===i}"><Glyph :name="g[1]"/> {{g[0]}}</button>
       </aside>
-      <div class="jo-fields" :key="sub">
+      <div class="jo-fields" v-show="!keyword.trim()" :key="sub">
         <nav v-if="groups[group][2].length>1"><button v-for="s in groups[group][2]" :class="{active:s===sub}" @click="select(group,s)">{{names[s]}}</button></nav>
         <div class="jo-tools" v-if="['ingest','scrape_ai','offline'].includes(sub)">
           <small>使用已保存的设置检测</small>
@@ -31,6 +40,6 @@
       </div>
     </div>
   </div>
-  <footer><button @click="$emit('switch')">查看数据</button><small>保存后生效</small><button class="jo-primary" :disabled="!ready||uploading" @click="save">保存设置</button></footer>
+  <footer><button v-if="show_switch!==false" @click="$emit('switch')">查看数据</button><small v-if="actions.length">含 {{actions.length}} 项待确认操作</small><button class="jo-primary" :disabled="!ready||uploading" @click="save">保存设置</button></footer>
   <div v-if="confirming" class="jo-shade"><div class="jo-modal jo-body" role="dialog"><b>保存时还会执行以下操作</b><aside><p v-for="a in actions">{{a}}</p></aside><div class="jo-actions"><button @click="confirming=false">返回</button><button class="jo-primary" @click="save">保存并执行</button></div></div></div>
 </div>

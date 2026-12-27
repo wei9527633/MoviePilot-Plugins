@@ -16,6 +16,9 @@ function create(Vue) {
   const Style = () => h('style', null, /*CSS*/)
   // Inline strokes also work when MoviePilot has no MDI webfont installed.
   const paths = {
+    edit:'M14 5l5 5M4 20l5-1 12-12-5-5L4 14z',
+    clock:'M12 7v6l3 2M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',
+    search:'M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0',
     close:'M5 5l14 14M19 5L5 19',
     refresh:'M20 5v6h-6M20 11a8 8 0 1 0-2 7',
     film:'M3 4h18v16H3zM7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4M10 12l2 2 3-4',
@@ -69,9 +72,16 @@ function create(Vue) {
     props:['api','url','alt'],
     setup(p) {
       const src=ref('')
-      let seq=0
+      let seq=0,observer
+      const holder=ref(null), visible=ref(false)
+      onMounted(()=>{
+        if(!window.IntersectionObserver){visible.value=true;return}
+        observer=new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting)){visible.value=true;observer.disconnect()}},{rootMargin:'120px'})
+        observer.observe(holder.value)
+      })
       function clear(){seq++;if(src.value)URL.revokeObjectURL(src.value);src.value=''}
-      watch(()=>p.url,async url=>{
+      watch([()=>p.url,visible],async ([url,show])=>{
+        if(!show)return
         clear()
         const ticket=seq
         try {
@@ -79,19 +89,19 @@ function create(Vue) {
           if(ticket===seq && blob?.size && blob.type.startsWith('image/')) src.value=URL.createObjectURL(blob)
         } catch {}
       },{immediate:true})
-      onUnmounted(clear)
-      return ()=>src.value ? h('img',{src:src.value,alt:p.alt,loading:'lazy'}) : h('span',{class:'jo-fallback'},p.alt)
+      onUnmounted(()=>{observer?.disconnect();clear()})
+      return ()=>h('span',{class:'jo-picture',ref:holder},[src.value ? h('img',{src:src.value,alt:p.alt,loading:'lazy'}) : h('span',{class:'jo-fallback'},p.alt)])
     }
   }
 
   const Page = {
     props,emits,components:{Style,Picture,Glyph},render:/*Page*/,
     setup(p,{emit}) {
-      emit('layout',{maxWidth:'76rem'})
+      emit('layout',{maxWidth:'72rem'})
       const api=p.api, data=ref(null), page=ref(1), total=ref(0), rows=ref([])
       const section=ref('issues'), state=ref(''), query=ref(''), posters=ref(false)
       const chosen=ref([]), modal=ref(null), number=ref(''), loading=ref(false), error=ref(''), submitting=ref(false)
-      const notice=ref('')
+      const notice=ref(''),updated=ref('—')
       const tabs=[['issues','待处理'],['history','入库记录'],['services','服务状态'],['report','维护结果']]
       const filters=computed(()=>section.value==='issues'?
         [['','全部状态'],['number','需改番号'],['no_meta','未找到资料'],['network','来源异常'],['review','需复核'],['scheduled','已安排']]:
@@ -135,10 +145,10 @@ function create(Vue) {
       const cards=computed(()=>{
         const d=data.value
         return d?[
-          ['今日入库',d.stats.today_ok,'累计成功 '+d.stats.total_ok+' 条','history','today','ok','film'],
-          ['待处理',d.issue_total,'115 失败与人工复核','issues','','warn','pending'],
+          ['今日入库',d.stats.today_ok,'累计 '+d.stats.total_ok.toLocaleString('zh-CN')+' 部','history','today','ok','film'],
+          ['待处理',d.issue_total,'重试与人工复核','issues','','warn','pending'],
           ['附件缺失',d.checked?d.missing:'—',d.checked?'已检查 '+d.checked+' 条':'尚未检查','history','missing','blue','folder'],
-          ['服务冷却',services.value.filter(s=>s.state==='冷却中').length,'查看来源与连接状态','services','','blue','pulse']
+          ['服务冷却',services.value.filter(s=>s.state==='冷却中').length,'共 '+services.value.length+' 项服务','services','cooling','blue','pulse']
         ]:[]
       })
       const tasks=computed(()=>data.value?.report||{})
@@ -167,7 +177,7 @@ function create(Vue) {
         clearTimeout(debounce)
         section.value=tab;state.value=filter;page.value=1;query.value='';rows.value=[];total.value=0;loadRows()
       }
-      function search(ms=0){clearTimeout(debounce);page.value=1;debounce=setTimeout(loadRows,ms)}
+      function search(ms=0){clearTimeout(debounce);++seq;chosen.value=[];loading.value=true;page.value=1;debounce=setTimeout(loadRows,ms)}
       function next(n){page.value+=n;loadRows()}
       let request=0
       async function refresh(full=true) {
@@ -179,13 +189,19 @@ function create(Vue) {
           const finished=data.value?.busy&&!info.busy
           if(data.value?.offline?.cancelling && !info.offline.cancelling)
             notice.value=info.offline.queue_id===data.value.offline.queue_id?'任务已停止，归档失败，请重新取消':'已取消离线任务，队列和断点已备份'
-          data.value=info;error.value=''
+          data.value=info;error.value='';updated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})
           if(full||finished)await loadRows()
           if(!closed&&token===request&&(info.busy||info.manual?.running||info.offline.cancelling||info.offline.running||info.retranslate?.running))
             timer=setTimeout(()=>refresh(false),(info.busy||info.offline.cancelling)?1500:8000)
         } catch {error.value='读取插件状态失败，请刷新重试'}
       }
+      let priorFocus
+      watch(modal,dialog=>Vue.nextTick(()=>{
+        if(dialog)document.querySelector('.jo .jo-modal input,.jo .jo-modal button')?.focus()
+        else if(priorFocus?.isConnected)priorFocus.focus()
+      }))
       function open(action,items=[],before=0){
+        if(!modal.value)priorFocus=document.activeElement
         number.value=items[0]?.corrected||''
         modal.value={action,items,before,row:items[0],offline:bo.value}
       }
@@ -227,7 +243,7 @@ function create(Vue) {
       onUnmounted(()=>{closed=true;clearTimeout(timer);clearTimeout(debounce)})
       return {data,section,query,state,posters,chosen,loading,busy,modal,number,error,submitting,tabs,filters,actions,details,
         cards,hints,filteredServices,bo,rows,checked,eligible,canRetry,reportLine,missing,tasks,when,short,page,total,
-        refresh,go,search,next,open,submit,all,root,notice,cancelOffline,...testTools(api)}
+        refresh,go,search,next,open,submit,all,root,notice,updated,cancelOffline,...testTools(api)}
     }
   }
   /*CONFIG_SETUP*/

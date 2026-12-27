@@ -1,23 +1,47 @@
 <div class="jo" @keydown.esc.stop="!submitting && (modal=null)">
   <Style/>
-  <header>
-    <div class="jo-title"><Glyph name="film"/><div>番号刮削助手<small>运行概览 · {{data?.version||'2.1.1'}}</small></div></div>
+  <header :inert="!!modal">
+    <div class="jo-title"><!--MARK--><div>番号刮削助手<small>MoviePilot　/　{{data?.version||'2.2.0'}}</small></div></div>
     <div class="jo-actions">
-      <button @click="refresh()"><Glyph name="refresh"/>刷新</button>
-      <button v-if="show_switch!==false" @click="$emit('switch')" class="jo-link">设置</button>
+      <button @click="refresh()" aria-label="刷新"><Glyph name="refresh"/><span class="jo-full">刷新</span></button>
+      <button v-if="show_switch!==false" @click="$emit('switch')" class="jo-primary">设置</button>
     </div>
     <button class="jo-close" aria-label="关闭" title="关闭" @click="$emit('close')"><Glyph name="close"/></button>
   </header>
-  <div class="jo-main">
+  <div class="jo-main" :inert="!!modal">
     <p v-if="error" class="jo-note warn" role="alert">{{error}}</p>
     <p v-if="!data&&!error">正在读取运行状态…</p>
     <template v-if="data">
       <p v-if="!data.enabled" class="jo-note warn">插件已关闭，维护任务暂停。</p>
-      <div class="jo-cards">
-        <button v-for="c in cards" :key="c[0]" :class="c[5]" @click="go(c[3],c[4])">
-          <Glyph :name="c[6]"/><span>{{c[0]}}</span><b>{{c[1]}}</b><small>{{c[2]}}</small>
-        </button>
+      <div class="jo-signals">
+        <span :class="{on:data.enabled}">{{data.enabled?'插件已开启':'插件已关闭'}}</span>
+        <span :class="{on:data.enabled&&data.monitor}">115 监控{{data.enabled&&data.monitor?'中':'关闭'}}</span>
+        <small>上次更新　{{updated}}</small>
       </div>
+      <section class="jo-overview" aria-label="入库概览">
+        <div class="jo-cards">
+          <button v-for="c in cards" :key="c[0]" :class="c[5]" @click="go(c[3],c[4])">
+            <span><Glyph :name="c[6]"/>{{c[0]}}</span><b>{{typeof c[1]==='number'?c[1].toLocaleString('zh-CN'):c[1]}}</b><small>{{c[2]}}</small>
+          </button>
+        </div>
+        <svg class="jo-strip" aria-hidden="true" viewBox="0 0 224 140" fill="none">
+          <g transform="rotate(12 129 70)" stroke="#61d3bb" stroke-width="1.6">
+            <rect x="81" y="24" width="118" height="84" rx="9" fill="#225e65"/>
+            <rect x="88" y="31" width="104" height="70" rx="5" fill="#154452"/>
+          </g>
+          <g transform="rotate(-10 101 76)">
+            <rect x="34" y="30" width="134" height="92" rx="10" fill="#113545" stroke="#7de3c4" stroke-width="2"/>
+            <rect x="41" y="43" width="120" height="66" rx="4" fill="#28686e"/>
+            <circle cx="127" cy="63" r="11" fill="#f5ce8d"/>
+            <path d="M41 93l24-19 16 10 21-22 37 32 22-13v24q0 4-4 4H45q-4 0-4-4Z" fill="#46b6a1"/>
+            <path d="M41 100l30-12 16 5 23-13 13 7 38-12v30q0 4-4 4H45q-4 0-4-4Z" fill="#194b54"/>
+            <path d="M41 103l17-6 23 4 35-9 20 5 25-7v15q0 4-4 4H45q-4 0-4-4Z" fill="#103847"/>
+            <path d="M46 37h112M46 115h112" stroke="#8ee7cf" stroke-width="4.5" stroke-dasharray="6 7"/>
+          </g>
+          <path fill="#9cffe0" d="M40 5q1 14 14 15-13 1-14 15-1-14-14-15Q39 19 40 5Zm146 86q1 11 11 12-10 1-11 12-1-11-11-12 10-1 11-12Z"/>
+          <circle cx="18" cy="46" r="2.5" fill="#71debf"/><circle cx="202" cy="25" r="3" fill="#ffe49e"/>
+        </svg>
+      </section>
       <div v-if="bo.total_items" class="jo-task">
         <div><strong>115 批量离线</strong> <em :class="bo.running?'ok':bo.paused_reason?'warn':''">{{bo.cancelling?'取消中':bo.running?'运行中':bo.status==='completed'?'已完成':bo.status==='paused'?'已暂停':'待启动'}}</em></div>
         <div><small>{{bo.next_index}} / {{bo.total_items}}　·　剩余 {{bo.total_items-bo.next_index}} 项　 {{(100*bo.next_index/bo.total_items).toFixed(1)}}%</small><progress :max="bo.total_items" :value="bo.next_index"></progress></div>
@@ -27,13 +51,13 @@
         </div>
       </div>
       <div class="jo-note" role="status" v-if="notice">{{notice}}</div>
-      <div class="jo-note" v-if="data.manual.running || data.retranslate.running">
-        <span v-if="data.manual.running">手动整理　{{data.manual.done}} / {{data.manual.total}}　{{data.manual.current}}</span>
-        <span v-if="data.retranslate.running">批量重译　{{data.retranslate.done}} / {{data.retranslate.total}}</span>
+      <div class="jo-note jo-work" v-if="data.manual.running || data.retranslate.running">
+        <span v-if="data.manual.running">手动整理　{{data.manual.done}} / {{data.manual.total}}　{{data.manual.current}}<progress :max="data.manual.total||1" :value="data.manual.done"></progress></span>
+        <span v-if="data.retranslate.running">批量重译　{{data.retranslate.done}} / {{data.retranslate.total}}<progress :max="data.retranslate.total||1" :value="data.retranslate.done"></progress></span>
       </div>
       <p role="status" class="jo-note" v-if="busy || tasks.error || tasks.message">{{busy?'任务执行中，完成后自动更新':tasks.error||tasks.message}}</p>
       <section class="jo-panel">
-        <nav><button v-for="t in tabs" :key="t[0]" :class="{active:section===t[0]}" @click="go(t[0])">{{t[1]}}<span v-if="t[0]==='issues'"> {{data.issue_total}}</span></button></nav>
+        <nav aria-label="刮削记录与服务"><button v-for="t in tabs" :aria-pressed="section===t[0]" :key="t[0]" :class="{active:section===t[0]}" @click="go(t[0])">{{t[1]}}<span v-if="t[0]==='issues'&&data.issue_total" class="jo-count">{{data.issue_total}}</span></button></nav>
         <template v-if="['issues','history'].includes(section)">
           <div class="jo-tools">
             <div class="jo-query">
@@ -64,24 +88,35 @@
             </div>
           </div>
           <template v-else>
-            <div class="jo-row jo-head"><span>文件 / 来源</span><span>状态</span><span>{{section==='issues'?'下一步':'附件 / 版本'}}</span><span>操作</span></div>
-            <div class="jo-row" v-for="r in rows" :key="section+r.id">
-              <div class="jo-name"><input v-if="eligible.includes(r)" type="checkbox" v-model="chosen" :value="r.id" :aria-label="'选择记录 '+r.id">
-                <div><strong>{{r.src?short(r.src):r.number}}</strong><small>{{r.src?'115 转存 · 尝试 '+r.attempts+' 次':r.title||r.entry_type}}</small></div></div>
+            <article class="jo-row" v-for="r in rows" :key="section+r.id" :class="{selected:chosen.includes(r.id)}">
+              <input v-if="eligible.includes(r)" type="checkbox" v-model="chosen" :value="r.id" :aria-label="'选择记录 '+r.id">
+              <div v-else class="jo-spacer"></div>
               <template v-if="section==='issues'">
-                <span><em :class="r.retry_at===0?'ok':r.retry_at<0?'warn':''">{{r.retry_at===0?'已安排重试':r.label}}</em></span>
-                <div>{{when(r.retry_at)}}<small v-if="r.corrected">{{r.corrected}}</small></div>
+                <div class="jo-tile" :class="{warn:r.retry_at<0}"><Glyph :name="r.reason==='network'?'pulse':r.reason==='number'?'edit':'pending'"/></div>
+                <div class="jo-name">
+                  <div class="jo-line"><strong :title="short(r.src)">{{short(r.src)}}</strong><em :class="r.retry_at===0?'ok':r.retry_at<0?'warn':''">{{r.retry_at===0?'已安排重试':r.label}}</em></div>
+                  <small>115 转存 · 已尝试 {{r.attempts}} 次<span v-if="r.corrected"> · {{r.corrected}}</span></small>
+                </div>
+                <div class="jo-meta"><Glyph name="clock"/>{{when(r.retry_at)}}</div>
                 <div class="jo-actions"><button @click="open('detail',[r])">{{r.retry_at<0&&r.reason!=='number'?'核对文件':'详情'}}</button>
                   <button class="jo-link" v-if="canRetry(r)" :disabled="busy" @click="open('retry',[r])">重试</button>
                   <button class="jo-link" v-else-if="r.reason==='number'&&r.retry_at!==0" @click="open('correct',[r])">改番号</button></div>
               </template>
               <template v-else>
-                <span><em :class="r.status==='成功'?'ok':'warn'">{{r.status}}</em><small>{{r.created_at}}</small></span>
-                <div>{{r.check?.video===false?'视频缺失':r.checked_at?(missing(r.check)?'缺 '+missing(r.check):'附件齐全'):'未检查'}}<small>{{[r.quality,r.badges,r.subtitle_source].filter(Boolean).join(' · ')}}</small></div>
+                <button class="jo-cover" v-if="r.status==='成功'" @click="open('detail',[r])" :aria-label="'查看 '+r.number">
+                  <Picture :api="api" :url="root+'poster?history_id='+r.id+'&v='+(r.checked_at||0)" :alt="r.number"/>
+                </button>
+                <div v-else class="jo-tile"><Glyph name="film"/></div>
+                <div class="jo-name">
+                  <div class="jo-line"><strong>{{r.number||short(r.src_path)}}</strong><em :class="r.status==='成功'?'ok':'warn'">{{r.status}}</em><span class="jo-tag">{{[r.quality,r.badges].filter(Boolean).join(' · ')}}</span></div>
+                  <div v-if="r.title" class="jo-caption" :title="r.title">{{r.title}}</div>
+                  <small>{{[r.created_at,r.entry_type,r.subtitle_source].filter(Boolean).join(' · ')}}</small>
+                </div>
+                <div class="jo-meta" :class="{missing:r.checked_at&&(missing(r.check)||r.check?.video===false)}"><Glyph name="folder"/>{{r.check?.video===false?'视频缺失':r.checked_at?(missing(r.check)?'缺 '+missing(r.check):'附件齐全'):'附件未检查'}}</div>
                 <div class="jo-actions"><button @click="open('detail',[r])">详情</button>
                   <button class="jo-link" v-if="r.status==='成功'" :disabled="busy" @click="open(r.check.subtitle===false?'subtitle':'repair',[r])">{{r.check.subtitle===false?'补字幕':'补缺'}}</button></div>
               </template>
-            </div>
+            </article>
           </template>
           <footer><small>共 {{total}} 条 · 第 {{page}} / {{Math.max(1,Math.ceil(total/12))}} 页</small>
             <div class="jo-actions"><button :disabled="loading||page<=1" @click="next(-1)">上一页</button><button :disabled="loading||page*12>=total" @click="next(1)">下一页</button></div>
@@ -97,7 +132,7 @@
           <div class="jo-note"><small>来源检测只检查站点响应，命中率按实际刮削统计。测试翻译会提交一条示例短句。</small></div>
           <div class="jo-note" v-if="results.length"><div v-for="line in results">{{line}}</div></div>
           <div class="jo-empty" v-if="!filteredServices.length">没有匹配的服务</div>
-          <div class="jo-row" v-for="s in filteredServices" :key="s.name"><strong>{{s.name}}</strong><span><em :class="s.state==='冷却中'?'warn':s.state==='可用'?'ok':''">{{s.state}}</em></span><span>{{s.text}}<small v-if="s.state==='冷却中'">{{when(s.until)}} 后恢复</small></span>
+          <div class="jo-row jo-service" v-for="s in filteredServices" :key="s.name"><div class="jo-tile"><Glyph :name="s.probe==='ai'?'translate':s.probe==='115'?'folder':'pulse'"/></div><strong>{{s.name}}</strong><span><em :class="s.state==='冷却中'?'warn':s.state==='可用'?'ok':''">{{s.state}}</em></span><span>{{s.text}}<small v-if="s.state==='冷却中'">{{when(s.until)}} 后恢复</small></span>
             <div class="jo-actions"><button v-if="s.probe" @click="test([s.probe])" :disabled="checking">{{s.probe==='115'?'查询额度':s.probe==='ai'?'测试翻译':'测试连接'}}</button></div>
           </div>
         </template>
@@ -112,8 +147,8 @@
     </template>
   </div>
   <div v-if="modal" class="jo-shade" @click.self="!submitting && (modal=null)">
-    <div class="jo-modal" role="dialog" aria-modal="true">
-      <div class="jo-tools"><strong>{{actions[modal.action]||(modal.action==='offline'?'115 离线断点':'记录详情')}}</strong><button class="jo-close" aria-label="关闭详情" :disabled="submitting" @click="modal=null"><Glyph name="close"/></button></div>
+    <div class="jo-modal" role="dialog" aria-modal="true" aria-labelledby="jo-dialog-title">
+      <div class="jo-tools"><strong id="jo-dialog-title">{{actions[modal.action]||(modal.action==='offline'?'115 离线断点':'记录详情')}}</strong><button class="jo-close" aria-label="关闭详情" :disabled="submitting" @click="modal=null"><Glyph name="close"/></button></div>
       <div class="jo-body">
         <template v-if="modal.action==='offline'"><p>{{bo.paused_reason||'没有暂停原因'}}</p><aside>已提交 {{bo.submitted}} 项 · 已存在 {{bo.already_in_115}} 项<br>失败 {{bo.failed_count||0}} 项<span v-if="bo.next_index<bo.total_items"> · 下次从第 {{bo.next_index+1}} 项继续</span><br>上次更新 {{bo.updated_at}}<br>自动续传{{data.resume?'已开启':'已关闭'}}</aside><small>查看断点不会触发下载。可在设置的自动任务中管理离线队列。</small></template>
         <template v-else-if="modal.action==='cancelOffline'">
@@ -127,7 +162,7 @@
           </div>
         </template>
         <template v-else-if="modal.action==='detail'">
-          <div v-for="r in modal.items"><b>{{r.number||short(r.src)}}</b> · {{r.label||r.status}}<p>{{r.title||r.message}}</p><p v-if="r.title&&r.message">{{r.message}}</p>
+          <div v-for="r in modal.items"><div v-if="r.status==='成功'" class="jo-detail-cover"><Picture :api="api" :url="root+'poster?history_id='+r.id+'&v='+(r.checked_at||0)" :alt="r.number"/></div><b>{{r.number||short(r.src)}}</b> · {{r.label||r.status}}<p>{{r.title||r.message}}</p><p v-if="r.title&&r.message">{{r.message}}</p>
             <p v-if="r.reason">{{hints[r.reason]}}<small v-if="r.corrected">指定番号　{{r.corrected}}</small></p>
             <aside>来源　{{r.src||r.src_path||'未知'}}<br>目标　{{r.target||r.dest_path||'暂无'}}<br>记录编号　{{r.id}}</aside>
             <div class="jo-actions" v-if="r.src&&r.retry_at!==0">

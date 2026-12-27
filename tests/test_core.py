@@ -689,10 +689,10 @@ class TestNfoAndTranslator(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        icon_path = Path(__file__).resolve().parents[1] / "icons" / "javorganizer.png"
+        icon_path = Path(__file__).resolve().parents[1] / "icons" / "javorganizer-v2.png"
         self.assertTrue(icon_path.exists())
         self.assertGreater(icon_path.stat().st_size, 10000)
-        self.assertTrue(JavOrganizer.plugin_icon.endswith("/icons/javorganizer.png"))
+        self.assertTrue(JavOrganizer.plugin_icon.endswith("/icons/javorganizer-v2.png"))
 
         plugin = JavOrganizer.__new__(JavOrganizer)
         with patch.object(JavOrganizer, "_fetch_u115_dir_options", return_value=["/媒体库/小姐姐"]), \
@@ -3238,7 +3238,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "2.1.1")
+        self.assertEqual(JavOrganizer.plugin_version, "2.2.0")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -4834,7 +4834,7 @@ class TestV140Enhancements(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name in ("get_service", "run_local_watch", "run_stranded_rescue"):
                 methods[node.name] = ast.get_source_segment(src, node) or ""
 
-        self.assertIn('plugin_version = "2.1.1"', src)
+        self.assertIn('plugin_version = "2.2.0"', src)
         self.assertIn('"stranded_rescue_enabled": False', src)
         self.assertIn('_switch("stranded_rescue_enabled"', src)
 

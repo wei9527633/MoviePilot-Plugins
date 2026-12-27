@@ -24,18 +24,18 @@ https://github.com/wei9527633/MoviePilot-Plugins/
 
 | 插件名称 | 插件 ID | 当前版本 | 核心定位 | 详细说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| **番号刮削助手** | `JavOrganizer` | `V2.1.1` | 成人影片自动识别、多源聚合刮削、AI 翻译、封面角标、字幕同步、本地 / 115 双存储分流与 Emby 联动 | [`安装与配置说明.md`](./安装与配置说明.md) |
+| **番号刮削助手** | `JavOrganizer` | `V2.2.0` | 成人影片自动识别、多源聚合刮削、AI 翻译、封面角标、字幕同步、本地 / 115 双存储分流与 Emby 联动 | [`安装与配置说明.md`](./安装与配置说明.md) |
 | **站点自动签到** | `CustomSiteLogin` | `V3.1.0` | 色花堂 & 颠影 MADREEL 多账号管理、Chiphell 奖励核验、站点快速切换看板、一键立即执行与卡片式汇总通知 | 见下方简介 |
 | **媒体库元数据刷新** | `MetaRefresh` | `V2.0.3` | Emby / Jellyfin 只读诊断、分库补缺、入库队列与复核，Plex 手动整库刷新 | 见下方简介 |
-| **精翻字幕助手** | `EmbySubRefiner` | `V2.0.0` | MOSS / Whisper 听写、Sakura 翻译、双语校对、115 直连、OneStrm 核验 | 见下方简介 |
+| **精翻字幕助手** | `EmbySubRefiner` | `V2.0.1` | MOSS / Whisper 听写、Sakura 翻译、双语校对、115 直连、OneStrm 核验 | 见下方简介 |
 
 ---
 
 ## 三、插件功能简介
 
-### 1. 番号刮削助手（`V2.1.1`）
+### 1. 番号刮削助手（`V2.2.0`）
 
-在「查看数据」按原因处理失败记录、查看海报和离线断点、检查附件或测试服务。设置分为六组，可切换基础和高级模式。仓库已包含界面产物，开发时可在 `tools/javorganizer-ui` 执行 `npm install && npm run build` 重新生成。
+在「查看数据」点选顶部统计可筛选记录。列表支持海报缩略图、离线断点和附件检查。设置分为六组，可搜索选项并跳转，也可切换基础和高级模式。仓库已包含界面产物，开发时可在 `tools/javorganizer-ui` 执行 `npm install && npm run build` 重新生成。
 
 - **2.0 安全与维护**　qB 清理前核实整种入库，115 校验目标文件并保护多语言字幕。详情页展示刮削源状态、限流和复核记录，手动工具支持预览、纠正番号、重试、媒体库检查及按需补缺。
 
@@ -73,7 +73,7 @@ https://github.com/wei9527633/MoviePilot-Plugins/
 - **复核与维护**　提交后默认等待至少 90 秒，复核仍缺失时延长间隔，默认追加两次。复核结果可在清单中筛选。开启冷却后，多轮未补齐的条目最长等待基础冷却的 8 倍。0 表示关闭冷却。支持分库重置、异常通知和可选 22:30 日报。
 - **开发**　在 `tools/metarefresh-ui` 安装 npm 依赖后执行 `npm run build`。仓库根目录执行 `python -m unittest discover -s tests -p 'test_metarefresh*.py'` 运行离线测试。
 
-### 4. 精翻字幕助手（`V2.0.0`）
+### 4. 精翻字幕助手（`V2.0.1`）
 
 - MoviePilot 监听选中账号的新增 Emby 收藏。当前进度、队列与历史显示影片缩略图，可查找双语字幕、筛选疑点、保存校对草稿和导出 SRT。
 - 日语使用 MOSS BF16，疑似非日语内容由 Qwen3-ASR 局部复听。英语、韩语与自动检测走 Whisper large-v3-turbo。两条路线均用本机 Sakura 翻译。
@@ -90,10 +90,10 @@ MoviePilot-Plugins/
 ├── README.md                        # 仓库总览说明
 ├── 安装与配置说明.md                 # JavOrganizer 安装、配置与排错指南
 ├── icons/
-│   ├── javorganizer.png             # JavOrganizer 专属图标（512×512 PNG）
+│   ├── javorganizer-v2.png          # JavOrganizer 专属图标（512×512 PNG）
 │   ├── customsitelogin.png          # CustomSiteLogin 专属图标（512×512 PNG）
 │   ├── metarefresh.png              # MetaRefresh 专属图标（512×512 PNG）
-│   └── embysubrefiner.png           # EmbySubRefiner 专属图标（512×512 PNG）
+│   └── embysubrefiner-v2.png        # EmbySubRefiner 专属图标（512×512 PNG）
 ├── plugins.v3/
 │   ├── javorganizer/                # JavOrganizer 插件源码
 │   ├── customsitelogin/             # CustomSiteLogin 插件源码

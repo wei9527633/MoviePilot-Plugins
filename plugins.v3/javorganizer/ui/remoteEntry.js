@@ -14,9 +14,12 @@ export async function get(name) {
 
 function create(Vue) {
   const {ref, computed, reactive, onMounted, onUnmounted, watch, h, resolveComponent} = Vue
-  const Style = () => h('style', null, ".jo {\n  --ink:rgb(var(--v-theme-on-surface,30,45,64));\n  --muted:rgba(var(--v-theme-on-surface,30,45,64),.67);\n  --paper:rgb(var(--v-theme-surface,255,255,255));\n  --line:rgba(var(--v-theme-on-surface,30,45,64),.13);\n  --wash:rgba(var(--v-theme-on-surface,30,45,64),.034);\n  --brand:rgb(var(--v-theme-primary,65,93,203));\n  --tint:rgba(var(--v-theme-primary,65,93,203),.095);\n  position:relative; background:var(--paper); color:var(--ink); font-size:14px; line-height:1.5;\n  display:flex;flex-direction:column;width:100%;max-height:90dvh;overflow:hidden;\n  container:console / inline-size; border-radius:14px; text-align:start;\n}\n.jo :is(header,footer,.jo-title,.jo-actions,.jo-tools,.jo-query,.jo-name,.jo-segment,nav) {\n  display:flex; align-items:center; gap:8px;\n}\n.jo :is(header,footer,.jo-tools) {justify-content:space-between;padding:14px 20px}\n.jo header {border-bottom:1px solid var(--line)}\n.jo footer {border-top:1px solid var(--line);padding-block:10px}\n.jo .jo-title {font-size:17px;font-weight:650;gap:12px}\n.jo .jo-title .jo-icon {width:42px;height:42px;background:var(--tint);color:var(--brand);border-radius:12px;padding:8px}\n.jo small {display:block;font-weight:400;font-size:12px;color:var(--muted)}\n.jo .jo-actions,.jo .jo-tools {flex-wrap:wrap}\n.jo .jo-actions {justify-content:flex-end}\n.jo button:not(.jo-form *) {\n  display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:34px;padding:5px 11px;\n  font:inherit;font-weight:500;border:1px solid var(--line);border-radius:8px;color:inherit;\n  background:var(--paper);cursor:pointer;transition:background .16s,border-color .16s;\n}\n.jo button:not(.jo-form *):disabled {cursor:default;opacity:.46}\n.jo button:not(.jo-form *):not(:disabled):hover {border-color:var(--brand);background:var(--tint);color:var(--brand)}\n.jo .jo-icon {width:18px;height:18px;flex:none}\n.jo button:is(.jo-link,.active) {border-color:transparent;background:var(--tint);color:var(--brand)}\n.jo button.jo-primary {background:var(--brand);color:rgb(var(--v-theme-on-primary,255,255,255))}\n.jo .jo-main {overflow:auto;overscroll-behavior:contain;background:var(--wash);padding:18px;min-height:0}\n.jo .jo-main>:not(:last-child) {margin-bottom:14px}\n.jo .jo-cards {display:grid;grid-template-columns:repeat(4,1fr);gap:12px}\n.jo .jo-cards button {display:block;text-align:left;padding:15px 17px;border-radius:12px}\n.jo .jo-cards .jo-icon {float:right;width:34px;height:34px;border-radius:10px;padding:7px;background:var(--tint);color:var(--brand)}\n.jo .jo-cards b {display:block;font-variant-numeric:tabular-nums;font-size:27px;margin:3px 0}\n.jo :is(.jo-panel,.jo-task,.jo-fields,.jo-menu) {border:1px solid var(--line);border-radius:12px;background:var(--paper);min-width:0}\n.jo .jo-task {display:grid;align-items:center;grid-template-columns:auto 1fr auto;gap:20px;padding:14px 18px}\n.jo progress {display:block;accent-color:var(--brand);height:8px;width:100%;margin-top:6px;border-radius:6px;overflow:hidden;appearance:auto}\n.jo em {display:inline-block;font-size:12px;padding:3px 8px;border-radius:8px;background:var(--tint);font-style:normal;color:var(--brand)}\n.jo :is(em.ok,.ok .jo-icon) {background:#11ae811c;color:color-mix(in srgb,#12ad84 73%, var(--ink))}\n.jo :is(em.warn,.warn .jo-icon,.jo-note.warn,p.warn) {background:#f5a0231c;color:color-mix(in srgb,#e08a0a 72%, var(--ink))}\n.jo .jo-note,.jo .jo-body aside {border-radius:9px;padding:12px 16px;background:var(--tint);overflow-wrap:anywhere}\n.jo .jo-panel>.jo-note {margin:0 16px 12px}\n.jo nav {border-bottom:1px solid var(--line);padding:0 16px;overflow:auto}\n.jo nav button {border:0;border-bottom:3px solid transparent;border-radius:0;background:none;white-space:nowrap;padding:14px}\n.jo nav button.active {color:var(--brand);border-bottom-color:currentColor;font-weight:600}\n.jo .jo-query {flex:1;max-width:480px;min-width:min(285px,100%)}\n.jo .jo-query :is(input,select),.jo .jo-body input {\n  padding:7px 10px;border:1px solid var(--line);border-radius:8px;min-width:0;color:inherit;background:var(--paper);appearance:auto;\n}\n.jo .jo-query input {flex:1}\n.jo .jo-body input {display:block;width:100%;margin-top:8px}\n.jo input[type=checkbox]:not(.jo-form *) {width:17px;height:17px;flex-shrink:0;appearance:auto;accent-color:var(--brand);cursor:pointer}\n.jo .jo-empty {padding:45px 16px 60px;text-align:center;color:var(--muted)}\n.jo .jo-row,.jo .jo-result {padding:13px 20px;border-top:1px solid var(--line);overflow-wrap:anywhere}\n.jo .jo-row {display:grid;grid-template-columns:2fr 1fr 1.4fr minmax(155px,1fr);gap:14px;align-items:center}\n.jo .jo-row:hover {background:var(--wash)}\n.jo .jo-row>*,.jo .jo-name>div {min-width:0}\n.jo .jo-name :is(strong,small),.jo .jo-gallery :is(strong,small) {display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}\n.jo .jo-name strong {font-weight:600}\n.jo .jo-head {background:var(--wash);color:var(--muted);padding-block:8px;font-size:12px}\n.jo .jo-head span:last-child {text-align:right}\n.jo .jo-gallery {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:15px;padding:6px 18px 18px}\n.jo .jo-gallery>div {position:relative;min-width:0}\n.jo .jo-gallery input {position:absolute;left:10px;top:10px}\n.jo .jo-gallery button {display:block;width:100%;text-align:left;border:0;padding:0 0 6px}\n.jo .jo-gallery :is(strong,small) {padding-inline:4px}\n.jo .jo-art {position:relative;aspect-ratio:2/3;display:grid;place-items:center;background:var(--wash);border-radius:9px;overflow:hidden;margin-bottom:7px}\n.jo .jo-art img {position:absolute;inset:0;width:100%;height:100%;object-fit:cover}\n.jo .jo-art em {position:absolute;bottom:6px;left:6px;background:#151a28cc;color:white}\n.jo .jo-shade {position:absolute;inset:0;z-index:5;display:grid;place-items:center;padding:16px;background:#1118277a}\n.jo .jo-modal {border-radius:14px;width:min(500px,100%);max-height:100%;overflow:auto;background:var(--paper);box-shadow:0 14px 44px #07142933;overflow-wrap:anywhere}\n.jo .jo-modal .jo-tools {border-bottom:1px solid var(--line);font-size:16px}\n.jo .jo-body {padding:20px}\n.jo .jo-body :is(aside,p,label) {display:block;margin:0 0 16px}\n.jo .jo-body aside {background:var(--wash)}\n.jo .jo-layout {display:grid;grid-template-columns:156px minmax(0,1fr);gap:16px;align-items:start}\n.jo .jo-menu {position:sticky;top:0;display:grid;gap:4px;padding:8px}\n.jo .jo-menu button {justify-content:start;gap:10px;padding:10px 14px;border-color:transparent}\n.jo .jo-fields {padding:0 16px 18px}\n.jo .jo-fields nav {padding:0}\n.jo .jo-fields .jo-tools {padding:14px 0 0}\n.jo .jo-fields .jo-note {margin-top:12px}\n.jo .jo-form {padding:20px 0 10px;overflow-wrap:anywhere}\n.jo .jo-form img {max-width:100%;display:block;margin:auto}\n.jo .jo-form .v-alert__content {white-space:pre-line}\n.jo .jo-form .v-input {min-width:0}\n.jo .jo-segment {gap:2px;background:var(--wash);padding:3px;border-radius:9px}\n.jo .jo-segment button {border:0;background:transparent}\n.jo .jo-segment button.active {background:var(--paper);box-shadow:0 1px 5px #13223822;color:var(--brand)}\n@container console (max-width:760px) {\n  .jo .jo-layout {grid-template-columns:100%;gap:10px}\n  .jo .jo-menu {position:static;grid-template-columns:repeat(3,1fr);padding:5px;gap:2px}\n  .jo .jo-menu button {justify-content:center;padding:6px 0;gap:4px}\n  .jo .jo-cards {grid-template-columns:repeat(2,1fr);gap:8px}\n  .jo .jo-cards button {padding:10px 12px}\n  .jo .jo-cards b {font-size:22px;margin:0}\n  .jo .jo-main {padding:10px}\n  .jo .jo-row {grid-template-columns:minmax(0,1fr) auto;gap:9px;font-size:13px}\n  .jo .jo-head {display:none}\n  .jo .jo-row>span:nth-child(2) {text-align:right}\n  .jo .jo-task {grid-template-columns:1fr auto;gap:7px;padding:10px 12px}\n  .jo .jo-task div:nth-child(2) {grid-area:2/1/3/3}\n  .jo nav {gap:0;padding:0 4px;justify-content:space-around}\n  .jo nav button {padding:12px 4px;font-size:13px}\n  .jo :is(header,footer,.jo-tools,.jo-row) {padding:10px 12px}\n  .jo .jo-query {max-width:none}\n  .jo .jo-actions {gap:4px}\n  .jo button:not(.jo-form *,.jo-menu *,nav *,.jo-cards *,.jo-gallery *) {font-size:13px;padding:5px 8px}\n  .jo .jo-gallery {grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:10px}\n  .jo .jo-title {font-size:15px;gap:6px}\n  .jo .jo-title .jo-icon {display:none}\n}\n@container console (max-width:385px) {\n  .jo .jo-menu .jo-icon,.jo .jo-cards .jo-icon {display:none}\n  .jo .jo-cards small {font-size:11px}\n  .jo nav button {font-size:12px}\n  .jo .jo-fields {padding-inline:10px}\n}\n.jo .jo-form > .v-row {margin-inline:0}\n.jo .jo-form > .v-row > [class*=\"v-col\"] {padding-inline:8px}\n\n.jo header {display:grid;grid-template-columns:auto 1fr 44px;gap:18px;flex:none;padding:12px 14px 12px 20px}\n.jo header .jo-actions {justify-content:flex-start}\n.jo button.jo-close {width:44px;height:44px;min-width:44px;border:0;border-radius:50%;padding:0;color:var(--ink);background:transparent}\n.jo button.jo-close .jo-icon {width:24px;height:24px}\n.jo button.jo-close:focus-visible {outline:2px solid var(--brand)}\n.jo button.jo-danger {color:color-mix(in srgb,#ed424b 75%,var(--ink));background:#ed424b12;border-color:#ed424b55}\n.jo button.jo-danger:not(:disabled):hover {color:white;background:#bd2839;border-color:#bd2839}\n.jo .jo-shade {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}\n@container console (max-width:920px) {\n  .jo .jo-gallery {grid-template-columns:repeat(4,minmax(0,1fr))}\n}\n@container console (max-width:610px) {\n  .jo .jo-gallery {grid-template-columns:repeat(3,minmax(0,1fr))}\n  .jo header {padding:8px 8px 10px 14px;gap:6px}\n}\n@container console (max-width:460px) {\n  .jo header {grid-template-columns:1fr 44px}\n  .jo header .jo-close {grid-area:1/2}\n  .jo header .jo-actions {grid-area:2/1/3/3;gap:8px}\n  .jo .jo-task {grid-template-columns:1fr}\n  .jo .jo-task div:nth-child(2) {grid-area:auto}\n  .jo .jo-task .jo-actions {justify-content:flex-start;gap:8px}\n  .jo .jo-gallery {grid-template-columns:repeat(2,minmax(0,1fr))}\n}\n")
+  const Style = () => h('style', null, ".jo {\n  --ink:rgb(var(--v-theme-on-surface,30,43,63)); --paper:rgb(var(--v-theme-surface,255,255,255));\n  --line:rgba(var(--v-theme-on-surface,30,43,63),.13); --muted:rgba(var(--v-theme-on-surface,30,43,63),.66);\n  --wash:rgba(var(--v-theme-on-surface,30,43,63),.04); --tint:rgba(39,163,143,.10);\n  --brand:#158d80; --jade:color-mix(in srgb,#14ad95 65%,var(--ink));\n  position:relative; background:var(--paper); color:var(--ink); font-size:14px; line-height:1.55;\n  display:flex;flex-direction:column;width:100%;max-height:88vh;max-height:88dvh;overflow:hidden;\n  container:organizer / inline-size; border-radius:16px; text-align:start;\n}\n.jo * {box-sizing:border-box}\n.jo :is(footer,.jo-title,.jo-actions,.jo-tools,.jo-query,.jo-name,.jo-segment,nav,.jo-line,.jo-signals,.jo-meta,.jo-config-tools,.jo-find) {\n  display:flex; align-items:center; gap:8px;min-width:0\n}\n.jo .jo-main {overflow:auto;overscroll-behavior:contain;padding:14px 24px 18px;min-height:0}\n.jo header {display:grid;align-items:center;gap:8px;grid-template-columns:minmax(0,1fr) auto auto;padding:15px 15px 15px 24px;border-bottom:1px solid var(--line);flex:none}\n.jo .jo-title {font-size:19px;font-weight:700;letter-spacing:.35px;gap:12px}\n.jo .jo-logo {width:42px;height:42px;flex:none}\n.jo small {display:block;font-size:13px;font-weight:400;color:var(--muted);overflow-wrap:anywhere}\n.jo .jo-title small {font-size:11px;letter-spacing:.4px;font-weight:500}\n.jo .jo-actions,.jo .jo-tools,.jo nav {flex-wrap:wrap}\n.jo .jo-actions {justify-content:flex-end;gap:7px}\n.jo :where(button):not(:where(.jo-form *)) {\n  display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:8px 12px;\n  font:inherit;font-size:13px;line-height:1.4;font-weight:600;border:1px solid var(--line);border-radius:9px;\n  color:inherit;background:var(--paper);cursor:pointer;transition:background-color .16s,border-color .16s;\n}\n.jo button:disabled {cursor:default;opacity:.5}\n.jo :where(button):not(:where(.jo-form *)):not(:disabled):hover {border-color:var(--brand);background:var(--tint)}\n.jo :focus-visible {outline:2px solid #38b5a9;outline-offset:2px}\n.jo .jo-icon {width:17px;height:17px;flex:none}\n.jo .jo-link {background:var(--tint);color:var(--jade);border-color:transparent}\n.jo button.jo-primary {background:#097b70;color:white;border-color:transparent}\n.jo button.jo-primary:hover:not(:disabled) {background:#08655d}\n.jo .jo-close {width:42px;height:42px;border:0;padding:0;border-radius:50%;background:transparent}\n.jo .jo-close .jo-icon {width:23px;height:23px}\n.jo .jo-danger {color:color-mix(in srgb,#e84951 76%,var(--ink));background:#ed424b10;border-color:#ed424b40}\n.jo button.jo-danger:not(:disabled):hover {background:#bd2839;color:white;border-color:transparent}\n.jo .jo-signals {flex-wrap:wrap;gap:5px 19px;margin:0 0 14px;font-size:13px}\n.jo .jo-signals span:before {content:\"\";display:inline-block;width:8px;height:8px;margin-right:7px;border-radius:50%;background:#e39b46}\n.jo .jo-signals .on:before {background:#22b092}\n.jo .jo-signals small {margin-left:auto;font-variant-numeric:tabular-nums}\n.jo .jo-overview {display:flex;align-items:center;padding:12px 18px 12px 12px;min-height:144px;gap:8px;border-radius:17px;color:#fff;background:linear-gradient(108deg,#122739,#124852)}\n.jo .jo-strip {width:20%;max-width:197px;flex:none}\n.jo .jo-cards {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));flex:1;min-width:0}\n.jo .jo-cards button {position:relative;display:grid;justify-content:stretch;gap:3px;border:0;background:transparent;text-align:left;padding:12px 2.15cqw;color:white;font-weight:500}\n.jo .jo-cards button+button:before {content:\"\";position:absolute;left:0;top:18%;height:64%;border-left:1px solid #bde9e82b}\n.jo .jo-cards button:hover:not(:disabled) {background:#a9fff112}\n.jo .jo-cards span {display:flex;align-items:center;gap:7px;color:#e0f0f3;font-size:14px}\n.jo .jo-cards .jo-icon {color:#83dccc}\n.jo .jo-cards b {font-size:30px;font-variant-numeric:tabular-nums;color:#fff;font-weight:650}\n.jo .jo-cards .ok b {color:#74e7c6}\n.jo .jo-cards small {font-size:12px;color:#b3d1d9}\n.jo .jo-task {display:grid;align-items:center;grid-template-columns:auto 1fr auto;gap:20px;padding:16px 0;border-bottom:1px solid var(--line)}\n.jo progress {display:block;appearance:none;width:100%;height:6px;border:none;border-radius:8px;overflow:hidden;accent-color:#36c6ab;background:#789fab38;margin:8px 0 0}\n.jo progress::-webkit-progress-bar {background:transparent}\n.jo progress::-webkit-progress-value {background:#27b69d}\n.jo em,.jo .jo-count {display:inline-block;padding:2px 7px;border-radius:6px;font-style:normal;font-size:12px;background:var(--wash);white-space:nowrap}\n.jo .jo-count {padding:1px 6px;font-variant-numeric:tabular-nums}\n.jo :is(em.ok,.jo-tile,.jo-count) {background:var(--tint);color:var(--jade)}\n.jo :is(em.warn,.jo-tile.warn,.jo-note.warn,p.warn) {background:#ea9b3422;color:color-mix(in srgb,#e08a0a 63%,var(--ink))}\n.jo .jo-note,.jo .jo-body aside {border-radius:9px;padding:10px 14px;background:var(--tint);overflow-wrap:anywhere}\n.jo .jo-note {margin:10px 0}\n.jo .jo-work span {display:block}\n.jo .jo-work span+span {margin-top:10px}\n.jo nav {gap:5px;border-bottom:1px solid var(--line);padding:15px 0 12px}\n.jo nav button,.jo .jo-menu button {border-color:transparent;background:transparent;white-space:nowrap}\n.jo nav button.active,.jo .jo-menu button.active {box-shadow:inset 0 -2px var(--brand);background:var(--tint)}\n.jo .jo-tools,.jo footer,.jo .jo-config-tools {justify-content:space-between;padding:13px 0}\n.jo .jo-query {flex:1;max-width:460px;min-width:min(300px,100%)}\n.jo .jo-query :is(input,select),.jo .jo-body input,.jo .jo-find {\n  font:inherit;font-size:13px;padding:8px 11px;line-height:1.5;border-radius:9px;border:1px solid var(--line);background:var(--paper);color:var(--ink);appearance:auto;min-width:0\n}\n.jo .jo-query input,.jo .jo-find input {flex:1;min-width:0}\n.jo .jo-body input {display:block;width:100%;margin-top:9px}\n.jo input[type=checkbox]:not(.jo-form *) {width:17px;height:17px;flex:none;appearance:auto;accent-color:var(--brand);cursor:pointer;margin:0}\n.jo .jo-empty {padding:45px 10px;text-align:center;color:var(--muted)}\n.jo .jo-row,.jo .jo-result {padding:14px 3px;border-top:1px solid var(--line);overflow-wrap:anywhere}\n.jo .jo-row {display:grid;grid-template-columns:17px 52px minmax(0,1fr) minmax(127px,19%) 144px;gap:16px;align-items:center}\n.jo .jo-row:hover {background:var(--wash)}\n.jo .jo-row.selected {background:var(--tint)}\n.jo .jo-tile {width:48px;height:48px;display:grid;place-items:center;border-radius:13px}\n.jo .jo-tile .jo-icon {width:22px;height:22px}\n.jo .jo-service {grid-template-columns:45px 15% 12% minmax(0,1fr) auto}\n.jo .jo-service .jo-tile {width:38px;height:38px}\n.jo .jo-name {flex-direction:column;align-items:stretch;gap:3px}\n.jo .jo-name :is(strong,small,.jo-caption),.jo .jo-gallery :is(strong,small),.jo .jo-tag {display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}\n.jo .jo-name strong {font-size:15px;min-width:0;font-weight:650}\n.jo .jo-tag {font-size:12px;color:var(--muted);max-width:40%}\n.jo .jo-meta {font-size:13px;color:var(--muted)}\n.jo .jo-meta.missing {color:color-mix(in srgb,#dd920a 60%,var(--ink))}\n.jo .jo-meta .jo-icon {width:15px;height:15px}\n.jo .jo-cover,.jo .jo-art,.jo .jo-detail-cover {position:relative;aspect-ratio:2/3;border-radius:7px;overflow:hidden;background:linear-gradient(135deg,#1e3445,#236663);color:white;display:grid;place-items:center;padding:0;border:none}\n.jo .jo-cover {width:52px}\n.jo .jo-detail-cover {float:right;margin:0 0 12px 16px;width:90px}\n.jo :is(.jo-cover,.jo-art,.jo-detail-cover) .jo-picture {position:absolute;inset:0;display:grid;place-items:center;font-size:10px;text-align:center}\n.jo .jo-picture img {display:block;width:100%;height:100%;object-fit:cover}\n.jo .jo-fallback {overflow-wrap:anywhere;max-width:100%;padding:4px}\n.jo .jo-gallery {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:20px 16px;padding:4px 0 18px}\n.jo .jo-gallery>div {position:relative;min-width:0}\n.jo .jo-gallery input {position:absolute;left:9px;top:9px}\n.jo .jo-gallery button {display:block;width:100%;padding:0;text-align:left;border:0}\n.jo .jo-gallery :is(strong,small) {padding-inline:3px}\n.jo .jo-art {border-radius:10px;margin-bottom:8px}\n.jo .jo-art em {position:absolute;bottom:7px;left:7px;background:#101c28d9;color:white;max-width:90%;overflow:hidden;text-overflow:ellipsis}\n.jo footer {flex:none;border-top:1px solid var(--line);padding-bottom:0}\n.jo .jo-shade {position:absolute;inset:0;z-index:10;display:grid;place-items:center;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);padding:14px;background:#0b1e3180}\n.jo .jo-modal {border-radius:16px;width:min(510px,100%);max-height:100%;overflow:auto;background:var(--paper);box-shadow:0 18px 48px #07142933;overflow-wrap:anywhere}\n.jo .jo-modal .jo-tools {border-bottom:1px solid var(--line);padding:10px 12px 10px 20px;font-size:16px}\n.jo .jo-body {padding:20px}\n.jo .jo-body :is(aside,p,label) {display:block;margin:0 0 15px}\n.jo .jo-body aside {clear:both;background:var(--wash)}\n.jo .jo-config-tools {padding:2px 0 12px;flex-wrap:wrap}\n.jo .jo-find {flex:1;max-width:365px;color:var(--muted)}\n.jo .jo-find input {font:inherit;border:none;background:none;outline:0;color:var(--ink)}\n.jo .jo-find:focus-within {border-color:var(--brand)}\n.jo .jo-hits button {width:100%;justify-content:space-between;text-align:left;padding:12px;flex-wrap:wrap;border:none;border-bottom:1px solid var(--line)}\n.jo .jo-menu {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));padding:0 0 13px;gap:5px;border-bottom:1px solid var(--line)}\n.jo .jo-menu button {padding:10px 0;gap:8px}\n.jo .jo-menu button.active .jo-icon {color:var(--jade)}\n.jo .jo-fields nav {padding:12px 0 0;border:0}\n.jo .jo-fields nav button {font-size:12px;padding:5px 10px;min-height:31px}\n.jo .jo-fields nav button.active {box-shadow:none;color:var(--jade)}\n.jo .jo-fields .jo-tools {padding:14px 0 0}\n.jo .jo-form {--v-theme-primary:21,141,128;padding:20px 0 12px;overflow-wrap:anywhere}\n.jo .jo-form .jo-highlight {outline:2px solid #24b99f;outline-offset:4px;border-radius:8px}\n.jo .jo-form img {max-width:100%;height:auto;display:block;margin:auto}\n.jo .jo-form .jo-picture {display:block;min-height:32px}\n.jo .jo-form .v-alert__content {white-space:pre-line}\n.jo .jo-form .v-input {min-width:0}\n.jo .jo-form>.v-row {margin-inline:0}\n.jo .jo-form>.v-row>[class*=\"v-col\"] {padding-inline:8px}\n.jo .jo-segment {gap:2px;background:var(--wash);padding:3px;border-radius:9px}\n.jo .jo-segment button {border:0;background:transparent}\n.jo .jo-segment button.active {background:var(--paper);box-shadow:0 1px 5px #13223822;color:var(--jade)}\n.jo.jo-config footer {padding:13px 24px}\n.jo.jo-config footer .jo-primary {margin-left:auto}\n@container organizer (max-width:920px) {\n .jo .jo-strip {display:none}\n .jo .jo-cards button {padding-inline:3cqw}\n .jo .jo-row {gap:11px}\n .jo .jo-gallery {grid-template-columns:repeat(4,minmax(0,1fr))}\n}\n@container organizer (max-width:760px) {\n .jo .jo-task {grid-template-columns:1fr auto;gap:9px}\n .jo .jo-task div:nth-child(2) {grid-area:2/1/3/3}\n .jo .jo-main {padding:12px 14px 18px}\n .jo header {padding:12px 7px 12px 14px;gap:5px}\n .jo .jo-title {font-size:16px;gap:8px}\n .jo .jo-logo {width:34px;height:34px}\n .jo .jo-close {width:36px;height:36px}\n .jo .jo-actions {gap:5px}\n .jo button:not(:where(.jo-form *,.jo-gallery *,.jo-cards *,.jo-cover,.jo-close)) {padding:7px 9px}\n .jo .jo-menu {grid-template-columns:repeat(3,minmax(0,1fr));gap:3px}\n .jo .jo-query {max-width:none}\n .jo .jo-tools {gap:9px}\n .jo .jo-row {grid-template-columns:16px 46px minmax(0,1fr) auto;gap:5px 10px;padding:12px 0}\n .jo article .jo-actions {grid-area:2/4}\n .jo .jo-name {grid-column:3/5}\n .jo article>:nth-child(-n+2) {grid-row:1/3}\n .jo .jo-meta {grid-area:2/3;align-self:center;max-width:none;font-size:12px}\n .jo .jo-meta .jo-icon {display:none}\n .jo .jo-service {grid-template-columns:auto minmax(0,1fr) auto}\n .jo .jo-service span:nth-child(4) {grid-column:1/3;font-size:12px}\n .jo .jo-service .jo-actions {grid-area:2/3}\n .jo .jo-tile {width:42px;height:42px}\n .jo .jo-cover {width:46px}\n .jo .jo-config-tools small {display:none}\n .jo .jo-find {max-width:none}\n .jo.jo-config footer {padding:10px 14px}\n}\n@container organizer (max-width:570px) {\n .jo .jo-full,.jo .jo-tag,.jo .jo-cards small {display:none}\n .jo .jo-signals {font-size:12px;gap:5px 10px;margin-bottom:10px}\n .jo .jo-signals small {font-size:11px}\n .jo .jo-overview {padding:8px 0;min-height:94px;border-radius:13px}\n .jo .jo-cards span {font-size:12px;justify-content:center}\n .jo .jo-cards .jo-icon {display:none}\n .jo .jo-cards button {padding:8px 0;text-align:center;gap:6px}\n .jo .jo-cards b {font-size:22px}\n .jo .jo-task {display:flex;flex-direction:column;align-items:stretch}\n .jo nav {gap:2px;justify-content:space-between;padding:11px 0}\n .jo nav button:not(.jo-form *) {font-size:12px;gap:3px;padding:8px 5px}\n .jo .jo-count {font-size:11px;padding:1px 4px}\n .jo .jo-query {flex-basis:100%}\n .jo .jo-gallery {grid-template-columns:repeat(3,minmax(0,1fr));gap:15px 10px}\n .jo .jo-menu button {gap:4px;font-size:12px}\n .jo .jo-name small,.jo footer small {font-size:11px}\n .jo .jo-name strong {font-size:14px}\n .jo .jo-body {padding:14px}\n .jo .jo-line {gap:5px}\n .jo footer {flex-wrap:wrap}\n .jo .jo-row {gap:7px}\n .jo .jo-name {grid-column:3/5}\n .jo article .jo-meta {grid-area:2/3;max-width:none;min-width:0;font-size:11px}\n .jo article .jo-actions {grid-area:2/4;justify-content:end}\n .jo article .jo-actions button {min-height:32px;font-size:12px;padding:6px 8px}\n}\n@container organizer (max-width:400px) {\n .jo .jo-gallery {grid-template-columns:repeat(2,minmax(0,1fr))}\n .jo .jo-signals small,.jo .jo-menu .jo-icon {display:none}\n .jo .jo-title {font-size:15px;gap:6px}\n .jo .jo-logo {width:30px;height:30px}\n .jo .jo-name .jo-line {flex-wrap:wrap}\n .jo .jo-menu button {padding-inline:2px}\n .jo .jo-count {display:none}\n .jo .jo-signals {gap:14px}\n .jo .jo-title small {font-size:10px;letter-spacing:0}\n}\n@container organizer (max-width:345px) {\n .jo article .jo-actions {grid-area:3/3/4/5}\n .jo article .jo-meta {grid-area:2/3/3/5}\n .jo .jo-title {font-size:14px}\n .jo .jo-logo {width:25px;height:25px}\n .jo .jo-cards span {font-size:11px}\n .jo nav button:not(.jo-form *) {padding-inline:3px}\n}\n")
   // Inline strokes also work when MoviePilot has no MDI webfont installed.
   const paths = {
+    edit:'M14 5l5 5M4 20l5-1 12-12-5-5L4 14z',
+    clock:'M12 7v6l3 2M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',
+    search:'M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0',
     close:'M5 5l14 14M19 5L5 19',
     refresh:'M20 5v6h-6M20 11a8 8 0 1 0-2 7',
     film:'M3 4h18v16H3zM7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4M10 12l2 2 3-4',
@@ -70,9 +73,16 @@ function create(Vue) {
     props:['api','url','alt'],
     setup(p) {
       const src=ref('')
-      let seq=0
+      let seq=0,observer
+      const holder=ref(null), visible=ref(false)
+      onMounted(()=>{
+        if(!window.IntersectionObserver){visible.value=true;return}
+        observer=new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting)){visible.value=true;observer.disconnect()}},{rootMargin:'120px'})
+        observer.observe(holder.value)
+      })
       function clear(){seq++;if(src.value)URL.revokeObjectURL(src.value);src.value=''}
-      watch(()=>p.url,async url=>{
+      watch([()=>p.url,visible],async ([url,show])=>{
+        if(!show)return
         clear()
         const ticket=seq
         try {
@@ -80,13 +90,13 @@ function create(Vue) {
           if(ticket===seq && blob?.size && blob.type.startsWith('image/')) src.value=URL.createObjectURL(blob)
         } catch {}
       },{immediate:true})
-      onUnmounted(clear)
-      return ()=>src.value ? h('img',{src:src.value,alt:p.alt,loading:'lazy'}) : h('span',{class:'jo-fallback'},p.alt)
+      onUnmounted(()=>{observer?.disconnect();clear()})
+      return ()=>h('span',{class:'jo-picture',ref:holder},[src.value ? h('img',{src:src.value,alt:p.alt,loading:'lazy'}) : h('span',{class:'jo-fallback'},p.alt)])
     }
   }
 
   const Page = {
-    props,emits,components:{Style,Picture,Glyph},render:(function(){const { resolveComponent: _resolveComponent, createVNode: _createVNode, toDisplayString: _toDisplayString, createElementVNode: _createElementVNode, createTextVNode: _createTextVNode, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, renderList: _renderList, Fragment: _Fragment, normalizeClass: _normalizeClass, vModelText: _vModelText, withDirectives: _withDirectives, vModelSelect: _vModelSelect, createBlock: _createBlock, vModelCheckbox: _vModelCheckbox, withKeys: _withKeys, withModifiers: _withModifiers } = Vue
+    props,emits,components:{Style,Picture,Glyph},render:(function(){const { resolveComponent: _resolveComponent, createVNode: _createVNode, createElementVNode: _createElementVNode, openBlock: _openBlock, createElementBlock: _createElementBlock, toDisplayString: _toDisplayString, createTextVNode: _createTextVNode, createCommentVNode: _createCommentVNode, normalizeClass: _normalizeClass, renderList: _renderList, Fragment: _Fragment, vModelText: _vModelText, withDirectives: _withDirectives, vModelSelect: _vModelSelect, createBlock: _createBlock, vModelCheckbox: _vModelCheckbox, withKeys: _withKeys, withModifiers: _withModifiers } = Vue
 
 return function render(_ctx, _cache) {
   const _component_Style = _resolveComponent("Style")
@@ -98,26 +108,130 @@ return function render(_ctx, _cache) {
     onKeydown: _withKeys(_withModifiers($event => (!_ctx.submitting && (_ctx.modal=null)), ["stop"]), ["esc"])
   }, [
     _createVNode(_component_Style),
-    _createElementVNode("header", null, [
+    _createElementVNode("header", {
+      inert: !!_ctx.modal
+    }, [
       _createElementVNode("div", { class: "jo-title" }, [
-        _createVNode(_component_Glyph, { name: "film" }),
+        (_openBlock(), _createElementBlock("svg", {
+          xmlns: "http://www.w3.org/2000/svg",
+          viewBox: "0 0 128 128",
+          width: "512",
+          height: "512",
+          fill: "none",
+          "aria-hidden": "true",
+          class: "jo-logo"
+        }, [
+          _createElementVNode("defs", null, [
+            _createElementVNode("linearGradient", {
+              id: "jo-shell",
+              x1: ".1",
+              y1: ".05",
+              x2: ".84",
+              y2: "1"
+            }, [
+              _createElementVNode("stop", { "stop-color": "#217572" }),
+              _createElementVNode("stop", {
+                offset: ".53",
+                "stop-color": "#123d4e"
+              }),
+              _createElementVNode("stop", {
+                offset: "1",
+                "stop-color": "#0d2236"
+              })
+            ]),
+            _createElementVNode("linearGradient", {
+              id: "jo-jade",
+              x1: "0",
+              y1: "0",
+              x2: "1",
+              y2: ".9"
+            }, [
+              _createElementVNode("stop", { "stop-color": "#9effdf" }),
+              _createElementVNode("stop", {
+                offset: "1",
+                "stop-color": "#27c7ac"
+              })
+            ]),
+            _createElementVNode("linearGradient", {
+              id: "jo-ice",
+              x1: ".2",
+              y1: ".1",
+              x2: ".7",
+              y2: "1"
+            }, [
+              _createElementVNode("stop", { "stop-color": "#fff" }),
+              _createElementVNode("stop", {
+                offset: "1",
+                "stop-color": "#d1f6ee"
+              })
+            ])
+          ]),
+          _createElementVNode("rect", {
+            x: "1",
+            y: "1",
+            width: "126",
+            height: "126",
+            rx: "31",
+            fill: "url(#jo-shell)"
+          }),
+          _createElementVNode("rect", {
+            x: "2",
+            y: "2",
+            width: "124",
+            height: "124",
+            rx: "30",
+            stroke: "#afffe5",
+            "stroke-opacity": ".18",
+            "stroke-width": "2"
+          }),
+          _createElementVNode("path", {
+            d: "M21 55h86v37q0 13-13 13H34q-13 0-13-13Z",
+            fill: "#081929",
+            opacity: ".4",
+            transform: "translate(0 4)"
+          }),
+          _createElementVNode("path", {
+            d: "M21 55h86v37q0 13-13 13H34q-13 0-13-13Z",
+            fill: "url(#jo-ice)"
+          }),
+          _createElementVNode("path", {
+            d: "M55 69q0-4 4-2l19 11q4 2 0 4L59 93q-4 2-4-2Z",
+            fill: "#135264"
+          }),
+          _createElementVNode("g", { transform: "translate(21 49) rotate(-13)" }, [
+            _createElementVNode("path", {
+              d: "M0 0v-8q0-9 9-9h67q9 0 9 9v8Z",
+              fill: "url(#jo-jade)"
+            }),
+            _createElementVNode("path", {
+              d: "M13-17h11L34 0H23Zm22 0h11L56 0H45Zm22 0h11L78 0H67Z",
+              fill: "#143e4c"
+            })
+          ]),
+          _createElementVNode("path", {
+            d: "M0-13Q1-2 12 0Q1 2 0 13Q-2 2-12 0Q-2-2 0-13",
+            fill: "#98ffdc",
+            transform: "translate(97 47)"
+          })
+        ])),
         _createElementVNode("div", null, [
           _createTextVNode("番号刮削助手"),
-          _createElementVNode("small", null, "运行概览 · " + _toDisplayString(_ctx.data?.version||'2.1.1'), 1 /* TEXT */)
+          _createElementVNode("small", null, "MoviePilot　/　" + _toDisplayString(_ctx.data?.version||'2.2.0'), 1 /* TEXT */)
         ])
       ]),
       _createElementVNode("div", { class: "jo-actions" }, [
         _createElementVNode("button", {
-          onClick: $event => (_ctx.refresh())
+          onClick: $event => (_ctx.refresh()),
+          "aria-label": "刷新"
         }, [
           _createVNode(_component_Glyph, { name: "refresh" }),
-          _createTextVNode("刷新")
+          _createElementVNode("span", { class: "jo-full" }, "刷新")
         ], 8 /* PROPS */, ["onClick"]),
         (_ctx.show_switch!==false)
           ? (_openBlock(), _createElementBlock("button", {
               key: 0,
               onClick: $event => (_ctx.$emit('switch')),
-              class: "jo-link"
+              class: "jo-primary"
             }, "设置", 8 /* PROPS */, ["onClick"]))
           : _createCommentVNode("v-if", true)
       ]),
@@ -129,8 +243,11 @@ return function render(_ctx, _cache) {
       }, [
         _createVNode(_component_Glyph, { name: "close" })
       ], 8 /* PROPS */, ["onClick"])
-    ]),
-    _createElementVNode("div", { class: "jo-main" }, [
+    ], 8 /* PROPS */, ["inert"]),
+    _createElementVNode("div", {
+      class: "jo-main",
+      inert: !!_ctx.modal
+    }, [
       (_ctx.error)
         ? (_openBlock(), _createElementBlock("p", {
             key: 0,
@@ -149,21 +266,126 @@ return function render(_ctx, _cache) {
                   class: "jo-note warn"
                 }, "插件已关闭，维护任务暂停。"))
               : _createCommentVNode("v-if", true),
-            _createElementVNode("div", { class: "jo-cards" }, [
-              (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.cards, (c) => {
-                return (_openBlock(), _createElementBlock("button", {
-                  key: c[0],
-                  class: _normalizeClass(c[5]),
-                  onClick: $event => (_ctx.go(c[3],c[4]))
+            _createElementVNode("div", { class: "jo-signals" }, [
+              _createElementVNode("span", {
+                class: _normalizeClass({on:_ctx.data.enabled})
+              }, _toDisplayString(_ctx.data.enabled?'插件已开启':'插件已关闭'), 3 /* TEXT, CLASS */),
+              _createElementVNode("span", {
+                class: _normalizeClass({on:_ctx.data.enabled&&_ctx.data.monitor})
+              }, "115 监控" + _toDisplayString(_ctx.data.enabled&&_ctx.data.monitor?'中':'关闭'), 3 /* TEXT, CLASS */),
+              _createElementVNode("small", null, "上次更新　" + _toDisplayString(_ctx.updated), 1 /* TEXT */)
+            ]),
+            _createElementVNode("section", {
+              class: "jo-overview",
+              "aria-label": "入库概览"
+            }, [
+              _createElementVNode("div", { class: "jo-cards" }, [
+                (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.cards, (c) => {
+                  return (_openBlock(), _createElementBlock("button", {
+                    key: c[0],
+                    class: _normalizeClass(c[5]),
+                    onClick: $event => (_ctx.go(c[3],c[4]))
+                  }, [
+                    _createElementVNode("span", null, [
+                      _createVNode(_component_Glyph, {
+                        name: c[6]
+                      }, null, 8 /* PROPS */, ["name"]),
+                      _createTextVNode(_toDisplayString(c[0]), 1 /* TEXT */)
+                    ]),
+                    _createElementVNode("b", null, _toDisplayString(typeof c[1]==='number'?c[1].toLocaleString('zh-CN'):c[1]), 1 /* TEXT */),
+                    _createElementVNode("small", null, _toDisplayString(c[2]), 1 /* TEXT */)
+                  ], 10 /* CLASS, PROPS */, ["onClick"]))
+                }), 128 /* KEYED_FRAGMENT */))
+              ]),
+              (_openBlock(), _createElementBlock("svg", {
+                class: "jo-strip",
+                "aria-hidden": "true",
+                viewBox: "0 0 224 140",
+                fill: "none"
+              }, [
+                _createElementVNode("g", {
+                  transform: "rotate(12 129 70)",
+                  stroke: "#61d3bb",
+                  "stroke-width": "1.6"
                 }, [
-                  _createVNode(_component_Glyph, {
-                    name: c[6]
-                  }, null, 8 /* PROPS */, ["name"]),
-                  _createElementVNode("span", null, _toDisplayString(c[0]), 1 /* TEXT */),
-                  _createElementVNode("b", null, _toDisplayString(c[1]), 1 /* TEXT */),
-                  _createElementVNode("small", null, _toDisplayString(c[2]), 1 /* TEXT */)
-                ], 10 /* CLASS, PROPS */, ["onClick"]))
-              }), 128 /* KEYED_FRAGMENT */))
+                  _createElementVNode("rect", {
+                    x: "81",
+                    y: "24",
+                    width: "118",
+                    height: "84",
+                    rx: "9",
+                    fill: "#225e65"
+                  }),
+                  _createElementVNode("rect", {
+                    x: "88",
+                    y: "31",
+                    width: "104",
+                    height: "70",
+                    rx: "5",
+                    fill: "#154452"
+                  })
+                ]),
+                _createElementVNode("g", { transform: "rotate(-10 101 76)" }, [
+                  _createElementVNode("rect", {
+                    x: "34",
+                    y: "30",
+                    width: "134",
+                    height: "92",
+                    rx: "10",
+                    fill: "#113545",
+                    stroke: "#7de3c4",
+                    "stroke-width": "2"
+                  }),
+                  _createElementVNode("rect", {
+                    x: "41",
+                    y: "43",
+                    width: "120",
+                    height: "66",
+                    rx: "4",
+                    fill: "#28686e"
+                  }),
+                  _createElementVNode("circle", {
+                    cx: "127",
+                    cy: "63",
+                    r: "11",
+                    fill: "#f5ce8d"
+                  }),
+                  _createElementVNode("path", {
+                    d: "M41 93l24-19 16 10 21-22 37 32 22-13v24q0 4-4 4H45q-4 0-4-4Z",
+                    fill: "#46b6a1"
+                  }),
+                  _createElementVNode("path", {
+                    d: "M41 100l30-12 16 5 23-13 13 7 38-12v30q0 4-4 4H45q-4 0-4-4Z",
+                    fill: "#194b54"
+                  }),
+                  _createElementVNode("path", {
+                    d: "M41 103l17-6 23 4 35-9 20 5 25-7v15q0 4-4 4H45q-4 0-4-4Z",
+                    fill: "#103847"
+                  }),
+                  _createElementVNode("path", {
+                    d: "M46 37h112M46 115h112",
+                    stroke: "#8ee7cf",
+                    "stroke-width": "4.5",
+                    "stroke-dasharray": "6 7"
+                  })
+                ]),
+                _createElementVNode("path", {
+                  fill: "#9cffe0",
+                  d: "M40 5q1 14 14 15-13 1-14 15-1-14-14-15Q39 19 40 5Zm146 86q1 11 11 12-10 1-11 12-1-11-11-12 10-1 11-12Z"
+                }),
+                _createElementVNode("circle", {
+                  cx: "18",
+                  cy: "46",
+                  r: "2.5",
+                  fill: "#71debf"
+                }),
+                _createElementVNode("circle", {
+                  cx: "202",
+                  cy: "25",
+                  r: "3",
+                  fill: "#ffe49e"
+                })
+              ]))
             ]),
             (_ctx.bo.total_items)
               ? (_openBlock(), _createElementBlock("div", {
@@ -210,13 +432,25 @@ return function render(_ctx, _cache) {
             (_ctx.data.manual.running || _ctx.data.retranslate.running)
               ? (_openBlock(), _createElementBlock("div", {
                   key: 3,
-                  class: "jo-note"
+                  class: "jo-note jo-work"
                 }, [
                   (_ctx.data.manual.running)
-                    ? (_openBlock(), _createElementBlock("span", { key: 0 }, "手动整理　" + _toDisplayString(_ctx.data.manual.done) + " / " + _toDisplayString(_ctx.data.manual.total) + "　" + _toDisplayString(_ctx.data.manual.current), 1 /* TEXT */))
+                    ? (_openBlock(), _createElementBlock("span", { key: 0 }, [
+                        _createTextVNode("手动整理　" + _toDisplayString(_ctx.data.manual.done) + " / " + _toDisplayString(_ctx.data.manual.total) + "　" + _toDisplayString(_ctx.data.manual.current), 1 /* TEXT */),
+                        _createElementVNode("progress", {
+                          max: _ctx.data.manual.total||1,
+                          value: _ctx.data.manual.done
+                        }, null, 8 /* PROPS */, ["max", "value"])
+                      ]))
                     : _createCommentVNode("v-if", true),
                   (_ctx.data.retranslate.running)
-                    ? (_openBlock(), _createElementBlock("span", { key: 1 }, "批量重译　" + _toDisplayString(_ctx.data.retranslate.done) + " / " + _toDisplayString(_ctx.data.retranslate.total), 1 /* TEXT */))
+                    ? (_openBlock(), _createElementBlock("span", { key: 1 }, [
+                        _createTextVNode("批量重译　" + _toDisplayString(_ctx.data.retranslate.done) + " / " + _toDisplayString(_ctx.data.retranslate.total), 1 /* TEXT */),
+                        _createElementVNode("progress", {
+                          max: _ctx.data.retranslate.total||1,
+                          value: _ctx.data.retranslate.done
+                        }, null, 8 /* PROPS */, ["max", "value"])
+                      ]))
                     : _createCommentVNode("v-if", true)
                 ]))
               : _createCommentVNode("v-if", true),
@@ -228,18 +462,22 @@ return function render(_ctx, _cache) {
                 }, _toDisplayString(_ctx.busy?'任务执行中，完成后自动更新':_ctx.tasks.error||_ctx.tasks.message), 1 /* TEXT */))
               : _createCommentVNode("v-if", true),
             _createElementVNode("section", { class: "jo-panel" }, [
-              _createElementVNode("nav", null, [
+              _createElementVNode("nav", { "aria-label": "刮削记录与服务" }, [
                 (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.tabs, (t) => {
                   return (_openBlock(), _createElementBlock("button", {
+                    "aria-pressed": _ctx.section===t[0],
                     key: t[0],
                     class: _normalizeClass({active:_ctx.section===t[0]}),
                     onClick: $event => (_ctx.go(t[0]))
                   }, [
                     _createTextVNode(_toDisplayString(t[1]), 1 /* TEXT */),
-                    (t[0]==='issues')
-                      ? (_openBlock(), _createElementBlock("span", { key: 0 }, _toDisplayString(_ctx.data.issue_total), 1 /* TEXT */))
+                    (t[0]==='issues'&&_ctx.data.issue_total)
+                      ? (_openBlock(), _createElementBlock("span", {
+                          key: 0,
+                          class: "jo-count"
+                        }, _toDisplayString(_ctx.data.issue_total), 1 /* TEXT */))
                       : _createCommentVNode("v-if", true)
-                  ], 10 /* CLASS, PROPS */, ["onClick"]))
+                  ], 10 /* CLASS, PROPS */, ["aria-pressed", "onClick"]))
                 }), 128 /* KEYED_FRAGMENT */))
               ]),
               (['issues','history'].includes(_ctx.section))
@@ -369,96 +607,133 @@ return function render(_ctx, _cache) {
                                 ]))
                               }), 128 /* KEYED_FRAGMENT */))
                             ]))
-                          : (_openBlock(), _createElementBlock(_Fragment, { key: 4 }, [
-                              _createElementVNode("div", { class: "jo-row jo-head" }, [
-                                _createElementVNode("span", null, "文件 / 来源"),
-                                _createElementVNode("span", null, "状态"),
-                                _createElementVNode("span", null, _toDisplayString(_ctx.section==='issues'?'下一步':'附件 / 版本'), 1 /* TEXT */),
-                                _createElementVNode("span", null, "操作")
-                              ]),
-                              (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.rows, (r) => {
-                                return (_openBlock(), _createElementBlock("div", {
-                                  class: "jo-row",
-                                  key: _ctx.section+r.id
-                                }, [
-                                  _createElementVNode("div", { class: "jo-name" }, [
-                                    (_ctx.eligible.includes(r))
-                                      ? _withDirectives((_openBlock(), _createElementBlock("input", {
-                                          key: 0,
-                                          type: "checkbox",
-                                          "onUpdate:modelValue": $event => ((_ctx.chosen) = $event),
-                                          value: r.id,
-                                          "aria-label": '选择记录 '+r.id
-                                        }, null, 8 /* PROPS */, ["onUpdate:modelValue", "value", "aria-label"])), [
-                                          [_vModelCheckbox, _ctx.chosen]
-                                        ])
-                                      : _createCommentVNode("v-if", true),
-                                    _createElementVNode("div", null, [
-                                      _createElementVNode("strong", null, _toDisplayString(r.src?_ctx.short(r.src):r.number), 1 /* TEXT */),
-                                      _createElementVNode("small", null, _toDisplayString(r.src?'115 转存 · 尝试 '+r.attempts+' 次':r.title||r.entry_type), 1 /* TEXT */)
+                          : (_openBlock(true), _createElementBlock(_Fragment, { key: 4 }, _renderList(_ctx.rows, (r) => {
+                              return (_openBlock(), _createElementBlock("article", {
+                                class: _normalizeClass(["jo-row", {selected:_ctx.chosen.includes(r.id)}]),
+                                key: _ctx.section+r.id
+                              }, [
+                                (_ctx.eligible.includes(r))
+                                  ? _withDirectives((_openBlock(), _createElementBlock("input", {
+                                      key: 0,
+                                      type: "checkbox",
+                                      "onUpdate:modelValue": $event => ((_ctx.chosen) = $event),
+                                      value: r.id,
+                                      "aria-label": '选择记录 '+r.id
+                                    }, null, 8 /* PROPS */, ["onUpdate:modelValue", "value", "aria-label"])), [
+                                      [_vModelCheckbox, _ctx.chosen]
                                     ])
-                                  ]),
-                                  (_ctx.section==='issues')
-                                    ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
-                                        _createElementVNode("span", null, [
+                                  : (_openBlock(), _createElementBlock("div", {
+                                      key: 1,
+                                      class: "jo-spacer"
+                                    })),
+                                (_ctx.section==='issues')
+                                  ? (_openBlock(), _createElementBlock(_Fragment, { key: 2 }, [
+                                      _createElementVNode("div", {
+                                        class: _normalizeClass(["jo-tile", {warn:r.retry_at<0}])
+                                      }, [
+                                        _createVNode(_component_Glyph, {
+                                          name: r.reason==='network'?'pulse':r.reason==='number'?'edit':'pending'
+                                        }, null, 8 /* PROPS */, ["name"])
+                                      ], 2 /* CLASS */),
+                                      _createElementVNode("div", { class: "jo-name" }, [
+                                        _createElementVNode("div", { class: "jo-line" }, [
+                                          _createElementVNode("strong", {
+                                            title: _ctx.short(r.src)
+                                          }, _toDisplayString(_ctx.short(r.src)), 9 /* TEXT, PROPS */, ["title"]),
                                           _createElementVNode("em", {
                                             class: _normalizeClass(r.retry_at===0?'ok':r.retry_at<0?'warn':'')
                                           }, _toDisplayString(r.retry_at===0?'已安排重试':r.label), 3 /* TEXT, CLASS */)
                                         ]),
-                                        _createElementVNode("div", null, [
-                                          _createTextVNode(_toDisplayString(_ctx.when(r.retry_at)), 1 /* TEXT */),
+                                        _createElementVNode("small", null, [
+                                          _createTextVNode("115 转存 · 已尝试 " + _toDisplayString(r.attempts) + " 次", 1 /* TEXT */),
                                           (r.corrected)
-                                            ? (_openBlock(), _createElementBlock("small", { key: 0 }, _toDisplayString(r.corrected), 1 /* TEXT */))
+                                            ? (_openBlock(), _createElementBlock("span", { key: 0 }, " · " + _toDisplayString(r.corrected), 1 /* TEXT */))
                                             : _createCommentVNode("v-if", true)
-                                        ]),
-                                        _createElementVNode("div", { class: "jo-actions" }, [
-                                          _createElementVNode("button", {
-                                            onClick: $event => (_ctx.open('detail',[r]))
-                                          }, _toDisplayString(r.retry_at<0&&r.reason!=='number'?'核对文件':'详情'), 9 /* TEXT, PROPS */, ["onClick"]),
-                                          (_ctx.canRetry(r))
-                                            ? (_openBlock(), _createElementBlock("button", {
-                                                key: 0,
-                                                class: "jo-link",
-                                                disabled: _ctx.busy,
-                                                onClick: $event => (_ctx.open('retry',[r]))
-                                              }, "重试", 8 /* PROPS */, ["disabled", "onClick"]))
-                                            : (r.reason==='number'&&r.retry_at!==0)
-                                              ? (_openBlock(), _createElementBlock("button", {
-                                                  key: 1,
-                                                  class: "jo-link",
-                                                  onClick: $event => (_ctx.open('correct',[r]))
-                                                }, "改番号", 8 /* PROPS */, ["onClick"]))
-                                              : _createCommentVNode("v-if", true)
                                         ])
-                                      ], 64 /* STABLE_FRAGMENT */))
-                                    : (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [
-                                        _createElementVNode("span", null, [
+                                      ]),
+                                      _createElementVNode("div", { class: "jo-meta" }, [
+                                        _createVNode(_component_Glyph, { name: "clock" }),
+                                        _createTextVNode(_toDisplayString(_ctx.when(r.retry_at)), 1 /* TEXT */)
+                                      ]),
+                                      _createElementVNode("div", { class: "jo-actions" }, [
+                                        _createElementVNode("button", {
+                                          onClick: $event => (_ctx.open('detail',[r]))
+                                        }, _toDisplayString(r.retry_at<0&&r.reason!=='number'?'核对文件':'详情'), 9 /* TEXT, PROPS */, ["onClick"]),
+                                        (_ctx.canRetry(r))
+                                          ? (_openBlock(), _createElementBlock("button", {
+                                              key: 0,
+                                              class: "jo-link",
+                                              disabled: _ctx.busy,
+                                              onClick: $event => (_ctx.open('retry',[r]))
+                                            }, "重试", 8 /* PROPS */, ["disabled", "onClick"]))
+                                          : (r.reason==='number'&&r.retry_at!==0)
+                                            ? (_openBlock(), _createElementBlock("button", {
+                                                key: 1,
+                                                class: "jo-link",
+                                                onClick: $event => (_ctx.open('correct',[r]))
+                                              }, "改番号", 8 /* PROPS */, ["onClick"]))
+                                            : _createCommentVNode("v-if", true)
+                                      ])
+                                    ], 64 /* STABLE_FRAGMENT */))
+                                  : (_openBlock(), _createElementBlock(_Fragment, { key: 3 }, [
+                                      (r.status==='成功')
+                                        ? (_openBlock(), _createElementBlock("button", {
+                                            key: 0,
+                                            class: "jo-cover",
+                                            onClick: $event => (_ctx.open('detail',[r])),
+                                            "aria-label": '查看 '+r.number
+                                          }, [
+                                            _createVNode(_component_Picture, {
+                                              api: _ctx.api,
+                                              url: _ctx.root+'poster?history_id='+r.id+'&v='+(r.checked_at||0),
+                                              alt: r.number
+                                            }, null, 8 /* PROPS */, ["api", "url", "alt"])
+                                          ], 8 /* PROPS */, ["onClick", "aria-label"]))
+                                        : (_openBlock(), _createElementBlock("div", {
+                                            key: 1,
+                                            class: "jo-tile"
+                                          }, [
+                                            _createVNode(_component_Glyph, { name: "film" })
+                                          ])),
+                                      _createElementVNode("div", { class: "jo-name" }, [
+                                        _createElementVNode("div", { class: "jo-line" }, [
+                                          _createElementVNode("strong", null, _toDisplayString(r.number||_ctx.short(r.src_path)), 1 /* TEXT */),
                                           _createElementVNode("em", {
                                             class: _normalizeClass(r.status==='成功'?'ok':'warn')
                                           }, _toDisplayString(r.status), 3 /* TEXT, CLASS */),
-                                          _createElementVNode("small", null, _toDisplayString(r.created_at), 1 /* TEXT */)
+                                          _createElementVNode("span", { class: "jo-tag" }, _toDisplayString([r.quality,r.badges].filter(Boolean).join(' · ')), 1 /* TEXT */)
                                         ]),
-                                        _createElementVNode("div", null, [
-                                          _createTextVNode(_toDisplayString(r.check?.video===false?'视频缺失':r.checked_at?(_ctx.missing(r.check)?'缺 '+_ctx.missing(r.check):'附件齐全'):'未检查'), 1 /* TEXT */),
-                                          _createElementVNode("small", null, _toDisplayString([r.quality,r.badges,r.subtitle_source].filter(Boolean).join(' · ')), 1 /* TEXT */)
-                                        ]),
-                                        _createElementVNode("div", { class: "jo-actions" }, [
-                                          _createElementVNode("button", {
-                                            onClick: $event => (_ctx.open('detail',[r]))
-                                          }, "详情", 8 /* PROPS */, ["onClick"]),
-                                          (r.status==='成功')
-                                            ? (_openBlock(), _createElementBlock("button", {
-                                                key: 0,
-                                                class: "jo-link",
-                                                disabled: _ctx.busy,
-                                                onClick: $event => (_ctx.open(r.check.subtitle===false?'subtitle':'repair',[r]))
-                                              }, _toDisplayString(r.check.subtitle===false?'补字幕':'补缺'), 9 /* TEXT, PROPS */, ["disabled", "onClick"]))
-                                            : _createCommentVNode("v-if", true)
-                                        ])
-                                      ], 64 /* STABLE_FRAGMENT */))
-                                ]))
-                              }), 128 /* KEYED_FRAGMENT */))
-                            ], 64 /* STABLE_FRAGMENT */)),
+                                        (r.title)
+                                          ? (_openBlock(), _createElementBlock("div", {
+                                              key: 0,
+                                              class: "jo-caption",
+                                              title: r.title
+                                            }, _toDisplayString(r.title), 9 /* TEXT, PROPS */, ["title"]))
+                                          : _createCommentVNode("v-if", true),
+                                        _createElementVNode("small", null, _toDisplayString([r.created_at,r.entry_type,r.subtitle_source].filter(Boolean).join(' · ')), 1 /* TEXT */)
+                                      ]),
+                                      _createElementVNode("div", {
+                                        class: _normalizeClass(["jo-meta", {missing:r.checked_at&&(_ctx.missing(r.check)||r.check?.video===false)}])
+                                      }, [
+                                        _createVNode(_component_Glyph, { name: "folder" }),
+                                        _createTextVNode(_toDisplayString(r.check?.video===false?'视频缺失':r.checked_at?(_ctx.missing(r.check)?'缺 '+_ctx.missing(r.check):'附件齐全'):'附件未检查'), 1 /* TEXT */)
+                                      ], 2 /* CLASS */),
+                                      _createElementVNode("div", { class: "jo-actions" }, [
+                                        _createElementVNode("button", {
+                                          onClick: $event => (_ctx.open('detail',[r]))
+                                        }, "详情", 8 /* PROPS */, ["onClick"]),
+                                        (r.status==='成功')
+                                          ? (_openBlock(), _createElementBlock("button", {
+                                              key: 0,
+                                              class: "jo-link",
+                                              disabled: _ctx.busy,
+                                              onClick: $event => (_ctx.open(r.check.subtitle===false?'subtitle':'repair',[r]))
+                                            }, _toDisplayString(r.check.subtitle===false?'补字幕':'补缺'), 9 /* TEXT, PROPS */, ["disabled", "onClick"]))
+                                          : _createCommentVNode("v-if", true)
+                                      ])
+                                    ], 64 /* STABLE_FRAGMENT */))
+                              ], 2 /* CLASS */))
+                            }), 128 /* KEYED_FRAGMENT */)),
                     _createElementVNode("footer", null, [
                       _createElementVNode("small", null, "共 " + _toDisplayString(_ctx.total) + " 条 · 第 " + _toDisplayString(_ctx.page) + " / " + _toDisplayString(Math.max(1,Math.ceil(_ctx.total/12))) + " 页", 1 /* TEXT */),
                       _createElementVNode("div", { class: "jo-actions" }, [
@@ -524,9 +799,14 @@ return function render(_ctx, _cache) {
                       : _createCommentVNode("v-if", true),
                     (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.filteredServices, (s) => {
                       return (_openBlock(), _createElementBlock("div", {
-                        class: "jo-row",
+                        class: "jo-row jo-service",
                         key: s.name
                       }, [
+                        _createElementVNode("div", { class: "jo-tile" }, [
+                          _createVNode(_component_Glyph, {
+                            name: s.probe==='ai'?'translate':s.probe==='115'?'folder':'pulse'
+                          }, null, 8 /* PROPS */, ["name"])
+                        ]),
                         _createElementVNode("strong", null, _toDisplayString(s.name), 1 /* TEXT */),
                         _createElementVNode("span", null, [
                           _createElementVNode("em", {
@@ -594,7 +874,7 @@ return function render(_ctx, _cache) {
             ])
           ], 64 /* STABLE_FRAGMENT */))
         : _createCommentVNode("v-if", true)
-    ]),
+    ], 8 /* PROPS */, ["inert"]),
     (_ctx.modal)
       ? (_openBlock(), _createElementBlock("div", {
           key: 0,
@@ -604,10 +884,11 @@ return function render(_ctx, _cache) {
           _createElementVNode("div", {
             class: "jo-modal",
             role: "dialog",
-            "aria-modal": "true"
+            "aria-modal": "true",
+            "aria-labelledby": "jo-dialog-title"
           }, [
             _createElementVNode("div", { class: "jo-tools" }, [
-              _createElementVNode("strong", null, _toDisplayString(_ctx.actions[_ctx.modal.action]||(_ctx.modal.action==='offline'?'115 离线断点':'记录详情')), 1 /* TEXT */),
+              _createElementVNode("strong", { id: "jo-dialog-title" }, _toDisplayString(_ctx.actions[_ctx.modal.action]||(_ctx.modal.action==='offline'?'115 离线断点':'记录详情')), 1 /* TEXT */),
               _createElementVNode("button", {
                 class: "jo-close",
                 "aria-label": "关闭详情",
@@ -668,14 +949,26 @@ return function render(_ctx, _cache) {
                   : (_ctx.modal.action==='detail')
                     ? (_openBlock(true), _createElementBlock(_Fragment, { key: 2 }, _renderList(_ctx.modal.items, (r) => {
                         return (_openBlock(), _createElementBlock("div", null, [
+                          (r.status==='成功')
+                            ? (_openBlock(), _createElementBlock("div", {
+                                key: 0,
+                                class: "jo-detail-cover"
+                              }, [
+                                _createVNode(_component_Picture, {
+                                  api: _ctx.api,
+                                  url: _ctx.root+'poster?history_id='+r.id+'&v='+(r.checked_at||0),
+                                  alt: r.number
+                                }, null, 8 /* PROPS */, ["api", "url", "alt"])
+                              ]))
+                            : _createCommentVNode("v-if", true),
                           _createElementVNode("b", null, _toDisplayString(r.number||_ctx.short(r.src)), 1 /* TEXT */),
                           _createTextVNode(" · " + _toDisplayString(r.label||r.status), 1 /* TEXT */),
                           _createElementVNode("p", null, _toDisplayString(r.title||r.message), 1 /* TEXT */),
                           (r.title&&r.message)
-                            ? (_openBlock(), _createElementBlock("p", { key: 0 }, _toDisplayString(r.message), 1 /* TEXT */))
+                            ? (_openBlock(), _createElementBlock("p", { key: 1 }, _toDisplayString(r.message), 1 /* TEXT */))
                             : _createCommentVNode("v-if", true),
                           (r.reason)
-                            ? (_openBlock(), _createElementBlock("p", { key: 1 }, [
+                            ? (_openBlock(), _createElementBlock("p", { key: 2 }, [
                                 _createTextVNode(_toDisplayString(_ctx.hints[r.reason]), 1 /* TEXT */),
                                 (r.corrected)
                                   ? (_openBlock(), _createElementBlock("small", { key: 0 }, "指定番号　" + _toDisplayString(r.corrected), 1 /* TEXT */))
@@ -691,7 +984,7 @@ return function render(_ctx, _cache) {
                           ]),
                           (r.src&&r.retry_at!==0)
                             ? (_openBlock(), _createElementBlock("div", {
-                                key: 2,
+                                key: 3,
                                 class: "jo-actions"
                               }, [
                                 (_ctx.canRetry(r)||r.reason==='number')
@@ -716,7 +1009,7 @@ return function render(_ctx, _cache) {
                               ]))
                             : _createCommentVNode("v-if", true),
                           (r.status==='成功')
-                            ? (_openBlock(), _createElementBlock(_Fragment, { key: 3 }, [
+                            ? (_openBlock(), _createElementBlock(_Fragment, { key: 4 }, [
                                 _createElementVNode("p", null, _toDisplayString(r.checked_at?_ctx.reportLine(r.check):'尚未检查附件') + "　" + _toDisplayString(r.check.size?(r.check.size/1073741824).toFixed(2)+' GB':''), 1 /* TEXT */),
                                 _createElementVNode("div", { class: "jo-actions" }, [
                                   (_openBlock(), _createElementBlock(_Fragment, null, _renderList(['audit','subtitle','repair','rescrape','translate','poster'], (a) => {
@@ -779,11 +1072,11 @@ return function render(_ctx, _cache) {
   ], 40 /* PROPS, NEED_HYDRATION */, ["onKeydown"]))
 }})(),
     setup(p,{emit}) {
-      emit('layout',{maxWidth:'76rem'})
+      emit('layout',{maxWidth:'72rem'})
       const api=p.api, data=ref(null), page=ref(1), total=ref(0), rows=ref([])
       const section=ref('issues'), state=ref(''), query=ref(''), posters=ref(false)
       const chosen=ref([]), modal=ref(null), number=ref(''), loading=ref(false), error=ref(''), submitting=ref(false)
-      const notice=ref('')
+      const notice=ref(''),updated=ref('—')
       const tabs=[['issues','待处理'],['history','入库记录'],['services','服务状态'],['report','维护结果']]
       const filters=computed(()=>section.value==='issues'?
         [['','全部状态'],['number','需改番号'],['no_meta','未找到资料'],['network','来源异常'],['review','需复核'],['scheduled','已安排']]:
@@ -827,10 +1120,10 @@ return function render(_ctx, _cache) {
       const cards=computed(()=>{
         const d=data.value
         return d?[
-          ['今日入库',d.stats.today_ok,'累计成功 '+d.stats.total_ok+' 条','history','today','ok','film'],
-          ['待处理',d.issue_total,'115 失败与人工复核','issues','','warn','pending'],
+          ['今日入库',d.stats.today_ok,'累计 '+d.stats.total_ok.toLocaleString('zh-CN')+' 部','history','today','ok','film'],
+          ['待处理',d.issue_total,'重试与人工复核','issues','','warn','pending'],
           ['附件缺失',d.checked?d.missing:'—',d.checked?'已检查 '+d.checked+' 条':'尚未检查','history','missing','blue','folder'],
-          ['服务冷却',services.value.filter(s=>s.state==='冷却中').length,'查看来源与连接状态','services','','blue','pulse']
+          ['服务冷却',services.value.filter(s=>s.state==='冷却中').length,'共 '+services.value.length+' 项服务','services','cooling','blue','pulse']
         ]:[]
       })
       const tasks=computed(()=>data.value?.report||{})
@@ -859,7 +1152,7 @@ return function render(_ctx, _cache) {
         clearTimeout(debounce)
         section.value=tab;state.value=filter;page.value=1;query.value='';rows.value=[];total.value=0;loadRows()
       }
-      function search(ms=0){clearTimeout(debounce);page.value=1;debounce=setTimeout(loadRows,ms)}
+      function search(ms=0){clearTimeout(debounce);++seq;chosen.value=[];loading.value=true;page.value=1;debounce=setTimeout(loadRows,ms)}
       function next(n){page.value+=n;loadRows()}
       let request=0
       async function refresh(full=true) {
@@ -871,13 +1164,19 @@ return function render(_ctx, _cache) {
           const finished=data.value?.busy&&!info.busy
           if(data.value?.offline?.cancelling && !info.offline.cancelling)
             notice.value=info.offline.queue_id===data.value.offline.queue_id?'任务已停止，归档失败，请重新取消':'已取消离线任务，队列和断点已备份'
-          data.value=info;error.value=''
+          data.value=info;error.value='';updated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})
           if(full||finished)await loadRows()
           if(!closed&&token===request&&(info.busy||info.manual?.running||info.offline.cancelling||info.offline.running||info.retranslate?.running))
             timer=setTimeout(()=>refresh(false),(info.busy||info.offline.cancelling)?1500:8000)
         } catch {error.value='读取插件状态失败，请刷新重试'}
       }
+      let priorFocus
+      watch(modal,dialog=>Vue.nextTick(()=>{
+        if(dialog)document.querySelector('.jo .jo-modal input,.jo .jo-modal button')?.focus()
+        else if(priorFocus?.isConnected)priorFocus.focus()
+      }))
       function open(action,items=[],before=0){
+        if(!modal.value)priorFocus=document.activeElement
         number.value=items[0]?.corrected||''
         modal.value={action,items,before,row:items[0],offline:bo.value}
       }
@@ -919,7 +1218,7 @@ return function render(_ctx, _cache) {
       onUnmounted(()=>{closed=true;clearTimeout(timer);clearTimeout(debounce)})
       return {data,section,query,state,posters,chosen,loading,busy,modal,number,error,submitting,tabs,filters,actions,details,
         cards,hints,filteredServices,bo,rows,checked,eligible,canRetry,reportLine,missing,tasks,when,short,page,total,
-        refresh,go,search,next,open,submit,all,root,notice,cancelOffline,...testTools(api)}
+        refresh,go,search,next,open,submit,all,root,notice,updated,cancelOffline,...testTools(api)}
     }
   }
     const preview = (model, sample) => (() => { try { const s = sample; const m = model || {}; const san = (v, mx=80) => {   let x = String(v || '').replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').replace(/^[ .]+|[ .]+$/g, '');   if (mx > 0 && x.length > mx) x = x.slice(0, mx).replace(/^[ .]+|[ .]+$/g, '');   return x; }; const unk = san(m.unknown_actor || '佚名', 40) || '佚名'; const mlbl = san(m.multi_actor_label || '多人合演', 40) || '多人合演'; const rawThr = m.multi_actor_threshold; const parsedThr = parseInt(rawThr, 10); const thr = (rawThr === undefined || rawThr === null || rawThr === '' || Number.isNaN(parsedThr)) ? 3 : Math.max(0, parsedThr); const names = []; for (const a of s.actors) { const nm = san(a, 60); if (nm && !names.includes(nm)) names.push(nm); } const actor = !names.length ? unk : (thr > 0 && names.length > thr ? mlbl : names[0]); const actors = !names.length ? unk : (san(names.slice(0, 3).join(', '), 80) || names[0]); const ps = m.preserve_suffix !== false; const stemRaw = ps ? (s.num + s.suf) : s.num; const sufRaw = ps ? s.suf : ''; const ctx = {   number: san(s.num, 50) || s.num,   stem: san(stemRaw, 80) || s.num,   suffix: san(sufRaw, 40),   part: '',   actor: actor,   actors: actors,   title: san(s.title, 80) || s.num,   original_title: san(s.orig, 80) || s.num,   year: san(s.year || '未知年份', 10),   date: san(s.date || '未知日期', 20),   studio: san(s.studio || '未知厂商', 50) || '未知厂商',   maker: san(s.studio || '未知厂商', 50) || '未知厂商',   label: san(s.label || '未知厂牌', 50),   series: san(s.series || '无系列', 50),   brand: san(s.brand || s.studio || '其他', 50) }; const exp = (tpl, isDir) => {   const raw = String(tpl || '').trim();   if (!raw) return isDir ? ctx.number : ctx.stem;   const out = raw.replace(/\{([a-z_]+)\}/g, (_, k) => ctx[k] !== undefined ? ctx[k] : '');   if (isDir) {     const segs = out.replace(/\\/g, '/').split('/').map(p => san(p, 100)).filter(p => p && p !== '.' && p !== '..');     return segs.length ? segs.join('/') : ctx.number;   }   const cf = san(out, 120);   return (cf && cf !== '.' && cf !== '..') ? cf : ctx.stem; }; let base = '/' + String(m.target_115_root || '/媒体库/小姐姐/岛国AV/有码').trim().replace(/^\/+|\/+$/g, ''); const rules = String(m.routing_rules || '').split(/\r?\n/); const alias = { '流出': 'leak', '无码': 'uncensored', '無碼': 'uncensored', '破解': 'cracked', '中字': 'chinese', 'sub': 'chinese', '素人': 'amateur', '国产': 'domestic', '國產': 'domestic' }; for (const ln of rules) {   const l = ln.trim();   if (!l || l.startsWith('#')) continue;   const sp = l.includes('=>') ? l.split('=>') : (l.includes('=') ? l.split('=') : null);   if (!sp || sp.length < 2) continue;   const cTokens = sp[0].trim().toLowerCase().replace(/,/g, '|').split('|').map(x => alias[x.trim()] || x.trim()).filter(Boolean);   if (cTokens.some(t => s.conds.includes(t))) {     const tgt = sp.slice(1).join('=').trim().replace(/\{([a-z_]+)\}/g, (_, k) => ctx[k] !== undefined ? ctx[k] : '');     const bSegs = tgt.split('/').map(p => san(p, 80)).filter(p => p && p !== '.' && p !== '..');     if (bSegs.length) base = '/' + bSegs.join('/');     break;   } } const relFolder = exp(m.folder_template || '{number}', true); const fileStem = exp(m.file_template || '{stem}', false); if (s.sidecars) return fileStem + '.nfo  |  ' + fileStem + '-poster.jpg  |  ' + fileStem + '-fanart.jpg  |  ' + fileStem + '.chs.srt'; return base + '/' + relFolder + '/' + fileStem + '.mp4'; } catch (e) { return '预览计算异常: ' + e.message; } })()
@@ -943,7 +1242,7 @@ return function render(_ctx, _cache) {
   }
   const flatten = nodes => (nodes||[]).flatMap(n=>[n,...flatten(n.content)])
   const Config={
-    props,emits,components:{Style,Picture,Glyph},render:(function(){const { resolveComponent: _resolveComponent, createVNode: _createVNode, toDisplayString: _toDisplayString, createElementVNode: _createElementVNode, createTextVNode: _createTextVNode, normalizeClass: _normalizeClass, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, renderList: _renderList, Fragment: _Fragment, resolveDynamicComponent: _resolveDynamicComponent, createBlock: _createBlock } = Vue
+    props,emits,components:{Style,Picture,Glyph},render:(function(){const { resolveComponent: _resolveComponent, createVNode: _createVNode, createElementVNode: _createElementVNode, openBlock: _openBlock, createElementBlock: _createElementBlock, toDisplayString: _toDisplayString, createTextVNode: _createTextVNode, normalizeClass: _normalizeClass, createCommentVNode: _createCommentVNode, vModelText: _vModelText, withModifiers: _withModifiers, withKeys: _withKeys, withDirectives: _withDirectives, renderList: _renderList, Fragment: _Fragment, vShow: _vShow, resolveDynamicComponent: _resolveDynamicComponent, createBlock: _createBlock } = Vue
 
 return function render(_ctx, _cache) {
   const _component_Style = _resolveComponent("Style")
@@ -953,10 +1252,111 @@ return function render(_ctx, _cache) {
     _createVNode(_component_Style),
     _createElementVNode("header", null, [
       _createElementVNode("div", { class: "jo-title" }, [
-        _createVNode(_component_Glyph, { name: "tune" }),
+        (_openBlock(), _createElementBlock("svg", {
+          xmlns: "http://www.w3.org/2000/svg",
+          viewBox: "0 0 128 128",
+          width: "512",
+          height: "512",
+          fill: "none",
+          "aria-hidden": "true",
+          class: "jo-logo"
+        }, [
+          _createElementVNode("defs", null, [
+            _createElementVNode("linearGradient", {
+              id: "jo-shell",
+              x1: ".1",
+              y1: ".05",
+              x2: ".84",
+              y2: "1"
+            }, [
+              _createElementVNode("stop", { "stop-color": "#217572" }),
+              _createElementVNode("stop", {
+                offset: ".53",
+                "stop-color": "#123d4e"
+              }),
+              _createElementVNode("stop", {
+                offset: "1",
+                "stop-color": "#0d2236"
+              })
+            ]),
+            _createElementVNode("linearGradient", {
+              id: "jo-jade",
+              x1: "0",
+              y1: "0",
+              x2: "1",
+              y2: ".9"
+            }, [
+              _createElementVNode("stop", { "stop-color": "#9effdf" }),
+              _createElementVNode("stop", {
+                offset: "1",
+                "stop-color": "#27c7ac"
+              })
+            ]),
+            _createElementVNode("linearGradient", {
+              id: "jo-ice",
+              x1: ".2",
+              y1: ".1",
+              x2: ".7",
+              y2: "1"
+            }, [
+              _createElementVNode("stop", { "stop-color": "#fff" }),
+              _createElementVNode("stop", {
+                offset: "1",
+                "stop-color": "#d1f6ee"
+              })
+            ])
+          ]),
+          _createElementVNode("rect", {
+            x: "1",
+            y: "1",
+            width: "126",
+            height: "126",
+            rx: "31",
+            fill: "url(#jo-shell)"
+          }),
+          _createElementVNode("rect", {
+            x: "2",
+            y: "2",
+            width: "124",
+            height: "124",
+            rx: "30",
+            stroke: "#afffe5",
+            "stroke-opacity": ".18",
+            "stroke-width": "2"
+          }),
+          _createElementVNode("path", {
+            d: "M21 55h86v37q0 13-13 13H34q-13 0-13-13Z",
+            fill: "#081929",
+            opacity: ".4",
+            transform: "translate(0 4)"
+          }),
+          _createElementVNode("path", {
+            d: "M21 55h86v37q0 13-13 13H34q-13 0-13-13Z",
+            fill: "url(#jo-ice)"
+          }),
+          _createElementVNode("path", {
+            d: "M55 69q0-4 4-2l19 11q4 2 0 4L59 93q-4 2-4-2Z",
+            fill: "#135264"
+          }),
+          _createElementVNode("g", { transform: "translate(21 49) rotate(-13)" }, [
+            _createElementVNode("path", {
+              d: "M0 0v-8q0-9 9-9h67q9 0 9 9v8Z",
+              fill: "url(#jo-jade)"
+            }),
+            _createElementVNode("path", {
+              d: "M13-17h11L34 0H23Zm22 0h11L56 0H45Zm22 0h11L78 0H67Z",
+              fill: "#143e4c"
+            })
+          ]),
+          _createElementVNode("path", {
+            d: "M0-13Q1-2 12 0Q1 2 0 13Q-2 2-12 0Q-2-2 0-13",
+            fill: "#98ffdc",
+            transform: "translate(97 47)"
+          })
+        ])),
         _createElementVNode("div", null, [
-          _createTextVNode("番号刮削助手"),
-          _createElementVNode("small", null, "插件设置 · " + _toDisplayString(_ctx.model.enabled?'已开启':'已关闭'), 1 /* TEXT */)
+          _createTextVNode("刮削设置"),
+          _createElementVNode("small", null, "番号刮削助手 · " + _toDisplayString(_ctx.model.enabled?'已开启':'已关闭'), 1 /* TEXT */)
         ])
       ]),
       _createElementVNode("div", { class: "jo-actions" }, [
@@ -980,7 +1380,10 @@ return function render(_ctx, _cache) {
         _createVNode(_component_Glyph, { name: "close" })
       ], 8 /* PROPS */, ["onClick"])
     ]),
-    _createElementVNode("div", { class: "jo-main" }, [
+    _createElementVNode("div", {
+      class: "jo-main",
+      ref: "main"
+    }, [
       (_ctx.loading)
         ? (_openBlock(), _createElementBlock("p", { key: 0 }, "正在加载设置…"))
         : _createCommentVNode("v-if", true),
@@ -995,7 +1398,49 @@ return function render(_ctx, _cache) {
             key: 2,
             class: "jo-layout"
           }, [
-            _createElementVNode("aside", { class: "jo-menu" }, [
+            _createElementVNode("div", { class: "jo-config-tools" }, [
+              _createElementVNode("label", { class: "jo-find" }, [
+                _createVNode(_component_Glyph, { name: "search" }),
+                _withDirectives(_createElementVNode("input", {
+                  type: "search",
+                  "aria-label": "搜索设置",
+                  "onUpdate:modelValue": $event => ((_ctx.keyword) = $event),
+                  placeholder: "搜索设置，如角标、字幕、115",
+                  onKeydown: _withKeys(_withModifiers($event => (_ctx.keyword=''), ["stop"]), ["esc"])
+                }, null, 40 /* PROPS, NEED_HYDRATION */, ["onUpdate:modelValue", "onKeydown"]), [
+                  [_vModelText, _ctx.keyword]
+                ])
+              ]),
+              (_ctx.keyword.trim())
+                ? (_openBlock(), _createElementBlock("small", {
+                    key: 0,
+                    role: "status"
+                  }, "找到 " + _toDisplayString(_ctx.matches.length) + " 项设置", 1 /* TEXT */))
+                : (_openBlock(), _createElementBlock("small", { key: 1 }, _toDisplayString(_ctx.advanced?'显示全部设置':'常用设置优先') + " · 修改后点击保存", 1 /* TEXT */))
+            ]),
+            (_ctx.keyword.trim())
+              ? (_openBlock(), _createElementBlock("div", {
+                  key: 0,
+                  class: "jo-hits"
+                }, [
+                  (!_ctx.matches.length)
+                    ? (_openBlock(), _createElementBlock("p", {
+                        key: 0,
+                        class: "jo-empty"
+                      }, "没有匹配的设置，试试其他关键词。"))
+                    : _createCommentVNode("v-if", true),
+                  (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.matches, (hit) => {
+                    return (_openBlock(), _createElementBlock("button", {
+                      key: hit.key,
+                      onClick: $event => (_ctx.jump(hit))
+                    }, [
+                      _createElementVNode("strong", null, _toDisplayString(hit.label), 1 /* TEXT */),
+                      _createElementVNode("small", null, _toDisplayString(_ctx.groups[hit.i][0]) + " · " + _toDisplayString(_ctx.names[hit.sub]) + "　›", 1 /* TEXT */)
+                    ], 8 /* PROPS */, ["onClick"]))
+                  }), 128 /* KEYED_FRAGMENT */))
+                ]))
+              : _createCommentVNode("v-if", true),
+            _withDirectives(_createElementVNode("aside", { class: "jo-menu" }, [
               (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.groups, (g, i) => {
                 return (_openBlock(), _createElementBlock("button", {
                   key: g[0],
@@ -1008,8 +1453,10 @@ return function render(_ctx, _cache) {
                   _createTextVNode(" " + _toDisplayString(g[0]), 1 /* TEXT */)
                 ], 10 /* CLASS, PROPS */, ["onClick"]))
               }), 128 /* KEYED_FRAGMENT */))
+            ], 512 /* NEED_PATCH */), [
+              [_vShow, !_ctx.keyword.trim()]
             ]),
-            (_openBlock(), _createElementBlock("div", {
+            _withDirectives((_openBlock(), _createElementBlock("div", {
               class: "jo-fields",
               key: _ctx.sub
             }, [
@@ -1088,15 +1535,22 @@ return function render(_ctx, _cache) {
                     onClick: $event => (_ctx.advanced=true)
                   }, "查看本组全部设置", 8 /* PROPS */, ["onClick"]))
                 : _createCommentVNode("v-if", true)
-            ]))
+            ])), [
+              [_vShow, !_ctx.keyword.trim()]
+            ])
           ]))
         : _createCommentVNode("v-if", true)
-    ]),
+    ], 512 /* NEED_PATCH */),
     _createElementVNode("footer", null, [
-      _createElementVNode("button", {
-        onClick: $event => (_ctx.$emit('switch'))
-      }, "查看数据", 8 /* PROPS */, ["onClick"]),
-      _createElementVNode("small", null, "保存后生效"),
+      (_ctx.show_switch!==false)
+        ? (_openBlock(), _createElementBlock("button", {
+            key: 0,
+            onClick: $event => (_ctx.$emit('switch'))
+          }, "查看数据", 8 /* PROPS */, ["onClick"]))
+        : _createCommentVNode("v-if", true),
+      (_ctx.actions.length)
+        ? (_openBlock(), _createElementBlock("small", { key: 1 }, "含 " + _toDisplayString(_ctx.actions.length) + " 项待确认操作", 1 /* TEXT */))
+        : _createCommentVNode("v-if", true),
       _createElementVNode("button", {
         class: "jo-primary",
         disabled: !_ctx.ready||_ctx.uploading,
@@ -1133,7 +1587,7 @@ return function render(_ctx, _cache) {
   ]))
 }})(),
     setup(p,{emit}){
-      emit('layout',{maxWidth:'69rem'})
+      emit('layout',{maxWidth:'64rem'})
       const model=reactive(JSON.parse(JSON.stringify(p.initialConfig||{})))
       const tabs=ref({}), group=ref(0), sub=ref('base'), advanced=ref(false), loading=ref(true)
       const error=ref(''), ready=ref(false), uploading=ref(false), confirming=ref(false)
@@ -1152,9 +1606,41 @@ return function render(_ctx, _cache) {
       }
       onMounted(init)
       const sources=computed(()=>Object.keys(model).filter(k=>k.startsWith('src_') && p.initialConfig[k]).map(k=>k.slice(4)))
+      const main=ref(null),keyword=ref(''), highlight=ref('')
+      const matches=computed(()=>{
+        const q=keyword.value.trim().toLowerCase()
+        if(!q)return []
+        const found=new Map()
+        function visit(nodes,i,sub,panel){
+          for(const node of nodes||[]){
+            const key=node.props?.model, label=node.props?.label
+            if(label && key && !key.startsWith('_') && [label,key,names[sub],groups[i][0]].some(s=>s.toLowerCase().includes(q))){
+              found.set(key,{key,label,i,sub,panel})
+            }
+            if(node.component==='VExpansionPanels'){
+              node.content.forEach((child,index)=>visit(child.content,i,sub,{key,index}))
+            }else visit(node.content,i,sub,panel)
+          }
+        }
+        groups.forEach((g,i)=>g[2].forEach(sub=>visit(tabs.value[sub],i,sub)))
+        return [...found.values()]
+      })
+      async function jump(hit){
+        keyword.value=''
+        select(hit.i,hit.sub)
+        advanced.value=true
+        if(hit.panel){
+          const {key,index}=hit.panel
+          model[key]=[...new Set([...(Array.isArray(model[key])?model[key]:[]),index])]
+        }
+        highlight.value=hit.key
+        await Vue.nextTick()
+        requestAnimationFrame(()=>main.value?.querySelector('.jo-highlight')?.scrollIntoView({block:'center'}))
+      }
       function select(i,key){
+        highlight.value=''
         group.value=i;sub.value=key||groups[i][2][0];checks.results.value=[]
-        document.querySelector('.jo-config .jo-main')?.scrollTo(0,0)
+        main.value?.scrollTo(0,0)
       }
       const fields=computed(()=>{
         const nodes=tabs.value[sub.value]||[]
@@ -1189,6 +1675,7 @@ return function render(_ctx, _cache) {
         const children=()=>node.text||node.content?.map(field)
         const key=attr.model
         if(key){
+          if(highlight.value===key)attr.class=[attr.class,'jo-highlight']
           delete attr.model
           attr.modelValue=model[key]
           attr['onUpdate:modelValue']=v=>{model[key]=v}
@@ -1238,7 +1725,7 @@ return function render(_ctx, _cache) {
         confirming.value=false
         emit('save',JSON.parse(JSON.stringify(model)))
       }
-      return {model,groups,sub,names,group,select,advanced,basic,Fields,loading,error,ready,init,uploading,
+      return {main,keyword,matches,jump,model,groups,sub,names,group,select,advanced,basic,Fields,loading,error,ready,init,uploading,
         confirming,save,actions,sources,...checks}
     }
   }

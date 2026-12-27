@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512" fill="none" aria-hidden="true" class="jo-logo">
+  <defs>
+    <linearGradient id="jo-shell" x1=".1" y1=".05" x2=".84" y2="1">
+      <stop stop-color="#217572"/><stop offset=".53" stop-color="#123d4e"/><stop offset="1" stop-color="#0d2236"/>
+    </linearGradient>
+    <linearGradient id="jo-jade" x1="0" y1="0" x2="1" y2=".9">
+      <stop stop-color="#9effdf"/><stop offset="1" stop-color="#27c7ac"/>
+    </linearGradient>
+    <linearGradient id="jo-ice" x1=".2" y1=".1" x2=".7" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#d1f6ee"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="126" height="126" rx="31" fill="url(#jo-shell)"/>
+  <rect x="2" y="2" width="124" height="124" rx="30" stroke="#afffe5" stroke-opacity=".18" stroke-width="2"/>
+  <path d="M21 55h86v37q0 13-13 13H34q-13 0-13-13Z" fill="#081929" opacity=".4" transform="translate(0 4)"/>
+  <path d="M21 55h86v37q0 13-13 13H34q-13 0-13-13Z" fill="url(#jo-ice)"/>
+  <path d="M55 69q0-4 4-2l19 11q4 2 0 4L59 93q-4 2-4-2Z" fill="#135264"/>
+  <g transform="translate(21 49) rotate(-13)">
+    <path d="M0 0v-8q0-9 9-9h67q9 0 9 9v8Z" fill="url(#jo-jade)"/>
+    <path d="M13-17h11L34 0H23Zm22 0h11L56 0H45Zm22 0h11L78 0H67Z" fill="#143e4c"/>
+  </g>
+  <path d="M0-13Q1-2 12 0Q1 2 0 13Q-2 2-12 0Q-2-2 0-13" fill="#98ffdc" transform="translate(97 47)"/>
+</svg>

@@ -20,7 +20,7 @@
   const Config={
     props,emits,components:{Style,Picture,Glyph},render:/*Config*/,
     setup(p,{emit}){
-      emit('layout',{maxWidth:'69rem'})
+      emit('layout',{maxWidth:'64rem'})
       const model=reactive(JSON.parse(JSON.stringify(p.initialConfig||{})))
       const tabs=ref({}), group=ref(0), sub=ref('base'), advanced=ref(false), loading=ref(true)
       const error=ref(''), ready=ref(false), uploading=ref(false), confirming=ref(false)
@@ -39,9 +39,41 @@
       }
       onMounted(init)
       const sources=computed(()=>Object.keys(model).filter(k=>k.startsWith('src_') && p.initialConfig[k]).map(k=>k.slice(4)))
+      const main=ref(null),keyword=ref(''), highlight=ref('')
+      const matches=computed(()=>{
+        const q=keyword.value.trim().toLowerCase()
+        if(!q)return []
+        const found=new Map()
+        function visit(nodes,i,sub,panel){
+          for(const node of nodes||[]){
+            const key=node.props?.model, label=node.props?.label
+            if(label && key && !key.startsWith('_') && [label,key,names[sub],groups[i][0]].some(s=>s.toLowerCase().includes(q))){
+              found.set(key,{key,label,i,sub,panel})
+            }
+            if(node.component==='VExpansionPanels'){
+              node.content.forEach((child,index)=>visit(child.content,i,sub,{key,index}))
+            }else visit(node.content,i,sub,panel)
+          }
+        }
+        groups.forEach((g,i)=>g[2].forEach(sub=>visit(tabs.value[sub],i,sub)))
+        return [...found.values()]
+      })
+      async function jump(hit){
+        keyword.value=''
+        select(hit.i,hit.sub)
+        advanced.value=true
+        if(hit.panel){
+          const {key,index}=hit.panel
+          model[key]=[...new Set([...(Array.isArray(model[key])?model[key]:[]),index])]
+        }
+        highlight.value=hit.key
+        await Vue.nextTick()
+        requestAnimationFrame(()=>main.value?.querySelector('.jo-highlight')?.scrollIntoView({block:'center'}))
+      }
       function select(i,key){
+        highlight.value=''
         group.value=i;sub.value=key||groups[i][2][0];checks.results.value=[]
-        document.querySelector('.jo-config .jo-main')?.scrollTo(0,0)
+        main.value?.scrollTo(0,0)
       }
       const fields=computed(()=>{
         const nodes=tabs.value[sub.value]||[]
@@ -76,6 +108,7 @@
         const children=()=>node.text||node.content?.map(field)
         const key=attr.model
         if(key){
+          if(highlight.value===key)attr.class=[attr.class,'jo-highlight']
           delete attr.model
           attr.modelValue=model[key]
           attr['onUpdate:modelValue']=v=>{model[key]=v}
@@ -125,7 +158,7 @@
         confirming.value=false
         emit('save',JSON.parse(JSON.stringify(model)))
       }
-      return {model,groups,sub,names,group,select,advanced,basic,Fields,loading,error,ready,init,uploading,
+      return {main,keyword,matches,jump,model,groups,sub,names,group,select,advanced,basic,Fields,loading,error,ready,init,uploading,
         confirming,save,actions,sources,...checks}
     }
   }
