@@ -17,14 +17,17 @@
         }catch{error.value=true}
       }
       onMounted(load)
+      const search=useSettingsSearch(panels,group)
       function field(node){
         const attr={...node.props}, type=node.component, k=attr.model
         if(k){
+          attr['data-field']=k
           delete attr.model
           attr.modelValue=model[k]
           attr['onUpdate:modelValue']=v=>{model[k]=v}
           if(k.endsWith('_cookie'))attr.type='password'
         }
+        search.bindPanel(node,attr)
         const children=()=>node.content?node.content.map(field):node.text
         return type.startsWith('V')?h(resolveComponent(type),attr,node.content||node.text?
           {default:children}:undefined):h(type,attr,children())
@@ -38,6 +41,6 @@
         confirm.value.close()
         emit('save',JSON.parse(JSON.stringify(model)))
       }
-      return {model,sections,group,Fields,error,ready,load,confirm,save,showCloud}
+      return {...search,model,sections,group,Fields,error,ready,load,confirm,save,showCloud}
     }
   }

@@ -16,12 +16,21 @@ function create(Vue) {
   const Style = () => h('style', null, /*CSS*/)
   // Inline strokes also work when MoviePilot has no MDI webfont installed.
   const paths = {
+    find:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6',
+    done:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12l3 3 5-6',
+    wait:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2',
+    alert:'M12 3 2 20h20L12 3ZM12 9v4m0 3v.2',
+    text:'M4 6h16M4 12h16M4 18h10',
     close:'M5 5l14 14M19 5L5 19',
     refresh:'M20 5v6h-6M20 11a8 8 0 1 0-2 7',
     tune:'M3 6h5m4 0h9M3 12h10m4 0h4M3 18h3m4 0h11M8 4v4M17 10v4M6 16v4',
+    Movie:'M3 5h18v14H3zM7 5v14M17 5v14M3 10h4m10 0h4M3 14h4m10 0h4',
+    Series:'M3 6h18v13H3zM8 22h8M8 2l4 4 4-4',
+    Season:'M3 9h18v12H3zM5 5h14M8 2h8',
+    Episode:'M3 5h18v14H3zM10 9l5 3-5 3z',
     library:'M3 4v16m5-16v16m5-15 5 15M3 8h5M3 17h5M15 9l4-1 3 10-4 2',
   }
-  const Glyph = ({name})=>h('svg',{class:'mr-icon',viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',
+  const Glyph = ({name})=>h('svg',{class:'icon',viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',
     'stroke-width':name==='close'?2.2:1.8,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'},[h('path',{d:paths[name]})])
   const props = ['api','pluginId','initialConfig','show_switch']
   const emits = ['layout','close','save','switch']
@@ -34,7 +43,7 @@ function create(Vue) {
   const Page={
     props,emits,components:{Style,Glyph},render:/*Page*/,
     setup(p,{emit}){
-      emit('layout',{maxWidth:'70rem'})
+      emit('layout',{maxWidth:'72rem'})
       const info=ref(),busy=ref(false),error=ref(''),note=ref(''),posting=ref(false)
       const dialog=ref(),modal=ref(''),item=ref(),mode=ref('missing'),ticket=ref(),accept=ref(false)
       const tab=ref(0),group=ref('missing'),page=ref(1),query=ref(''),lib=ref(''),historyPage=ref(1)
@@ -45,7 +54,7 @@ function create(Vue) {
       const panels=['缺项清单','任务记录','媒体库','处理队列']
       const cards=computed(()=>{
         const c=info.value.counts
-        return [['最近检查',report.value.scanned??'—','本轮缺项 '+(report.value.missing??'—'),'all',''],
+        return [['最近检查',report.value.scanned?.toLocaleString('zh-CN')??'—','本轮缺项 '+(report.value.missing??'—'),'all',''],
           ['待处理',['missing','review','failed','protected','cancelled'].reduce((n,k)=>n+(c[k]||0),0),'含受保护与待确认','missing','warn'],
           ['占位标题',c.titles||0,info.value.auto_episode?'Emby 单集自动处理':'覆盖文字需确认','titles','purple'],['已复核补齐',c.complete||0,'保留期内最新结果','complete','green']]
       })

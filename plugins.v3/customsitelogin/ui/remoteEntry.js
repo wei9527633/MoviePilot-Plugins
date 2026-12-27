@@ -14,15 +14,20 @@ export async function get(name) {
 
 function create(Vue) {
   const {ref, computed, reactive, onMounted, onUnmounted, watch, h, resolveComponent} = Vue
-  const Style = () => h('style', null, ".csl {\n  --ink:rgb(var(--v-theme-on-surface,30,45,64));\n  --muted:rgba(var(--v-theme-on-surface,30,45,64),.67);\n  --paper:rgb(var(--v-theme-surface,255,255,255));\n  --line:rgba(var(--v-theme-on-surface,30,45,64),.13);\n  --wash:rgba(var(--v-theme-on-surface,30,45,64),.034);\n  --brand:rgb(var(--v-theme-primary,65,93,203));\n  --tint:rgba(var(--v-theme-primary,65,93,203),.095);\n  position:relative; background:var(--paper); color:var(--ink); font-size:14px; line-height:1.5;\n  display:flex;flex-direction:column;width:100%;max-height:90dvh;overflow:hidden;\n  container:csl / inline-size; border-radius:14px; text-align:start;\n}\n.csl :is(header,footer,.csl-flex,nav) {display:flex;gap:9px;align-items:center;flex-wrap:wrap}\n.csl :is(header,footer){padding:14px 22px;flex:none}\n.csl header{border-bottom:1px solid var(--line);gap:13px;font-size:18px}\n.csl footer{border-top:1px solid var(--line);justify-content:flex-end;padding-block:10px}\n.csl main,.csl dialog>section{padding:18px 22px;overflow:auto;min-height:0;overscroll-behavior:contain}\n.csl :is(b,strong){font-weight:620}\n.csl small{color:var(--muted);display:block;font-size:12px;font-weight:400;line-height:1.65}\n.csl .csl-icon{width:17px;height:17px;flex:none}\n.csl .csl-logo,.csl .csl-avatar{display:grid;place-items:center;background:var(--tint);color:var(--brand);width:40px;height:40px;border-radius:12px;flex:none;font-weight:650}\n.csl .csl-logo svg{width:24px;height:24px}\n.csl :is(button,select):not(.csl-form *){background:var(--wash);color:inherit;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 11px;font-size:13px;line-height:1.5;border-radius:8px;border:1px solid var(--line);cursor:pointer;transition:background .15s}\n.csl button:not(.csl-form *):is(:hover,.active){background:var(--tint);color:var(--brand);border-color:var(--brand)}\n.csl button:disabled{opacity:.55;cursor:wait}\n.csl button.csl-primary:not(.csl-form *){background:var(--brand);color:rgb(var(--v-theme-on-primary,255,255,255))}\n.csl button.csl-primary:hover{filter:brightness(1.12)}\n.csl button.csl-close:not(.csl-form *){border:0;background:none;margin-inline-start:auto;width:42px;height:42px;padding:6px}\n.csl button.csl-close:hover{background:var(--wash)}\n.csl .csl-close svg{width:28px;height:28px}\n.csl .csl-push{margin-inline-start:auto}\n.csl .csl-controls{margin-inline-start:12px}\n.csl .csl-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}\n.csl .ok{--tone:rgb(var(--v-theme-success,28,164,118));color:var(--tone)}\n.csl .auto{--tone:rgb(var(--v-theme-warning,206,141,29));color:var(--tone)}\n.csl .issue{--tone:rgb(var(--v-theme-error,214,81,84));color:var(--tone)}\n.csl .csl-metrics button:not(.csl-form *){display:grid;text-align:start;justify-content:start;gap:2px;padding:12px 16px;border-radius:12px}\n.csl .csl-metrics strong{font-size:25px;color:var(--tone,var(--brand));font-variant-numeric:tabular-nums}\n.csl nav{margin:14px 0 9px;border-bottom:1px solid var(--line);gap:16px}\n.csl nav button:not(.csl-form *){background:none;border:0;border-bottom:2px solid transparent;border-radius:0;padding:11px 6px;font-size:14px}\n.csl nav button.active:not(.csl-form *){border-color:var(--brand);background:none;font-weight:600}\n.csl .csl-row{display:grid;grid-template-columns:1.15fr 1.12fr 1fr 1.42fr;gap:12px;align-items:center;padding:17px 6px;border-bottom:1px solid var(--line);overflow-wrap:anywhere;font-size:13px}\n.csl .csl-row:last-child{border-bottom:0}\n.csl .csl-row>div:first-child{flex-wrap:nowrap}\n.csl .csl-row>div:last-child{gap:5px}\n.csl .csl-label{color:var(--muted);padding-block:7px;font-size:12px}\n.csl .csl-avatar{height:34px;width:34px;border-radius:10px}\n.csl .csl-avatar.dian115{background:#aa66dd20;color:color-mix(in srgb,#af6cd8 80%,var(--ink))}\n.csl .csl-avatar.sehuatang{background:#f38d4320;color:color-mix(in srgb,#e7803c 80%,var(--ink))}\n.csl .csl-badge{display:inline-block;border-radius:7px;padding:4px 8px;background:color-mix(in srgb,currentColor 10%,transparent);font-weight:550}\n.csl .csl-row small{margin-top:4px}\n.csl .csl-empty{text-align:center;padding:36px 0}\n.csl dialog{margin:auto;width:min(630px,95vw);max-height:85dvh;border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:15px;padding:0}\n.csl dialog[open]{display:flex;flex-direction:column}\n.csl dialog::backdrop{background:rgba(10,14,27,.55)}\n.csl dialog header b{max-width:75%;overflow-wrap:anywhere}\n.csl article{padding:12px;background:var(--wash);border:1px solid var(--line);border-radius:10px;margin:10px 0}\n.csl .csl-cloud .csl-flex{margin-top:10px}\n.csl .csl-days{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:5px;margin:10px 0}\n.csl .csl-days button:not(.csl-form *){color:var(--tone,var(--muted));padding:7px 0;font-size:12px}\n.csl .csl-days .active{outline:1px solid var(--brand)}\n.csl select:not(.csl-form *){appearance:auto;background:var(--paper)}\n.csl .csl-config{display:grid;grid-template-columns:165px minmax(0,1fr);gap:15px;min-height:min(50vh,430px)}\n.csl .csl-config aside{display:grid;align-content:start;gap:6px}\n.csl .csl-config aside button:not(.csl-form *){justify-content:start;padding:11px}\n.csl .csl-plan:not(.csl-form *){display:flex;width:100%;margin-top:6px;justify-content:space-between}\n.csl .csl-form :is(.v-expansion-panel,.v-expansion-panel-title,.v-col,.v-input){min-width:0;max-width:100%}\n.csl .csl-form .v-expansion-panel-title{padding-inline:12px;flex-wrap:wrap}\n.csl .csl-form .v-chip{max-width:100%;height:auto;min-height:28px}\n.csl .csl-form .v-chip__content{white-space:normal;overflow-wrap:anywhere}\n@container csl (max-width:940px){\n .csl .csl-row{grid-template-columns:1fr 1fr}\n .csl .csl-row>div:nth-child(2){text-align:end}\n .csl .csl-label{display:none}\n .csl .csl-row>div:last-child{justify-content:end}\n}\n@container csl (max-width:680px){\n .csl .csl-metrics{grid-template-columns:1fr 1fr;gap:7px}\n .csl .csl-metrics button:not(.csl-form *){padding:8px 12px}\n .csl .csl-metrics strong{font-size:21px}\n .csl .csl-config{display:block}\n .csl .csl-config aside{grid-template-columns:repeat(3,1fr);margin-bottom:12px}\n .csl .csl-config aside button:not(.csl-form *){padding:8px 2px;justify-content:center;font-size:12px}\n .csl :is(header,footer,main,dialog>section){padding:11px 12px}\n .csl header{gap:7px;font-size:16px}\n .csl .csl-controls{order:4;width:100%;margin:0}\n .csl nav{gap:2px;justify-content:space-between}\n .csl nav button:not(.csl-form *){padding:8px 3px;font-size:13px}\n .csl .csl-row{gap:10px 4px;padding:13px 0}\n .csl .csl-row>div:last-child{grid-column:1/-1;justify-content:start}\n .csl .csl-row button:not(.csl-form *){padding:7px;font-size:12px}\n .csl .csl-avatar{width:28px;height:30px}\n .csl small{font-size:11px}\n .csl .csl-form .v-expansion-panel-text__wrapper{padding-inline:12px}\n}\n")
+  const Style = () => h('style', null, ".mp-dashboard {\n  --ink:rgb(var(--v-theme-on-surface,30,43,63));--paper:rgb(var(--v-theme-surface,255,255,255));\n  --line:rgba(var(--v-theme-on-surface,30,43,63),.13);--muted:rgba(var(--v-theme-on-surface,30,43,63),.66);\n  --wash:rgba(var(--v-theme-on-surface,30,43,63),.04);--tint:rgba(39,163,143,.10);\n  --brand:#097b70;--jade:color-mix(in srgb,#14ad95 65%,var(--ink));\n  --warn:color-mix(in srgb,#e08a0a 63%,var(--ink));--red:color-mix(in srgb,#eb535e 75%,var(--ink));\n  background:var(--paper);color:var(--ink);font-size:14px;line-height:1.55;text-align:start;\n  display:flex;flex-direction:column;width:100%;max-height:88vh;max-height:88dvh;overflow:hidden;\n  container:mpdash / inline-size;border-radius:16px;overflow-wrap:anywhere\n}\n.mp-dashboard * {box-sizing:border-box}\n.mp-dashboard :is(.bar,.heading,.find,nav,footer,.signals,.overview,.flex) {display:flex;align-items:center;gap:8px;min-width:0}\n.mp-dashboard :is(nav,footer,.signals,.flex) {flex-wrap:wrap}\n.mp-dashboard header {display:flex;align-items:center;padding:15px 15px 15px 24px;gap:8px;border-bottom:1px solid var(--line);flex:none;font-size:17px}\n.mp-dashboard .heading {font-size:19px;font-weight:700;letter-spacing:.35px;gap:12px}\n.mp-dashboard .heading svg {width:42px;height:42px;flex:none}\n.mp-dashboard small {display:block;font-size:12px;font-weight:400;color:var(--muted)}\n.mp-dashboard .heading small {font-size:11px;letter-spacing:.4px;font-weight:500}\n.mp-dashboard .icon {width:17px;height:17px;flex:none}\n.mp-dashboard :is(.push,.bar,header>b+button,.heading+button) {margin-inline-start:auto}\n.mp-dashboard :is(main,dialog>section) {padding:14px 24px 18px;overflow:auto;overscroll-behavior:contain;min-height:0}\n.mp-dashboard footer {flex:none;padding:12px 24px;border-top:1px solid var(--line);font-size:13px}\n.mp-dashboard :where(button,select,.find):not(:where(.form *)) {\n  display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:8px 12px;\n  font:inherit;font-size:13px;line-height:1.4;font-weight:600;border:1px solid var(--line);border-radius:9px;\n  color:inherit;background:var(--paper);cursor:pointer;max-width:100%;transition:background-color .16s,border-color .16s\n}\n.mp-dashboard :where(button):not(:where(.form *)):disabled {cursor:default;opacity:.5}\n.mp-dashboard :where(button):not(:where(.form *)):not(:disabled):hover {border-color:var(--brand);background:var(--tint)}\n.mp-dashboard :focus-visible {outline:2px solid #38b5a9;outline-offset:2px}\n.mp-dashboard button.primary {background:var(--brand);color:white;border-color:transparent}\n.mp-dashboard button.primary:hover:not(:disabled) {background:#08655d}\n.mp-dashboard button.close {width:42px;height:42px;border:0;padding:0;border-radius:50%;background:transparent;flex:none}\n.mp-dashboard .close .icon {width:23px;height:23px}\n.mp-dashboard button.link,.mp-dashboard nav button.active {background:var(--tint);color:var(--jade);border-color:transparent}\n.mp-dashboard .signals {gap:5px 19px;margin-bottom:14px;font-size:13px}\n.mp-dashboard .signals span:before {content:\"\";display:inline-block;width:8px;height:8px;margin-right:7px;border-radius:50%;background:#e39b46}\n.mp-dashboard .signals .on:before {background:#22b092}\n.mp-dashboard .signals small {margin-left:auto;font-variant-numeric:tabular-nums}\n.mp-dashboard .overview {padding:12px 18px 12px 12px;min-height:144px;border-radius:17px;color:#fff;background:linear-gradient(108deg,#122739,#124852)}\n.mp-dashboard .art {width:20%;max-width:197px;flex:none}\n.mp-dashboard .metrics {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));flex:1;min-width:0}\n.mp-dashboard .metrics button {position:relative;display:grid;justify-content:stretch;gap:3px;border:0;background:transparent;text-align:left;padding:12px 1.95cqw;color:white;font-weight:500}\n.mp-dashboard .metrics button+button:before {content:\"\";position:absolute;left:0;top:18%;height:64%;border-left:1px solid #bde9e82b}\n.mp-dashboard .metrics button:hover:not(:disabled),.mp-dashboard .metrics button.active {background:#a9fff112}\n.mp-dashboard .metrics button.active {box-shadow:inset 0 -2px #63dec8}\n.mp-dashboard .metrics span {display:flex;align-items:center;gap:7px;color:#e0f0f3;font-size:14px}\n.mp-dashboard .metrics .icon {color:#83dccc}\n.mp-dashboard .metrics strong {font-size:30px;font-variant-numeric:tabular-nums;color:white;font-weight:650}\n.mp-dashboard .metrics strong.green {color:#74e7c6}\n.mp-dashboard .metrics strong.warn {color:#ffcf91}\n.mp-dashboard .metrics small {font-size:12px;color:#b3d1d9}\n.mp-dashboard nav {gap:5px;border-bottom:1px solid var(--line);padding:13px 0}\n.mp-dashboard nav button {border-color:transparent;background:transparent;white-space:nowrap}\n.mp-dashboard nav button.active {box-shadow:inset 0 -2px #158d80}\n.mp-dashboard nav em {padding:1px 6px;border-radius:6px;font-size:12px;background:var(--wash);font-style:normal}\n.mp-dashboard .find,.mp-dashboard select:not(:where(.form *)) {font-weight:400;appearance:auto;min-width:0}\n.mp-dashboard .find {flex:1;max-width:360px;color:var(--muted);cursor:text}\n.mp-dashboard .find input {flex:1;min-width:0;font:inherit;border:none;outline:none;background:none;color:var(--ink)}\n.mp-dashboard .find:focus-within {border-color:var(--brand)}\n.mp-dashboard input[type=checkbox]:not(.form *) {width:17px;height:17px;flex:none;appearance:auto;accent-color:var(--brand);vertical-align:middle}\n.mp-dashboard .notice,.mp-dashboard .summary,.mp-dashboard article {background:var(--wash);padding:12px 14px;border-radius:10px;margin:12px 0;font-size:13px}\n.mp-dashboard .notice {color:var(--warn);background:#ea9b3422}\n.mp-dashboard .empty {padding:36px 0;text-align:center;color:var(--muted)}\n.mp-dashboard dialog {margin:auto;width:min(600px,94vw);max-height:85dvh;overflow:auto;color:var(--ink);background:var(--paper);border:1px solid var(--line);padding:0;border-radius:16px;overflow-wrap:anywhere}\n.mp-dashboard dialog[open] {display:flex;flex-direction:column}\n.mp-dashboard dialog::backdrop {background:#0b1e3180}\n.mp-dashboard dialog p {margin-block:10px}\n.mp-dashboard dialog footer {justify-content:flex-end}\n.mp-dashboard .hits button {width:100%;justify-content:space-between;text-align:left;padding:12px;flex-wrap:wrap;border:none;border-bottom:1px solid var(--line)}\n.mp-dashboard .menu {display:grid;grid-template-columns:repeat(var(--groups),minmax(0,1fr));padding:12px 0}\n.mp-dashboard .menu button {padding-inline:2px}\n.mp-dashboard .form {--v-theme-primary:21,141,128;padding-top:16px}\n.mp-dashboard .form>.v-card {border:none;overflow:visible;background:transparent}\n.mp-dashboard .form>.v-card>.v-card-text {padding:6px 4px 0!important}\n.mp-dashboard .form :is(.v-expansion-panel,.v-expansion-panel-title,.v-col,.v-input,.v-chip) {min-width:0;max-width:100%}\n.mp-dashboard .form .v-card-text>.v-row {margin-inline:0}\n.mp-dashboard .form .v-card-text>.v-row>[class*=\"v-col\"] {padding-inline:5px}\n.mp-dashboard .form .v-chip {height:auto;min-height:28px}\n.mp-dashboard .form .v-chip__content {white-space:normal;overflow-wrap:anywhere}\n.mp-dashboard .form [data-field].found {outline:2px solid #24b99f;outline-offset:3px;border-radius:8px}\n@container mpdash (max-width:920px) {\n .mp-dashboard .art {display:none}\n .mp-dashboard .metrics button {padding-inline:3cqw}\n}\n@container mpdash (max-width:760px) {\n .mp-dashboard :is(main,dialog>section,footer) {padding:12px 14px}\n .mp-dashboard header {padding:12px 7px 12px 14px;gap:5px}\n .mp-dashboard .heading {font-size:16px;gap:8px}\n .mp-dashboard .heading svg {width:34px;height:34px}\n .mp-dashboard button.close {width:36px;height:36px}\n .mp-dashboard .bar {gap:5px}\n .mp-dashboard .menu {grid-template-columns:repeat(3,minmax(0,1fr));gap:3px}\n .mp-dashboard .find {max-width:none}\n .mp-dashboard .metrics button {padding-inline:2cqw}\n .mp-dashboard .metrics small {font-size:11px}\n .mp-dashboard .form .v-expansion-panel-text__wrapper {padding-inline:10px}\n .mp-dashboard .form>.v-card>.v-card-text {padding-inline:0!important}\n}\n@container mpdash (max-width:610px) {\n .mp-dashboard .full,.mp-dashboard .metrics small,.mp-dashboard .metrics .icon {display:none}\n .mp-dashboard .signals {font-size:12px;gap:5px 10px;margin-bottom:10px}\n .mp-dashboard .signals small {font-size:11px}\n .mp-dashboard .overview {padding:8px 0;min-height:94px;border-radius:13px}\n .mp-dashboard .metrics span {font-size:12px;justify-content:center}\n .mp-dashboard .metrics button {padding:8px 0;text-align:center;gap:6px}\n .mp-dashboard .metrics strong {font-size:clamp(17px,5.6cqw,23px)}\n .mp-dashboard button:not(:where(.form *,.metrics *,.close)) {padding:7px 9px;font-size:12px}\n .mp-dashboard nav {gap:2px;justify-content:space-between;padding:11px 0}\n .mp-dashboard nav button:not(.form *) {font-size:12px;gap:3px;padding:8px 4px}\n .mp-dashboard nav em {font-size:11px;padding:1px 4px}\n .mp-dashboard small {font-size:11px}\n .mp-dashboard .menu button {white-space:normal}\n}\n@container mpdash (max-width:410px) {\n .mp-dashboard .heading {font-size:15px;gap:6px;letter-spacing:0}\n .mp-dashboard .heading small {font-size:10px;letter-spacing:0}\n .mp-dashboard .heading svg {width:30px;height:30px}\n .mp-dashboard nav em {display:none}\n .mp-dashboard nav button:not(.form *) {padding-inline:3px}\n .mp-dashboard .bar .primary .icon {display:none}\n}\n@container mpdash (max-width:340px) {\n .mp-dashboard .heading {font-size:14px}\n .mp-dashboard .heading svg {width:25px;height:25px}\n .mp-dashboard .metrics span {font-size:11px}\n .mp-dashboard .bar button:not(.form *) {padding-inline:6px}\n}\n.csl .csl-tools {padding:14px 0}\n.csl .ok {color:var(--jade)}\n.csl .auto {color:var(--warn)}\n.csl .issue {color:var(--red)}\n.csl .csl-row {display:grid;grid-template-columns:1.05fr 1fr 1.15fr minmax(296px,1.2fr);gap:16px;align-items:center;padding:16px 4px;border-top:1px solid var(--line);font-size:13px}\n.csl .csl-row:hover {background:var(--wash)}\n.csl .csl-row>div:first-child {flex-wrap:nowrap;font-size:14px;gap:12px}\n.csl .csl-row>div:last-child {gap:6px;justify-content:end}\n.csl .csl-row button {padding:7px 9px}\n.csl .csl-label {color:var(--muted);padding-block:9px;font-size:12px}\n.csl .csl-label span:last-child {text-align:end;padding-right:9px}\n.csl .csl-avatar {height:42px;width:42px;flex:none;display:grid;place-items:center;border-radius:12px;color:var(--jade);background:var(--tint);font-size:16px;font-weight:650}\n.csl .csl-avatar.dian115 {background:#8964ea20;color:color-mix(in srgb,#9e77eb 75%,var(--ink))}\n.csl .csl-avatar.sehuatang {background:#f38d4320;color:var(--warn)}\n.csl .csl-badge {display:inline-block;border-radius:7px;padding:3px 8px;background:color-mix(in srgb,currentColor 10%,transparent);font-weight:550}\n.csl .csl-row small {margin-top:4px}\n.csl .csl-cloud .flex {margin-top:10px}\n.csl .csl-days {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:5px;margin:10px 0}\n.csl .csl-days button:not(.form *) {padding:7px 0;font-size:12px}\n.csl .csl-days .ok,.csl dialog button.active {background:var(--tint);color:var(--jade)}\n.csl .csl-days .issue {background:#e5536220;color:var(--red)}\n.csl .csl-days .active {outline:2px solid #28b196}\n.csl dialog nav {margin-bottom:10px}\n.csl .csl-plan {display:flex;width:100%;margin-top:6px;justify-content:space-between}\n.csl .form .v-expansion-panel-title {padding-inline:12px;flex-wrap:wrap}\n@container mpdash (max-width:960px) {\n .csl .csl-row {grid-template-columns:1fr 1fr;gap:10px}\n .csl .csl-row>div:nth-child(2) {text-align:end}\n .csl .csl-label {display:none}\n}\n@container mpdash (max-width:680px) {\n .csl .csl-row {grid-template-columns:1.3fr 1fr;gap:10px 4px;padding:13px 0}\n .csl .csl-row>div:nth-child(n+3) {grid-column:1/-1;justify-content:start}\n .csl .csl-row>div:first-child {font-size:13px;gap:6px}\n .csl .csl-avatar {width:31px;height:32px;font-size:13px;border-radius:9px}\n .csl .csl-row button:not(.form *) {padding:7px 6px}\n .csl footer small {flex:1}\n}\n")
   // Inline strokes also work when MoviePilot has no MDI webfont installed.
   const paths = {
+    find:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6',
+    done:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12l3 3 5-6',
+    wait:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2',
+    alert:'M12 3 2 20h20L12 3ZM12 9v4m0 3v.2',
+    text:'M4 6h16M4 12h16M4 18h10',
     close:'M5 5l14 14M19 5L5 19',
     refresh:'M20 5v6h-6M20 11a8 8 0 1 0-2 7',
     tune:'M3 6h5m4 0h9M3 12h10m4 0h4M3 18h3m4 0h11M8 4v4M17 10v4M6 16v4',
     calendar:'M3 5h18v16H3zM7 3v4M17 3v4M3 10h18M8 15l3 3 5-5',
   }
-  const Glyph = ({name})=>h('svg',{class:'csl-icon',viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',
+  const Glyph = ({name})=>h('svg',{class:'icon',viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',
     'stroke-width':name==='close'?2.2:1.8,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'},[h('path',{d:paths[name]})])
   const props = ['api','pluginId','initialConfig','show_switch']
   const emits = ['layout','close','save','switch']
@@ -62,7 +67,7 @@ return function render(_ctx, _cache) {
                     : _createCommentVNode("v-if", true),
                   (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(s.sites, (c, k) => {
                     return (_openBlock(), _createElementBlock("div", {
-                      class: "csl-flex",
+                      class: "flex",
                       key: k
                     }, [
                       _createTextVNode(_toDisplayString(_ctx.info.sites[k]) + _toDisplayString(_ctx.info.selected.includes(k)?'':'（停用）') + " ", 1 /* TEXT */),
@@ -97,43 +102,157 @@ return function render(_ctx, _cache) {
     }
   }
   const Page={
-    props,emits,components:{Style,Glyph,Snapshot},render:(function(){const { resolveComponent: _resolveComponent, createVNode: _createVNode, createElementVNode: _createElementVNode, toDisplayString: _toDisplayString, createTextVNode: _createTextVNode, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, renderList: _renderList, Fragment: _Fragment, normalizeClass: _normalizeClass, vModelSelect: _vModelSelect, withDirectives: _withDirectives, withModifiers: _withModifiers } = Vue
+    props,emits,components:{Style,Glyph,Snapshot},render:(function(){const { resolveComponent: _resolveComponent, createVNode: _createVNode, createElementVNode: _createElementVNode, openBlock: _openBlock, createElementBlock: _createElementBlock, createTextVNode: _createTextVNode, createCommentVNode: _createCommentVNode, toDisplayString: _toDisplayString, normalizeClass: _normalizeClass, renderList: _renderList, Fragment: _Fragment, vModelText: _vModelText, withDirectives: _withDirectives, vModelSelect: _vModelSelect, withModifiers: _withModifiers } = Vue
 
 return function render(_ctx, _cache) {
   const _component_Style = _resolveComponent("Style")
   const _component_Glyph = _resolveComponent("Glyph")
   const _component_Snapshot = _resolveComponent("Snapshot")
 
-  return (_openBlock(), _createElementBlock("div", { class: "csl" }, [
+  return (_openBlock(), _createElementBlock("div", { class: "mp-dashboard csl" }, [
     _createVNode(_component_Style),
     _createElementVNode("header", null, [
-      _createElementVNode("div", { class: "csl-logo" }, [
-        _createVNode(_component_Glyph, { name: "calendar" })
+      _createElementVNode("div", { class: "heading" }, [
+        (_openBlock(), _createElementBlock("svg", {
+          xmlns: "http://www.w3.org/2000/svg",
+          viewBox: "0 0 128 128",
+          width: "512",
+          height: "512",
+          fill: "none",
+          "aria-hidden": "true",
+          class: "csl-logo"
+        }, [
+          _createElementVNode("defs", null, [
+            _createElementVNode("linearGradient", {
+              id: "csl-shell",
+              x1: ".1",
+              y1: ".05",
+              x2: ".84",
+              y2: "1"
+            }, [
+              _createElementVNode("stop", { "stop-color": "#217572" }),
+              _createElementVNode("stop", {
+                offset: ".53",
+                "stop-color": "#123d4e"
+              }),
+              _createElementVNode("stop", {
+                offset: "1",
+                "stop-color": "#0d2236"
+              })
+            ]),
+            _createElementVNode("linearGradient", {
+              id: "csl-jade",
+              x1: "0",
+              y1: "0",
+              x2: "1",
+              y2: ".9"
+            }, [
+              _createElementVNode("stop", { "stop-color": "#9effdf" }),
+              _createElementVNode("stop", {
+                offset: "1",
+                "stop-color": "#27c7ac"
+              })
+            ]),
+            _createElementVNode("linearGradient", {
+              id: "csl-ice",
+              x1: ".2",
+              y1: ".1",
+              x2: ".7",
+              y2: "1"
+            }, [
+              _createElementVNode("stop", { "stop-color": "#fff" }),
+              _createElementVNode("stop", {
+                offset: "1",
+                "stop-color": "#d1f6ee"
+              })
+            ])
+          ]),
+          _createElementVNode("rect", {
+            x: "1",
+            y: "1",
+            width: "126",
+            height: "126",
+            rx: "31",
+            fill: "url(#csl-shell)"
+          }),
+          _createElementVNode("rect", {
+            x: "2",
+            y: "2",
+            width: "124",
+            height: "124",
+            rx: "30",
+            stroke: "#afffe5",
+            "stroke-opacity": ".18",
+            "stroke-width": "2"
+          }),
+          _createElementVNode("rect", {
+            x: "21",
+            y: "27",
+            width: "86",
+            height: "82",
+            rx: "17",
+            fill: "#081929",
+            opacity: ".45"
+          }),
+          _createElementVNode("rect", {
+            x: "21",
+            y: "24",
+            width: "86",
+            height: "81",
+            rx: "16",
+            fill: "url(#csl-ice)"
+          }),
+          _createElementVNode("path", {
+            d: "M21 49v-9q0-16 16-16h54q16 0 16 16v9Z",
+            fill: "url(#csl-jade)"
+          }),
+          _createElementVNode("g", { "stroke-linecap": "round" }, [
+            _createElementVNode("path", {
+              d: "M43 21v13M85 21v13",
+              stroke: "#164c56",
+              "stroke-width": "13"
+            }),
+            _createElementVNode("path", {
+              d: "M43 20v11M85 20v11",
+              stroke: "#f4fffa",
+              "stroke-width": "8"
+            }),
+            _createElementVNode("path", {
+              d: "M44 75l13 13 27-27",
+              stroke: "#0d7469",
+              "stroke-width": "11",
+              "stroke-linejoin": "round"
+            })
+          ])
+        ])),
+        _createElementVNode("div", null, [
+          _createTextVNode("站点自动签到"),
+          _createElementVNode("small", null, "MoviePilot　/　3.2.0")
+        ])
       ]),
-      _createElementVNode("div", null, [
-        _createElementVNode("b", null, "站点自动签到"),
-        _createElementVNode("small", null, _toDisplayString(_ctx.data?.now || '正在读取') + " · 北京时间", 1 /* TEXT */)
-      ]),
-      _createElementVNode("div", { class: "csl-flex csl-controls" }, [
+      _createElementVNode("div", { class: "bar" }, [
+        _createElementVNode("button", {
+          disabled: _ctx.busy,
+          "aria-label": "刷新状态",
+          title: "刷新状态",
+          onClick: _ctx.refresh
+        }, [
+          _createVNode(_component_Glyph, { name: "refresh" }),
+          _createElementVNode("span", { class: "full" }, "刷新")
+        ], 8 /* PROPS */, ["disabled", "onClick"]),
         (_ctx.show_switch!==false)
           ? (_openBlock(), _createElementBlock("button", {
               key: 0,
+              class: "primary",
               onClick: $event => (_ctx.settings())
             }, [
               _createVNode(_component_Glyph, { name: "tune" }),
               _createTextVNode("设置")
             ], 8 /* PROPS */, ["onClick"]))
-          : _createCommentVNode("v-if", true),
-        _createElementVNode("button", {
-          disabled: _ctx.busy,
-          onClick: _ctx.refresh
-        }, [
-          _createVNode(_component_Glyph, { name: "refresh" }),
-          _createTextVNode("刷新")
-        ], 8 /* PROPS */, ["disabled", "onClick"])
+          : _createCommentVNode("v-if", true)
       ]),
       _createElementVNode("button", {
-        class: "csl-close",
+        class: "close",
         "aria-label": "关闭",
         title: "关闭",
         onClick: $event => (_ctx.$emit('close'))
@@ -146,38 +265,159 @@ return function render(_ctx, _cache) {
         ? (_openBlock(), _createElementBlock("p", {
             key: 0,
             role: "alert",
-            class: "issue"
+            class: "notice"
           }, _toDisplayString(_ctx.error), 1 /* TEXT */))
         : _createCommentVNode("v-if", true),
+      (!_ctx.data&&!_ctx.error)
+        ? (_openBlock(), _createElementBlock("p", { key: 1 }, "正在读取签到记录…"))
+        : _createCommentVNode("v-if", true),
       (_ctx.data)
-        ? (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [
-            (!_ctx.data.enabled)
-              ? (_openBlock(), _createElementBlock("p", { key: 0 }, "自动签到已关闭，前往设置开启。"))
-              : _createCommentVNode("v-if", true),
-            _createElementVNode("div", { class: "csl-metrics" }, [
-              (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.cards, ([id,label,n]) => {
-                return (_openBlock(), _createElementBlock("button", {
-                  key: id,
-                  class: _normalizeClass([id,{active:_ctx.status===id}]),
-                  onClick: $event => (_ctx.status=_ctx.status===id?'':id)
+        ? (_openBlock(), _createElementBlock(_Fragment, { key: 2 }, [
+            _createElementVNode("div", { class: "signals" }, [
+              _createElementVNode("span", {
+                class: _normalizeClass({on:_ctx.data.enabled})
+              }, "自动签到" + _toDisplayString(_ctx.data.enabled?'开启':'关闭'), 3 /* TEXT, CLASS */),
+              _createElementVNode("span", {
+                class: _normalizeClass({on:_ctx.data.enabled&&_ctx.data.evening})
+              }, "晚间查漏" + _toDisplayString(_ctx.data.enabled&&_ctx.data.evening?'开启':'关闭'), 3 /* TEXT, CLASS */),
+              _createElementVNode("small", null, "北京时间　" + _toDisplayString(_ctx.data.now), 1 /* TEXT */)
+            ]),
+            _createElementVNode("section", {
+              class: "overview",
+              "aria-label": "今日签到概览"
+            }, [
+              _createElementVNode("div", { class: "metrics" }, [
+                (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.cards, ([id,label,n,hint,icon,tone]) => {
+                  return (_openBlock(), _createElementBlock("button", {
+                    key: id,
+                    class: _normalizeClass({active:id&&_ctx.status===id}),
+                    "aria-pressed": _ctx.status===id,
+                    onClick: $event => (_ctx.status=_ctx.status===id?'':id)
+                  }, [
+                    _createElementVNode("span", null, [
+                      _createVNode(_component_Glyph, { name: icon }, null, 8 /* PROPS */, ["name"]),
+                      _createTextVNode(_toDisplayString(label), 1 /* TEXT */)
+                    ]),
+                    _createElementVNode("strong", {
+                      class: _normalizeClass(tone)
+                    }, _toDisplayString(n), 3 /* TEXT, CLASS */),
+                    _createElementVNode("small", null, _toDisplayString(hint), 1 /* TEXT */)
+                  ], 10 /* CLASS, PROPS */, ["aria-pressed", "onClick"]))
+                }), 128 /* KEYED_FRAGMENT */))
+              ]),
+              (_openBlock(), _createElementBlock("svg", {
+                class: "art",
+                "aria-hidden": "true",
+                viewBox: "0 0 224 140",
+                fill: "none"
+              }, [
+                _createElementVNode("g", {
+                  stroke: "#73dcca",
+                  "stroke-width": "1.5"
                 }, [
-                  _createElementVNode("span", null, _toDisplayString(label), 1 /* TEXT */),
-                  _createElementVNode("strong", null, _toDisplayString(n), 1 /* TEXT */)
-                ], 10 /* CLASS, PROPS */, ["onClick"]))
-              }), 128 /* KEYED_FRAGMENT */))
+                  _createElementVNode("ellipse", {
+                    cx: "114",
+                    cy: "76",
+                    rx: "100",
+                    ry: "38",
+                    transform: "rotate(-17 114 76)",
+                    opacity: ".35",
+                    "stroke-dasharray": "4 5"
+                  }),
+                  _createElementVNode("rect", {
+                    x: "69",
+                    y: "22",
+                    width: "102",
+                    height: "95",
+                    rx: "12",
+                    transform: "rotate(12 120 70)",
+                    fill: "#215965"
+                  })
+                ]),
+                _createElementVNode("g", { transform: "rotate(-9 108 73)" }, [
+                  _createElementVNode("rect", {
+                    x: "47",
+                    y: "22",
+                    width: "114",
+                    height: "100",
+                    rx: "14",
+                    fill: "#092b3e",
+                    stroke: "#8ff0d7",
+                    "stroke-width": "2"
+                  }),
+                  _createElementVNode("path", {
+                    d: "M47 47V36q0-14 14-14h86q14 0 14 14v11Z",
+                    fill: "#63d7b9"
+                  }),
+                  _createElementVNode("path", {
+                    d: "M73 14v16m62-16v16",
+                    stroke: "#dcfff4",
+                    "stroke-linecap": "round",
+                    "stroke-width": "7"
+                  }),
+                  _createElementVNode("path", {
+                    d: "M67 63h3m20 0h3m20 0h3m20 0h3M67 82h3m20 0h3m20 0h3M67 101h3m20 0h3",
+                    stroke: "#8dd6d4",
+                    "stroke-width": "10",
+                    "stroke-linecap": "round"
+                  })
+                ]),
+                _createElementVNode("circle", {
+                  cx: "155",
+                  cy: "94",
+                  r: "32",
+                  fill: "#173f4d",
+                  stroke: "#75eac7",
+                  "stroke-width": "3"
+                }),
+                _createElementVNode("path", {
+                  d: "M140 94l10 10 20-21",
+                  stroke: "#8dfad8",
+                  "stroke-width": "7",
+                  "stroke-linecap": "round",
+                  "stroke-linejoin": "round"
+                }),
+                _createElementVNode("path", {
+                  d: "M193 22q1 11 11 12-10 1-11 12-1-11-11-12 10-1 11-12",
+                  fill: "#ffce8a"
+                }),
+                _createElementVNode("circle", {
+                  cx: "28",
+                  cy: "58",
+                  r: "4",
+                  fill: "#77dec6"
+                })
+              ]))
             ]),
             _createElementVNode("nav", null, [
               (_openBlock(true), _createElementBlock(_Fragment, null, _renderList({'':'全部账号',..._ctx.data.sites}, (name, k) => {
                 return (_openBlock(), _createElementBlock("button", {
                   key: k,
                   class: _normalizeClass({active:_ctx.site===k}),
-                  onClick: $event => {_ctx.site=k;_ctx.status=''}
-                }, _toDisplayString(name), 11 /* TEXT, CLASS, PROPS */, ["onClick"]))
+                  onClick: $event => {_ctx.site=k;_ctx.status='';_ctx.query=''}
+                }, [
+                  _createTextVNode(_toDisplayString(name), 1 /* TEXT */),
+                  _createElementVNode("em", null, _toDisplayString(_ctx.siteCount(k)), 1 /* TEXT */)
+                ], 10 /* CLASS, PROPS */, ["onClick"]))
               }), 128 /* KEYED_FRAGMENT */))
+            ]),
+            _createElementVNode("div", { class: "flex csl-tools" }, [
+              _createElementVNode("label", { class: "find" }, [
+                _createVNode(_component_Glyph, { name: "find" }),
+                _withDirectives(_createElementVNode("input", {
+                  type: "search",
+                  "aria-label": "搜索账号",
+                  placeholder: "搜索站点、账号或 UID",
+                  "onUpdate:modelValue": $event => ((_ctx.query) = $event)
+                }, null, 8 /* PROPS */, ["onUpdate:modelValue"]), [
+                  [_vModelText, _ctx.query]
+                ])
+              ]),
+              _createElementVNode("small", { class: "push" }, "共 " + _toDisplayString(_ctx.rows.length) + " 个账号", 1 /* TEXT */)
             ]),
             (_ctx.rows.length)
               ? (_openBlock(), _createElementBlock("div", {
-                  key: 1,
+                  key: 0,
                   class: "csl-row csl-label"
                 }, [
                   _createElementVNode("span", null, "站点与账号"),
@@ -191,7 +431,7 @@ return function render(_ctx, _cache) {
                 key: r.key,
                 class: "csl-row"
               }, [
-                _createElementVNode("div", { class: "csl-flex" }, [
+                _createElementVNode("div", { class: "flex" }, [
                   _createElementVNode("span", {
                     class: _normalizeClass(["csl-avatar", r.site])
                   }, _toDisplayString({sehuatang:'98',chiphell:'CH',dian115:'颠'}[r.site]), 3 /* TEXT, CLASS */),
@@ -214,8 +454,9 @@ return function render(_ctx, _cache) {
                       ? (_openBlock(), _createElementBlock("small", { key: 1 }, "自动尝试 " + _toDisplayString(r.attempts) + " / " + _toDisplayString(r.limit), 1 /* TEXT */))
                       : (_openBlock(), _createElementBlock("small", { key: 2 }, _toDisplayString(r.source||(r.mode==='mp'?'CookieCloud':'手动 Cookie')), 1 /* TEXT */))
                 ]),
-                _createElementVNode("div", { class: "csl-flex" }, [
+                _createElementVNode("div", { class: "flex" }, [
                   _createElementVNode("button", {
+                    class: "link",
                     onClick: $event => (_ctx.show('detail',r))
                   }, "详情", 8 /* PROPS */, ["onClick"]),
                   (_ctx.data.enabled)
@@ -229,7 +470,7 @@ return function render(_ctx, _cache) {
                     ? (_openBlock(), _createElementBlock("button", {
                         key: 1,
                         onClick: $event => (_ctx.show('confirm',r)),
-                        class: "csl-primary"
+                        class: "primary"
                       }, "补签", 8 /* PROPS */, ["onClick"]))
                     : _createCommentVNode("v-if", true),
                   (r.group==='issue'&&_ctx.show_switch!==false)
@@ -243,9 +484,9 @@ return function render(_ctx, _cache) {
             }), 128 /* KEYED_FRAGMENT */)),
             (!_ctx.rows.length)
               ? (_openBlock(), _createElementBlock("p", {
-                  key: 2,
-                  class: "csl-empty"
-                }, _toDisplayString(_ctx.site&&!_ctx.data.selected.includes(_ctx.site)?'该站点未启用':_ctx.status?'没有符合条件的账号':'暂无可用账号，请在设置中添加或启用'), 1 /* TEXT */))
+                  key: 1,
+                  class: "empty"
+                }, _toDisplayString(_ctx.site&&!_ctx.data.selected.includes(_ctx.site)?'该站点未启用':_ctx.status||_ctx.query?'没有符合条件的账号':'暂无可用账号，请在设置中添加或启用'), 1 /* TEXT */))
               : _createCommentVNode("v-if", true)
           ], 64 /* STABLE_FRAGMENT */))
         : _createCommentVNode("v-if", true)
@@ -254,7 +495,7 @@ return function render(_ctx, _cache) {
       ? (_openBlock(), _createElementBlock("footer", { key: 0 }, [
           _createElementVNode("small", null, "22:30 · 查漏" + _toDisplayString(_ctx.data.enabled&&_ctx.data.evening?'开启':'关闭') + " · 汇总" + _toDisplayString(_ctx.data.enabled&&_ctx.data.summary?'开启':'关闭') + _toDisplayString(_ctx.data.reviewed?' · 今日已执行':''), 1 /* TEXT */),
           _createElementVNode("button", {
-            class: "csl-push",
+            class: "push link",
             onClick: $event => (_ctx.show('cloud'))
           }, "凭据检查", 8 /* PROPS */, ["onClick"])
         ]))
@@ -267,7 +508,7 @@ return function render(_ctx, _cache) {
       _createElementVNode("header", null, [
         _createElementVNode("b", { id: "csl-heading" }, _toDisplayString(_ctx.modal==='cloud'?'凭据检查':_ctx.selected?_ctx.data.sites[_ctx.selected.site]+' · '+_ctx.selected.name:''), 1 /* TEXT */),
         _createElementVNode("button", {
-          class: "csl-close",
+          class: "close",
           "aria-label": "关闭详情",
           onClick: _ctx.hide
         }, [
@@ -301,7 +542,7 @@ return function render(_ctx, _cache) {
               _createElementVNode("footer", null, [
                 _createElementVNode("button", { onClick: _ctx.hide }, "取消", 8 /* PROPS */, ["onClick"]),
                 _createElementVNode("button", {
-                  class: "csl-primary",
+                  class: "primary",
                   disabled: _ctx.posting||!_ctx.selected.can_run,
                   onClick: $event => (_ctx.act(_ctx.selected,'run'))
                 }, "确认补签", 8 /* PROPS */, ["disabled", "onClick"])
@@ -310,14 +551,14 @@ return function render(_ctx, _cache) {
           : (_ctx.selected&&_ctx.modal==='detail')
             ? (_openBlock(), _createElementBlock(_Fragment, { key: 2 }, [
                 _createElementVNode("section", null, [
-                  _createElementVNode("div", { class: "csl-flex" }, [
+                  _createElementVNode("div", { class: "flex" }, [
                     _createElementVNode("b", {
                       class: _normalizeClass(_ctx.selected.group)
                     }, _toDisplayString(_ctx.selected.result), 3 /* TEXT, CLASS */),
                     _createTextVNode(_toDisplayString(_ctx.selected.step), 1 /* TEXT */)
                   ]),
                   _createElementVNode("small", null, "最近成功 " + _toDisplayString(_ctx.selected.stats.last||'—') + " · " + _toDisplayString(_ctx.selected.source||'暂无核验来源'), 1 /* TEXT */),
-                  _createElementVNode("article", { class: "csl-flex" }, [
+                  _createElementVNode("article", { class: "flex" }, [
                     _createElementVNode("div", null, "连续 " + _toDisplayString(_ctx.selected.stats.streak) + " 天", 1 /* TEXT */),
                     _createElementVNode("div", null, "本月成功 " + _toDisplayString(_ctx.selected.stats.observed?Math.round(_ctx.selected.stats.wins*100/_ctx.selected.stats.observed)+'%':'—') + "（" + _toDisplayString(_ctx.selected.stats.wins) + "/" + _toDisplayString(_ctx.selected.stats.observed) + " 天）", 1 /* TEXT */),
                     _createElementVNode("div", null, "本月收益 " + _toDisplayString(_ctx.selected.stats.earned??'—') + " " + _toDisplayString(_ctx.selected.unit), 1 /* TEXT */)
@@ -350,7 +591,7 @@ return function render(_ctx, _cache) {
                       onClick: $event => (_ctx.view='daily')
                     }, "每日变化", 10 /* CLASS, PROPS */, ["onClick"])
                   ]),
-                  _createElementVNode("div", { class: "csl-flex" }, [
+                  _createElementVNode("div", { class: "flex" }, [
                     (_ctx.date)
                       ? (_openBlock(), _createElementBlock("button", {
                           key: 0,
@@ -393,7 +634,7 @@ return function render(_ctx, _cache) {
                   (_ctx.pages>1)
                     ? (_openBlock(), _createElementBlock("div", {
                         key: 1,
-                        class: "csl-flex"
+                        class: "flex"
                       }, [
                         _createElementVNode("button", {
                           disabled: _ctx.page===1,
@@ -423,7 +664,7 @@ return function render(_ctx, _cache) {
                       (_ctx.selected.can_run)
                         ? (_openBlock(), _createElementBlock("button", {
                             key: 1,
-                            class: "csl-primary",
+                            class: "primary",
                             onClick: $event => (_ctx.show('confirm',_ctx.selected))
                           }, "手动补签", 8 /* PROPS */, ["onClick"]))
                         : _createCommentVNode("v-if", true)
@@ -435,19 +676,25 @@ return function render(_ctx, _cache) {
   ]))
 }})(),
     setup(p,{emit}){
-      emit('layout',{maxWidth:'70rem'})
+      emit('layout',{maxWidth:'72rem'})
       const data=ref(), error=ref(''), busy=ref(false), posting=ref(false)
       const status=ref(''), site=ref(''), key=ref(''), modal=ref(''), dialog=ref()
       const date=ref(''), range=ref(30), view=ref('logs'), filter=ref('all'), page=ref(1)
       const all=computed(()=>data.value?.rows||[])
       const selected=computed(()=>all.value.find(x=>x.key===key.value))
       const siteRows=computed(()=>all.value.filter(x=>!site.value||x.site===site.value))
-      const rows=computed(()=>siteRows.value.filter(x=>!status.value||x.group===status.value))
+      const query=ref('')
+      const rows=computed(()=>siteRows.value.filter(x=>
+        (!status.value||x.group===status.value)&&
+        [data.value.sites[x.site],x.name,x.uid].some(v=>String(v??'').toLowerCase().includes(query.value.trim().toLowerCase()))))
+      const siteCount=k=>all.value.filter(x=>!k||x.site===k).length
       const cards=computed(()=>{
         const count=k=>siteRows.value.filter(x=>x.group===k).length
-        const n=siteRows.value.length
-        return [['','今日进度',count('ok')+' / '+n],['ok','已完成',count('ok')],
-                ['auto','自动处理中',count('auto')],['issue','需要处理',count('issue')]]
+        const n=siteRows.value.length, done=count('ok')
+        return [['','今日进度',n?Math.round(done*100/n)+'%':'—',done+' / '+n+' 个账号','calendar',''],
+                ['ok','已完成',done,'今日任务成功','done','green'],
+                ['auto','自动处理',count('auto'),'计划执行或复核','wait',''],
+                ['issue','需处理',count('issue'),'需核验或更新凭据','alert','warn']]
       })
       const records=computed(()=>{
         if(!selected.value)return []
@@ -498,31 +745,183 @@ return function render(_ctx, _cache) {
         }catch{hide();error.value='未收到任务确认，请刷新后核对状态'}
         finally{posting.value=false}
       }
-      return {data,error,busy,posting,status,site,rows,all,cards,selected,modal,dialog,records,date,
+      return {query,siteCount,data,error,busy,posting,status,site,rows,all,cards,selected,modal,dialog,records,date,
         range,view,filter,page,pages,refresh,settings,show,hide,choose,act,siteIndex}
     }
   }
-    const Config={
-    props,emits,components:{Style,Glyph,Snapshot},render:(function(){const { resolveComponent: _resolveComponent, createVNode: _createVNode, createElementVNode: _createElementVNode, toDisplayString: _toDisplayString, createTextVNode: _createTextVNode, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, renderList: _renderList, Fragment: _Fragment, normalizeClass: _normalizeClass, resolveDynamicComponent: _resolveDynamicComponent, createBlock: _createBlock } = Vue
+    // Search the form schema only. Never index current values or credential hints.
+  function useSettingsSearch(panels,group){
+    const term=ref(''), container=ref(), opened=reactive(new Map())
+    const fields=computed(()=>{
+      const result=[]
+      panels.value.forEach((panel,index)=>{
+        function walk(node,branch){
+          const {model:key,label}=node.props||{}
+          if(key&&label)result.push({key,label,index,branch})
+          node.content?.forEach((child,i)=>{
+            const next=node.component==='VExpansionPanels'
+              ? {node,value:child.props?.value??i,multiple:!!node.props?.multiple,number:node.content.length>1?i+1:0,parent:branch} : branch
+            walk(child,next)
+          })
+        }
+        walk(panel)
+      })
+      return result
+    })
+    const hits=computed(()=>fields.value.filter(f=>f.label.toLowerCase().includes(term.value.trim().toLowerCase())))
+    function bindPanel(node,attr){
+      if(node.component!=='VExpansionPanels')return
+      attr.modelValue=opened.get(node)
+      attr['onUpdate:modelValue']=v=>opened.set(node,v)
+    }
+    async function jump({key,index,branch}){
+      group.value=index
+      term.value=''
+      for(let b=branch;b;b=b.parent){
+        opened.set(b.node,b.multiple?[...new Set([...(opened.get(b.node)||[]),b.value])]:b.value)
+      }
+      await Vue.nextTick()
+      const el=Array.from(container.value?.querySelectorAll('[data-field]')||[]).find(e=>e.dataset.field===key)
+      if(!el)return
+      el.scrollIntoView({block:'center'})
+      el.classList.add('found')
+      setTimeout(()=>el.classList.remove('found'),2400)
+    }
+    return {term,container,hits,jump,bindPanel}
+  }
+  const Config={
+    props,emits,components:{Style,Glyph,Snapshot},render:(function(){const { resolveComponent: _resolveComponent, createVNode: _createVNode, createElementVNode: _createElementVNode, openBlock: _openBlock, createElementBlock: _createElementBlock, toDisplayString: _toDisplayString, createTextVNode: _createTextVNode, createCommentVNode: _createCommentVNode, vModelText: _vModelText, withDirectives: _withDirectives, renderList: _renderList, Fragment: _Fragment, normalizeClass: _normalizeClass, normalizeStyle: _normalizeStyle, resolveDynamicComponent: _resolveDynamicComponent, createBlock: _createBlock } = Vue
 
 return function render(_ctx, _cache) {
   const _component_Style = _resolveComponent("Style")
   const _component_Glyph = _resolveComponent("Glyph")
   const _component_Snapshot = _resolveComponent("Snapshot")
 
-  return (_openBlock(), _createElementBlock("div", { class: "csl" }, [
+  return (_openBlock(), _createElementBlock("div", { class: "mp-dashboard csl" }, [
     _createVNode(_component_Style),
     _createElementVNode("header", null, [
-      _createElementVNode("div", { class: "csl-logo" }, [
-        _createVNode(_component_Glyph, { name: "tune" })
-      ]),
-      _createElementVNode("div", null, [
-        _createElementVNode("b", null, "站点自动签到"),
-        _createElementVNode("small", null, "插件设置 · " + _toDisplayString(_ctx.model.enabled?'已开启':'已关闭'), 1 /* TEXT */)
+      _createElementVNode("div", { class: "heading" }, [
+        (_openBlock(), _createElementBlock("svg", {
+          xmlns: "http://www.w3.org/2000/svg",
+          viewBox: "0 0 128 128",
+          width: "512",
+          height: "512",
+          fill: "none",
+          "aria-hidden": "true",
+          class: "csl-logo"
+        }, [
+          _createElementVNode("defs", null, [
+            _createElementVNode("linearGradient", {
+              id: "csl-shell",
+              x1: ".1",
+              y1: ".05",
+              x2: ".84",
+              y2: "1"
+            }, [
+              _createElementVNode("stop", { "stop-color": "#217572" }),
+              _createElementVNode("stop", {
+                offset: ".53",
+                "stop-color": "#123d4e"
+              }),
+              _createElementVNode("stop", {
+                offset: "1",
+                "stop-color": "#0d2236"
+              })
+            ]),
+            _createElementVNode("linearGradient", {
+              id: "csl-jade",
+              x1: "0",
+              y1: "0",
+              x2: "1",
+              y2: ".9"
+            }, [
+              _createElementVNode("stop", { "stop-color": "#9effdf" }),
+              _createElementVNode("stop", {
+                offset: "1",
+                "stop-color": "#27c7ac"
+              })
+            ]),
+            _createElementVNode("linearGradient", {
+              id: "csl-ice",
+              x1: ".2",
+              y1: ".1",
+              x2: ".7",
+              y2: "1"
+            }, [
+              _createElementVNode("stop", { "stop-color": "#fff" }),
+              _createElementVNode("stop", {
+                offset: "1",
+                "stop-color": "#d1f6ee"
+              })
+            ])
+          ]),
+          _createElementVNode("rect", {
+            x: "1",
+            y: "1",
+            width: "126",
+            height: "126",
+            rx: "31",
+            fill: "url(#csl-shell)"
+          }),
+          _createElementVNode("rect", {
+            x: "2",
+            y: "2",
+            width: "124",
+            height: "124",
+            rx: "30",
+            stroke: "#afffe5",
+            "stroke-opacity": ".18",
+            "stroke-width": "2"
+          }),
+          _createElementVNode("rect", {
+            x: "21",
+            y: "27",
+            width: "86",
+            height: "82",
+            rx: "17",
+            fill: "#081929",
+            opacity: ".45"
+          }),
+          _createElementVNode("rect", {
+            x: "21",
+            y: "24",
+            width: "86",
+            height: "81",
+            rx: "16",
+            fill: "url(#csl-ice)"
+          }),
+          _createElementVNode("path", {
+            d: "M21 49v-9q0-16 16-16h54q16 0 16 16v9Z",
+            fill: "url(#csl-jade)"
+          }),
+          _createElementVNode("g", { "stroke-linecap": "round" }, [
+            _createElementVNode("path", {
+              d: "M43 21v13M85 21v13",
+              stroke: "#164c56",
+              "stroke-width": "13"
+            }),
+            _createElementVNode("path", {
+              d: "M43 20v11M85 20v11",
+              stroke: "#f4fffa",
+              "stroke-width": "8"
+            }),
+            _createElementVNode("path", {
+              d: "M44 75l13 13 27-27",
+              stroke: "#0d7469",
+              "stroke-width": "11",
+              "stroke-linejoin": "round"
+            })
+          ])
+        ])),
+        _createElementVNode("div", null, [
+          _createTextVNode("站点自动签到"),
+          _createElementVNode("small", null, "插件设置　/　" + _toDisplayString(_ctx.model.enabled?'已启用':'已停用'), 1 /* TEXT */)
+        ])
       ]),
       _createElementVNode("button", {
-        class: "csl-close",
-        "aria-label": "关闭设置",
+        class: "close",
+        "aria-label": "关闭",
+        title: "关闭",
         onClick: $event => (_ctx.$emit('close'))
       }, [
         _createVNode(_component_Glyph, { name: "close" })
@@ -536,21 +935,57 @@ return function render(_ctx, _cache) {
           ]))
         : (!_ctx.ready)
           ? (_openBlock(), _createElementBlock("p", { key: 1 }, "正在加载设置…"))
-          : (_openBlock(), _createElementBlock("div", {
-              key: 2,
-              class: "csl-config"
-            }, [
-              _createElementVNode("aside", null, [
-                (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.sections, (g, i) => {
-                  return (_openBlock(), _createElementBlock("button", {
-                    key: g,
-                    class: _normalizeClass({active:_ctx.group===i}),
-                    onClick: $event => (_ctx.group=i)
-                  }, _toDisplayString(g), 11 /* TEXT, CLASS, PROPS */, ["onClick"]))
-                }), 128 /* KEYED_FRAGMENT */))
+          : (_openBlock(), _createElementBlock("div", { key: 2 }, [
+              _createElementVNode("div", { class: "flex" }, [
+                _createElementVNode("label", { class: "find" }, [
+                  _createVNode(_component_Glyph, { name: "find" }),
+                  _withDirectives(_createElementVNode("input", {
+                    type: "search",
+                    "aria-label": "搜索设置",
+                    placeholder: "搜索设置",
+                    "onUpdate:modelValue": $event => ((_ctx.term) = $event)
+                  }, null, 8 /* PROPS */, ["onUpdate:modelValue"]), [
+                    [_vModelText, _ctx.term]
+                  ])
+                ]),
+                _createElementVNode("small", { class: "push full" }, "修改后点击「保存设置」生效")
               ]),
-              _createElementVNode("div", null, [
-                _createElementVNode("div", { class: "csl-form" }, [
+              (_ctx.term.trim())
+                ? (_openBlock(), _createElementBlock("div", {
+                    key: 0,
+                    class: "hits"
+                  }, [
+                    (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.hits, (hit) => {
+                      return (_openBlock(), _createElementBlock("button", {
+                        key: hit.key,
+                        onClick: $event => (_ctx.jump(hit))
+                      }, [
+                        _createTextVNode(_toDisplayString(hit.label), 1 /* TEXT */),
+                        _createElementVNode("small", null, _toDisplayString(_ctx.sections[hit.index]) + _toDisplayString(hit.branch?.number?' · 第 '+hit.branch.number+' 项':'') + "　›", 1 /* TEXT */)
+                      ], 8 /* PROPS */, ["onClick"]))
+                    }), 128 /* KEYED_FRAGMENT */)),
+                    (!_ctx.hits.length)
+                      ? (_openBlock(), _createElementBlock("p", {
+                          key: 0,
+                          class: "empty"
+                        }, "没有匹配的设置"))
+                      : _createCommentVNode("v-if", true)
+                  ]))
+                : _createCommentVNode("v-if", true),
+              _createElementVNode("nav", {
+                class: "menu",
+                style: _normalizeStyle({'--groups':_ctx.sections.length})
+              }, [
+                (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.sections, (s, i) => {
+                  return (_openBlock(), _createElementBlock("button", {
+                    key: s,
+                    class: _normalizeClass({active:_ctx.group===i}),
+                    onClick: $event => {_ctx.group=i;_ctx.term=''}
+                  }, _toDisplayString(s), 11 /* TEXT, CLASS, PROPS */, ["onClick"]))
+                }), 128 /* KEYED_FRAGMENT */))
+              ], 4 /* STYLE */),
+              _createElementVNode("div", { ref: "container" }, [
+                _createElementVNode("div", { class: "form" }, [
                   (_openBlock(), _createBlock(_resolveDynamicComponent(_ctx.Fields), { key: _ctx.group }))
                 ]),
                 (_ctx.group===0)
@@ -582,7 +1017,7 @@ return function render(_ctx, _cache) {
                         : _createCommentVNode("v-if", true)
                     ], 64 /* STABLE_FRAGMENT */))
                   : _createCommentVNode("v-if", true)
-              ])
+              ], 512 /* NEED_PATCH */)
             ]))
     ]),
     _createElementVNode("footer", null, [
@@ -592,9 +1027,8 @@ return function render(_ctx, _cache) {
             onClick: $event => (_ctx.$emit('switch'))
           }, "查看数据", 8 /* PROPS */, ["onClick"]))
         : _createCommentVNode("v-if", true),
-      _createElementVNode("small", { class: "csl-push" }, "保存后生效"),
       _createElementVNode("button", {
-        class: "csl-primary",
+        class: "primary push",
         disabled: !_ctx.ready,
         onClick: _ctx.save
       }, "保存设置", 8 /* PROPS */, ["disabled", "onClick"])
@@ -604,9 +1038,9 @@ return function render(_ctx, _cache) {
       "aria-label": "确认设置"
     }, [
       _createElementVNode("header", null, [
-        _createTextVNode("确认保存"),
+        _createElementVNode("b", null, "确认保存"),
         _createElementVNode("button", {
-          class: "csl-close",
+          class: "close",
           "aria-label": "关闭确认",
           onClick: $event => (_ctx.confirm.close())
         }, [
@@ -624,7 +1058,7 @@ return function render(_ctx, _cache) {
           onClick: $event => (_ctx.confirm.close())
         }, "取消", 8 /* PROPS */, ["onClick"]),
         _createElementVNode("button", {
-          class: "csl-primary",
+          class: "primary",
           onClick: _ctx.save
         }, "确认保存", 8 /* PROPS */, ["onClick"])
       ])
@@ -648,14 +1082,17 @@ return function render(_ctx, _cache) {
         }catch{error.value=true}
       }
       onMounted(load)
+      const search=useSettingsSearch(panels,group)
       function field(node){
         const attr={...node.props}, type=node.component, k=attr.model
         if(k){
+          attr['data-field']=k
           delete attr.model
           attr.modelValue=model[k]
           attr['onUpdate:modelValue']=v=>{model[k]=v}
           if(k.endsWith('_cookie'))attr.type='password'
         }
+        search.bindPanel(node,attr)
         const children=()=>node.content?node.content.map(field):node.text
         return type.startsWith('V')?h(resolveComponent(type),attr,node.content||node.text?
           {default:children}:undefined):h(type,attr,children())
@@ -669,7 +1106,7 @@ return function render(_ctx, _cache) {
         confirm.value.close()
         emit('save',JSON.parse(JSON.stringify(model)))
       }
-      return {model,sections,group,Fields,error,ready,load,confirm,save,showCloud}
+      return {...search,model,sections,group,Fields,error,ready,load,confirm,save,showCloud}
     }
   }
 

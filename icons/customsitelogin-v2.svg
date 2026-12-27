@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512" fill="none" aria-hidden="true" class="csl-logo">
+  <defs>
+    <linearGradient id="csl-shell" x1=".1" y1=".05" x2=".84" y2="1">
+      <stop stop-color="#217572"/><stop offset=".53" stop-color="#123d4e"/><stop offset="1" stop-color="#0d2236"/>
+    </linearGradient>
+    <linearGradient id="csl-jade" x1="0" y1="0" x2="1" y2=".9">
+      <stop stop-color="#9effdf"/><stop offset="1" stop-color="#27c7ac"/>
+    </linearGradient>
+    <linearGradient id="csl-ice" x1=".2" y1=".1" x2=".7" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#d1f6ee"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="126" height="126" rx="31" fill="url(#csl-shell)"/>
+  <rect x="2" y="2" width="124" height="124" rx="30" stroke="#afffe5" stroke-opacity=".18" stroke-width="2"/>
+  <rect x="21" y="27" width="86" height="82" rx="17" fill="#081929" opacity=".45"/>
+  <rect x="21" y="24" width="86" height="81" rx="16" fill="url(#csl-ice)"/>
+  <path d="M21 49v-9q0-16 16-16h54q16 0 16 16v9Z" fill="url(#csl-jade)"/>
+  <g stroke-linecap="round">
+    <path d="M43 21v13M85 21v13" stroke="#164c56" stroke-width="13"/>
+    <path d="M43 20v11M85 20v11" stroke="#f4fffa" stroke-width="8"/>
+    <path d="M44 75l13 13 27-27" stroke="#0d7469" stroke-width="11" stroke-linejoin="round"/>
+  </g>
+</svg>

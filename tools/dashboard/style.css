@@ -1,0 +1,128 @@
+.mp-dashboard {
+  --ink:rgb(var(--v-theme-on-surface,30,43,63));--paper:rgb(var(--v-theme-surface,255,255,255));
+  --line:rgba(var(--v-theme-on-surface,30,43,63),.13);--muted:rgba(var(--v-theme-on-surface,30,43,63),.66);
+  --wash:rgba(var(--v-theme-on-surface,30,43,63),.04);--tint:rgba(39,163,143,.10);
+  --brand:#097b70;--jade:color-mix(in srgb,#14ad95 65%,var(--ink));
+  --warn:color-mix(in srgb,#e08a0a 63%,var(--ink));--red:color-mix(in srgb,#eb535e 75%,var(--ink));
+  background:var(--paper);color:var(--ink);font-size:14px;line-height:1.55;text-align:start;
+  display:flex;flex-direction:column;width:100%;max-height:88vh;max-height:88dvh;overflow:hidden;
+  container:mpdash / inline-size;border-radius:16px;overflow-wrap:anywhere
+}
+.mp-dashboard * {box-sizing:border-box}
+.mp-dashboard :is(.bar,.heading,.find,nav,footer,.signals,.overview,.flex) {display:flex;align-items:center;gap:8px;min-width:0}
+.mp-dashboard :is(nav,footer,.signals,.flex) {flex-wrap:wrap}
+.mp-dashboard header {display:flex;align-items:center;padding:15px 15px 15px 24px;gap:8px;border-bottom:1px solid var(--line);flex:none;font-size:17px}
+.mp-dashboard .heading {font-size:19px;font-weight:700;letter-spacing:.35px;gap:12px}
+.mp-dashboard .heading svg {width:42px;height:42px;flex:none}
+.mp-dashboard small {display:block;font-size:12px;font-weight:400;color:var(--muted)}
+.mp-dashboard .heading small {font-size:11px;letter-spacing:.4px;font-weight:500}
+.mp-dashboard .icon {width:17px;height:17px;flex:none}
+.mp-dashboard :is(.push,.bar,header>b+button,.heading+button) {margin-inline-start:auto}
+.mp-dashboard :is(main,dialog>section) {padding:14px 24px 18px;overflow:auto;overscroll-behavior:contain;min-height:0}
+.mp-dashboard footer {flex:none;padding:12px 24px;border-top:1px solid var(--line);font-size:13px}
+.mp-dashboard :where(button,select,.find):not(:where(.form *)) {
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:8px 12px;
+  font:inherit;font-size:13px;line-height:1.4;font-weight:600;border:1px solid var(--line);border-radius:9px;
+  color:inherit;background:var(--paper);cursor:pointer;max-width:100%;transition:background-color .16s,border-color .16s
+}
+.mp-dashboard :where(button):not(:where(.form *)):disabled {cursor:default;opacity:.5}
+.mp-dashboard :where(button):not(:where(.form *)):not(:disabled):hover {border-color:var(--brand);background:var(--tint)}
+.mp-dashboard :focus-visible {outline:2px solid #38b5a9;outline-offset:2px}
+.mp-dashboard button.primary {background:var(--brand);color:white;border-color:transparent}
+.mp-dashboard button.primary:hover:not(:disabled) {background:#08655d}
+.mp-dashboard button.close {width:42px;height:42px;border:0;padding:0;border-radius:50%;background:transparent;flex:none}
+.mp-dashboard .close .icon {width:23px;height:23px}
+.mp-dashboard button.link,.mp-dashboard nav button.active {background:var(--tint);color:var(--jade);border-color:transparent}
+.mp-dashboard .signals {gap:5px 19px;margin-bottom:14px;font-size:13px}
+.mp-dashboard .signals span:before {content:"";display:inline-block;width:8px;height:8px;margin-right:7px;border-radius:50%;background:#e39b46}
+.mp-dashboard .signals .on:before {background:#22b092}
+.mp-dashboard .signals small {margin-left:auto;font-variant-numeric:tabular-nums}
+.mp-dashboard .overview {padding:12px 18px 12px 12px;min-height:144px;border-radius:17px;color:#fff;background:linear-gradient(108deg,#122739,#124852)}
+.mp-dashboard .art {width:20%;max-width:197px;flex:none}
+.mp-dashboard .metrics {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));flex:1;min-width:0}
+.mp-dashboard .metrics button {position:relative;display:grid;justify-content:stretch;gap:3px;border:0;background:transparent;text-align:left;padding:12px 1.95cqw;color:white;font-weight:500}
+.mp-dashboard .metrics button+button:before {content:"";position:absolute;left:0;top:18%;height:64%;border-left:1px solid #bde9e82b}
+.mp-dashboard .metrics button:hover:not(:disabled),.mp-dashboard .metrics button.active {background:#a9fff112}
+.mp-dashboard .metrics button.active {box-shadow:inset 0 -2px #63dec8}
+.mp-dashboard .metrics span {display:flex;align-items:center;gap:7px;color:#e0f0f3;font-size:14px}
+.mp-dashboard .metrics .icon {color:#83dccc}
+.mp-dashboard .metrics strong {font-size:30px;font-variant-numeric:tabular-nums;color:white;font-weight:650}
+.mp-dashboard .metrics strong.green {color:#74e7c6}
+.mp-dashboard .metrics strong.warn {color:#ffcf91}
+.mp-dashboard .metrics small {font-size:12px;color:#b3d1d9}
+.mp-dashboard nav {gap:5px;border-bottom:1px solid var(--line);padding:13px 0}
+.mp-dashboard nav button {border-color:transparent;background:transparent;white-space:nowrap}
+.mp-dashboard nav button.active {box-shadow:inset 0 -2px #158d80}
+.mp-dashboard nav em {padding:1px 6px;border-radius:6px;font-size:12px;background:var(--wash);font-style:normal}
+.mp-dashboard .find,.mp-dashboard select:not(:where(.form *)) {font-weight:400;appearance:auto;min-width:0}
+.mp-dashboard .find {flex:1;max-width:360px;color:var(--muted);cursor:text}
+.mp-dashboard .find input {flex:1;min-width:0;font:inherit;border:none;outline:none;background:none;color:var(--ink)}
+.mp-dashboard .find:focus-within {border-color:var(--brand)}
+.mp-dashboard input[type=checkbox]:not(.form *) {width:17px;height:17px;flex:none;appearance:auto;accent-color:var(--brand);vertical-align:middle}
+.mp-dashboard .notice,.mp-dashboard .summary,.mp-dashboard article {background:var(--wash);padding:12px 14px;border-radius:10px;margin:12px 0;font-size:13px}
+.mp-dashboard .notice {color:var(--warn);background:#ea9b3422}
+.mp-dashboard .empty {padding:36px 0;text-align:center;color:var(--muted)}
+.mp-dashboard dialog {margin:auto;width:min(600px,94vw);max-height:85dvh;overflow:auto;color:var(--ink);background:var(--paper);border:1px solid var(--line);padding:0;border-radius:16px;overflow-wrap:anywhere}
+.mp-dashboard dialog[open] {display:flex;flex-direction:column}
+.mp-dashboard dialog::backdrop {background:#0b1e3180}
+.mp-dashboard dialog p {margin-block:10px}
+.mp-dashboard dialog footer {justify-content:flex-end}
+.mp-dashboard .hits button {width:100%;justify-content:space-between;text-align:left;padding:12px;flex-wrap:wrap;border:none;border-bottom:1px solid var(--line)}
+.mp-dashboard .menu {display:grid;grid-template-columns:repeat(var(--groups),minmax(0,1fr));padding:12px 0}
+.mp-dashboard .menu button {padding-inline:2px}
+.mp-dashboard .form {--v-theme-primary:21,141,128;padding-top:16px}
+.mp-dashboard .form>.v-card {border:none;overflow:visible;background:transparent}
+.mp-dashboard .form>.v-card>.v-card-text {padding:6px 4px 0!important}
+.mp-dashboard .form :is(.v-expansion-panel,.v-expansion-panel-title,.v-col,.v-input,.v-chip) {min-width:0;max-width:100%}
+.mp-dashboard .form .v-card-text>.v-row {margin-inline:0}
+.mp-dashboard .form .v-card-text>.v-row>[class*="v-col"] {padding-inline:5px}
+.mp-dashboard .form .v-chip {height:auto;min-height:28px}
+.mp-dashboard .form .v-chip__content {white-space:normal;overflow-wrap:anywhere}
+.mp-dashboard .form [data-field].found {outline:2px solid #24b99f;outline-offset:3px;border-radius:8px}
+@container mpdash (max-width:920px) {
+ .mp-dashboard .art {display:none}
+ .mp-dashboard .metrics button {padding-inline:3cqw}
+}
+@container mpdash (max-width:760px) {
+ .mp-dashboard :is(main,dialog>section,footer) {padding:12px 14px}
+ .mp-dashboard header {padding:12px 7px 12px 14px;gap:5px}
+ .mp-dashboard .heading {font-size:16px;gap:8px}
+ .mp-dashboard .heading svg {width:34px;height:34px}
+ .mp-dashboard button.close {width:36px;height:36px}
+ .mp-dashboard .bar {gap:5px}
+ .mp-dashboard .menu {grid-template-columns:repeat(3,minmax(0,1fr));gap:3px}
+ .mp-dashboard .find {max-width:none}
+ .mp-dashboard .metrics button {padding-inline:2cqw}
+ .mp-dashboard .metrics small {font-size:11px}
+ .mp-dashboard .form .v-expansion-panel-text__wrapper {padding-inline:10px}
+ .mp-dashboard .form>.v-card>.v-card-text {padding-inline:0!important}
+}
+@container mpdash (max-width:610px) {
+ .mp-dashboard .full,.mp-dashboard .metrics small,.mp-dashboard .metrics .icon {display:none}
+ .mp-dashboard .signals {font-size:12px;gap:5px 10px;margin-bottom:10px}
+ .mp-dashboard .signals small {font-size:11px}
+ .mp-dashboard .overview {padding:8px 0;min-height:94px;border-radius:13px}
+ .mp-dashboard .metrics span {font-size:12px;justify-content:center}
+ .mp-dashboard .metrics button {padding:8px 0;text-align:center;gap:6px}
+ .mp-dashboard .metrics strong {font-size:clamp(17px,5.6cqw,23px)}
+ .mp-dashboard button:not(:where(.form *,.metrics *,.close)) {padding:7px 9px;font-size:12px}
+ .mp-dashboard nav {gap:2px;justify-content:space-between;padding:11px 0}
+ .mp-dashboard nav button:not(.form *) {font-size:12px;gap:3px;padding:8px 4px}
+ .mp-dashboard nav em {font-size:11px;padding:1px 4px}
+ .mp-dashboard small {font-size:11px}
+ .mp-dashboard .menu button {white-space:normal}
+}
+@container mpdash (max-width:410px) {
+ .mp-dashboard .heading {font-size:15px;gap:6px;letter-spacing:0}
+ .mp-dashboard .heading small {font-size:10px;letter-spacing:0}
+ .mp-dashboard .heading svg {width:30px;height:30px}
+ .mp-dashboard nav em {display:none}
+ .mp-dashboard nav button:not(.form *) {padding-inline:3px}
+ .mp-dashboard .bar .primary .icon {display:none}
+}
+@container mpdash (max-width:340px) {
+ .mp-dashboard .heading {font-size:14px}
+ .mp-dashboard .heading svg {width:25px;height:25px}
+ .mp-dashboard .metrics span {font-size:11px}
+ .mp-dashboard .bar button:not(.form *) {padding-inline:6px}
+}

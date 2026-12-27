@@ -1,27 +1,54 @@
-<div class="csl">
+<div class="mp-dashboard csl">
   <Style/>
   <header>
-    <div class="csl-logo"><Glyph name="calendar"/></div>
-    <div><b>站点自动签到</b><small>{{data?.now || '正在读取'}} · 北京时间</small></div>
-    <div class="csl-flex csl-controls">
-      <button v-if="show_switch!==false" @click="settings()"><Glyph name="tune"/>设置</button>
-      <button :disabled="busy" @click="refresh"><Glyph name="refresh"/>刷新</button>
+    <div class="heading"><!--MARK--><div>站点自动签到<small>MoviePilot　/　<!--VERSION--></small></div></div>
+    <div class="bar">
+      <button :disabled="busy" aria-label="刷新状态" title="刷新状态" @click="refresh"><Glyph name="refresh"/><span class="full">刷新</span></button>
+      <button class="primary" v-if="show_switch!==false" @click="settings()"><Glyph name="tune"/>设置</button>
     </div>
-    <button class="csl-close" aria-label="关闭" title="关闭" @click="$emit('close')"><Glyph name="close"/></button>
+    <button class="close" aria-label="关闭" title="关闭" @click="$emit('close')"><Glyph name="close"/></button>
   </header>
   <main>
-    <p v-if="error" role="alert" class="issue">{{error}}</p>
+    <p v-if="error" role="alert" class="notice">{{error}}</p>
+    <p v-if="!data&&!error">正在读取签到记录…</p>
     <template v-if="data">
-      <p v-if="!data.enabled">自动签到已关闭，前往设置开启。</p>
-      <div class="csl-metrics">
-        <button v-for="[id,label,n] in cards" :key="id" :class="[id,{active:status===id}]" @click="status=status===id?'':id">
-          <span>{{label}}</span><strong>{{n}}</strong>
-        </button>
+      <div class="signals">
+        <span :class="{on:data.enabled}">自动签到{{data.enabled?'开启':'关闭'}}</span>
+        <span :class="{on:data.enabled&&data.evening}">晚间查漏{{data.enabled&&data.evening?'开启':'关闭'}}</span>
+        <small>北京时间　{{data.now}}</small>
       </div>
-      <nav><button v-for="(name,k) in {'':'全部账号',...data.sites}" :key="k" :class="{active:site===k}" @click="site=k;status=''">{{name}}</button></nav>
+      <section class="overview" aria-label="今日签到概览">
+        <div class="metrics">
+          <button v-for="[id,label,n,hint,icon,tone] in cards" :key="id" :class="{active:id&&status===id}"
+            :aria-pressed="status===id" @click="status=status===id?'':id">
+            <span><Glyph :name="icon"/>{{label}}</span><strong :class="tone">{{n}}</strong><small>{{hint}}</small>
+          </button>
+        </div>
+        <svg class="art" aria-hidden="true" viewBox="0 0 224 140" fill="none">
+          <g stroke="#73dcca" stroke-width="1.5">
+            <ellipse cx="114" cy="76" rx="100" ry="38" transform="rotate(-17 114 76)" opacity=".35" stroke-dasharray="4 5"/>
+            <rect x="69" y="22" width="102" height="95" rx="12" transform="rotate(12 120 70)" fill="#215965"/>
+          </g>
+          <g transform="rotate(-9 108 73)">
+            <rect x="47" y="22" width="114" height="100" rx="14" fill="#092b3e" stroke="#8ff0d7" stroke-width="2"/>
+            <path d="M47 47V36q0-14 14-14h86q14 0 14 14v11Z" fill="#63d7b9"/>
+            <path d="M73 14v16m62-16v16" stroke="#dcfff4" stroke-linecap="round" stroke-width="7"/>
+            <path d="M67 63h3m20 0h3m20 0h3m20 0h3M67 82h3m20 0h3m20 0h3M67 101h3m20 0h3" stroke="#8dd6d4" stroke-width="10" stroke-linecap="round"/>
+          </g>
+          <circle cx="155" cy="94" r="32" fill="#173f4d" stroke="#75eac7" stroke-width="3"/>
+          <path d="M140 94l10 10 20-21" stroke="#8dfad8" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M193 22q1 11 11 12-10 1-11 12-1-11-11-12 10-1 11-12" fill="#ffce8a"/>
+          <circle cx="28" cy="58" r="4" fill="#77dec6"/>
+        </svg>
+      </section>
+      <nav><button v-for="(name,k) in {'':'全部账号',...data.sites}" :key="k" :class="{active:site===k}" @click="site=k;status='';query=''">{{name}}<em>{{siteCount(k)}}</em></button></nav>
+      <div class="flex csl-tools">
+        <label class="find"><Glyph name="find"/><input type="search" aria-label="搜索账号" placeholder="搜索站点、账号或 UID" v-model="query"/></label>
+        <small class="push">共 {{rows.length}} 个账号</small>
+      </div>
       <div v-if="rows.length" class="csl-row csl-label"><span>站点与账号</span><span>今日结果</span><span>下一步</span><span>账号操作</span></div>
       <div v-for="r in rows" :key="r.key" class="csl-row">
-        <div class="csl-flex">
+        <div class="flex">
           <span class="csl-avatar" :class="r.site">{{{sehuatang:'98',chiphell:'CH',dian115:'颠'}[r.site]}}</span>
           <div><b>{{data.sites[r.site]}} · {{r.name}}</b><small>{{r.uid?'UID '+r.uid:'待绑定 UID'}}</small></div>
         </div>
@@ -33,23 +60,23 @@
           <small v-else-if="r.group!=='ok'&&r.attempts!=null">自动尝试 {{r.attempts}} / {{r.limit}}</small>
           <small v-else>{{r.source||(r.mode==='mp'?'CookieCloud':'手动 Cookie')}}</small>
         </div>
-        <div class="csl-flex">
-          <button @click="show('detail',r)">详情</button>
+        <div class="flex">
+          <button class="link" @click="show('detail',r)">详情</button>
           <button v-if="data.enabled" :disabled="posting||r.running" @click="act(r,'verify')">{{r.running?'执行中':'只读核验'}}</button>
-          <button v-if="r.can_run" @click="show('confirm',r)" class="csl-primary">补签</button>
+          <button v-if="r.can_run" @click="show('confirm',r)" class="primary">补签</button>
           <button v-if="r.group==='issue'&&show_switch!==false" @click="settings(siteIndex[r.site])">更新凭据</button>
         </div>
       </div>
-      <p v-if="!rows.length" class="csl-empty">{{site&&!data.selected.includes(site)?'该站点未启用':status?'没有符合条件的账号':'暂无可用账号，请在设置中添加或启用'}}</p>
+      <p v-if="!rows.length" class="empty">{{site&&!data.selected.includes(site)?'该站点未启用':status||query?'没有符合条件的账号':'暂无可用账号，请在设置中添加或启用'}}</p>
     </template>
   </main>
   <footer v-if="data">
     <small>22:30 · 查漏{{data.enabled&&data.evening?'开启':'关闭'}} · 汇总{{data.enabled&&data.summary?'开启':'关闭'}}{{data.reviewed?' · 今日已执行':''}}</small>
-    <button class="csl-push" @click="show('cloud')">凭据检查</button>
+    <button class="push link" @click="show('cloud')">凭据检查</button>
   </footer>
   <dialog ref="dialog" aria-labelledby="csl-heading" @cancel.prevent="hide">
     <header><b id="csl-heading">{{modal==='cloud'?'凭据检查':selected?data.sites[selected.site]+' · '+selected.name:''}}</b>
-      <button class="csl-close" aria-label="关闭详情" @click="hide"><Glyph name="close"/></button>
+      <button class="close" aria-label="关闭详情" @click="hide"><Glyph name="close"/></button>
     </header>
     <section v-if="modal==='cloud'">
       <Snapshot :api="api"/>
@@ -62,13 +89,13 @@
       <section>确认给 {{selected.name}}（{{selected.uid?'UID '+selected.uid:'未绑定 UID'}}）补签？已完成的步骤将跳过。
         <p v-if="selected.wheel" class="auto">将按设置补足每日转盘 20 次，每次消耗 5 积分，最多消耗 100 积分。</p>
       </section>
-      <footer><button @click="hide">取消</button><button class="csl-primary" :disabled="posting||!selected.can_run" @click="act(selected,'run')">确认补签</button></footer>
+      <footer><button @click="hide">取消</button><button class="primary" :disabled="posting||!selected.can_run" @click="act(selected,'run')">确认补签</button></footer>
     </template>
     <template v-else-if="selected&&modal==='detail'">
       <section>
-        <div class="csl-flex"><b :class="selected.group">{{selected.result}}</b>{{selected.step}}</div>
+        <div class="flex"><b :class="selected.group">{{selected.result}}</b>{{selected.step}}</div>
         <small>最近成功 {{selected.stats.last||'—'}} · {{selected.source||'暂无核验来源'}}</small>
-        <article class="csl-flex">
+        <article class="flex">
           <div>连续 {{selected.stats.streak}} 天</div>
           <div>本月成功 {{selected.stats.observed?Math.round(selected.stats.wins*100/selected.stats.observed)+'%':'—'}}（{{selected.stats.wins}}/{{selected.stats.observed}} 天）</div>
           <div>本月收益 {{selected.stats.earned??'—'}} {{selected.unit}}</div>
@@ -79,7 +106,7 @@
         </div>
         <small><span class="ok">● 成功</span>　<span class="issue">● 未确认</span>　灰色无记录</small>
         <nav><button :class="{active:view==='logs'}" @click="view='logs'">执行日志</button><button :class="{active:view==='daily'}" @click="view='daily'">每日变化</button></nav>
-        <div class="csl-flex">
+        <div class="flex">
           <button v-if="date" @click="date=''">{{date}} ×</button>
           <template v-else><button v-for="n in [7,30,0]" :key="n" :class="{active:range===n}" @click="range=n">{{n?'近 '+n+' 天':'全部'}}</button></template>
           <select aria-label="结果筛选" v-model="filter"><option value="all">全部结果</option><option value="ok">成功</option><option value="failed">未确认</option></select>
@@ -95,12 +122,12 @@
           </template>
         </article>
         <p v-if="!records.length">暂无记录</p>
-        <div class="csl-flex" v-if="pages>1"><button :disabled="page===1" @click="page--">上一页</button>{{page}} / {{pages}}<button :disabled="page===pages" @click="page++">下一页</button></div>
+        <div class="flex" v-if="pages>1"><button :disabled="page===1" @click="page--">上一页</button>{{page}} / {{pages}}<button :disabled="page===pages" @click="page++">下一页</button></div>
       </section>
       <footer v-if="data.enabled">
         <button v-if="selected.site==='chiphell'" :disabled="posting||selected.running" @click="act(selected,'profile')">读取 UID</button>
         <button :disabled="posting||selected.running" @click="act(selected,'verify')">只读核验</button>
-        <button v-if="selected.can_run" class="csl-primary" @click="show('confirm',selected)">手动补签</button>
+        <button v-if="selected.can_run" class="primary" @click="show('confirm',selected)">手动补签</button>
       </footer>
     </template>
   </dialog>

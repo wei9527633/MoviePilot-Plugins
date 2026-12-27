@@ -14,15 +14,24 @@ export async function get(name) {
 
 function create(Vue) {
   const {ref, computed, reactive, onMounted, onUnmounted, watch, h, resolveComponent} = Vue
-  const Style = () => h('style', null, ".mr {\n --ink:rgb(var(--v-theme-on-surface,36,48,71));--paper:rgb(var(--v-theme-surface,255,255,255));\n --muted:rgba(var(--v-theme-on-surface,36,48,71),.68);--line:rgba(var(--v-theme-on-surface,36,48,71),.13);\n --accent:rgb(var(--v-theme-primary,85,87,217));--ok:rgb(var(--v-theme-success,20,125,114));\n --warn:color-mix(in srgb,rgb(var(--v-theme-warning,210,130,30)) 78%,var(--ink));\n --low:rgba(var(--v-theme-on-surface,36,48,71),.035);--tint:rgba(var(--v-theme-primary,85,87,217),.1);\n --amber:rgba(var(--v-theme-warning,220,145,40),.12);--mint:rgba(var(--v-theme-success,20,125,114),.11);\n position:relative;background:var(--paper);color:var(--ink);font-size:14px;line-height:1.55;display:flex;\n flex-direction:column;width:100%;max-height:90dvh;overflow:hidden;border-radius:15px;container:mr / inline-size;text-align:start;\n}\n.mr :is(.flex,header,footer,nav,.entry,.line){display:flex;align-items:center;gap:10px;flex-wrap:wrap}\n.mr :is(header,footer){padding:14px 22px;flex:none}\n.mr header{border-bottom:1px solid var(--line);font-size:18px}\n.mr footer{border-top:1px solid var(--line);padding-block:12px}\n.mr :is(main,dialog>section){padding:18px 22px;min-height:0;overflow:auto;overscroll-behavior:contain}\n.mr small{display:block;font-weight:400;font-size:12px;color:var(--muted)}\n.mr :is(button,select,input[type=search]):not(.form *){\n display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:13px;color:inherit;border-radius:8px;\n padding:7px 11px;line-height:1.5;cursor:pointer;border:1px solid var(--line);background:var(--paper);max-width:100%}\n.mr input[type=search]{min-width:0;width:185px;cursor:text}\n.mr select{appearance:auto;max-width:100%}\n.mr .tools select{max-width:32%}\n.mr button:not(.form *):is(:hover,.active){background:var(--tint);color:var(--accent);border-color:var(--accent)}\n.mr button.primary:not(.form *){background:var(--accent);color:rgb(var(--v-theme-on-primary,255,255,255))}\n.mr button.primary:hover{filter:brightness(1.1)}\n.mr button:disabled{opacity:.5;cursor:default}\n.mr button:is(.close,.link):not(.form *){border:none;background:none;color:var(--accent)}\n.mr button.close:not(.form *){color:var(--ink);padding:7px;margin-inline-start:auto}\n.mr button.close:hover{background:var(--low)}\n.mr .close svg{width:27px;height:27px}\n.mr .mr-icon{display:block;width:17px;height:17px;flex-shrink:0}\n.mr .logo{display:grid;place-items:center;background:var(--tint);color:var(--accent);border-radius:12px;width:42px;height:42px}\n.mr .logo svg{width:25px;height:25px}\n.mr .controls{margin-left:12px}\n.mr .push{margin-inline-start:auto}\n.mr .metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}\n.mr .metrics button:not(.form *){padding:13px 15px;display:block;text-align:left;background:var(--low);border-radius:12px}\n.mr .metrics strong{font-size:25px;display:block;font-variant-numeric:tabular-nums}\n.mr .warn{color:var(--warn)}.mr .green{color:var(--ok)}.mr .purple{color:var(--accent)}\n.mr .summary,.mr article,.mr .notice{background:var(--low);border-radius:9px;padding:12px 14px;margin-block:12px;font-size:13px;overflow-wrap:anywhere}\n.mr .notice{background:var(--amber);color:var(--warn)}\n.mr nav{border-bottom:1px solid var(--line);gap:18px;margin:10px 0}\n.mr nav button:not(.form *),.mr nav button.active:not(.form *){border:0;border-radius:0;background:none;border-bottom:2px solid transparent;padding:10px 3px}\n.mr nav button.active:not(.form *){border-color:var(--accent);font-weight:600}\n.mr .tools{margin:14px 0;font-size:13px}\n.mr .row{display:grid;grid-template-columns:22px minmax(160px,1.6fr) .85fr 1fr 1.1fr 56px;gap:10px;align-items:center;padding:11px 4px;border-bottom:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}\n.mr .row:not(.headings):hover{background:var(--low)}\n.mr input[type=checkbox]:not(.form *){appearance:auto;accent-color:var(--accent);width:16px;height:16px;vertical-align:middle}\n.mr .headings{color:var(--muted);font-size:12px;background:var(--low);padding-block:8px}\n.mr .entry{flex-wrap:nowrap}\n.mr .cover{flex:none;width:32px;height:40px;background:var(--tint);color:var(--accent);border-radius:6px;display:grid;place-items:center;font-size:13px}\n.mr .cover.Episode,.mr .tag.good{background:var(--mint);color:var(--ok)}\n.mr .tag{border-radius:6px;font-size:12px;padding:3px 7px;display:inline-block;margin:2px 3px 2px 0;background:var(--amber);color:var(--warn)}\n.mr .tag.violet{background:var(--tint);color:var(--accent)}\n.mr .line{padding:14px 0;border-bottom:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}\n.mr .line>div:first-child{flex:1;min-width:130px}\n.mr .empty{padding:36px 0;text-align:center;color:var(--muted)}\n.mr .pages{margin-top:14px;font-size:13px}\n.mr dialog{margin:auto;width:min(550px,94vw);max-height:85dvh;overflow:auto;color:var(--ink);background:var(--paper);border:1px solid var(--line);padding:0;border-radius:14px;overflow-wrap:anywhere}\n.mr dialog::backdrop{background:#0d143278}\n.mr dialog p{margin-block:10px}\n.mr .layout{display:grid;grid-template-columns:162px minmax(0,1fr);gap:16px;min-height:min(50vh,450px)}\n.mr aside{display:grid;align-content:start;gap:7px}\n.mr aside button:not(.form *){justify-content:start;padding:10px}\n.mr article .flex{margin-block:14px}\n.mr .form :is(.v-col,.v-input,.v-chip){min-width:0;max-width:100%}\n.mr .form .v-chip__content{white-space:normal;overflow-wrap:anywhere}\n@container mr (max-width:780px){\n .mr :is(header,footer,main,dialog>section){padding:12px}\n .mr header{gap:8px;font-size:16px}\n .mr .controls{width:100%;order:4;margin:0}\n .mr .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}\n .mr .metrics button:not(.form *){padding:9px 11px}\n .mr .metrics strong{font-size:22px}\n .mr small{font-size:11px}\n .mr .tools{gap:6px}\n .mr input[type=search]{width:100%}\n .mr .tools select{flex:1;min-width:0;max-width:45%}\n .mr .row{grid-template-columns:20px minmax(0,1fr) minmax(76px,30%);gap:5px;padding:13px 0}\n .mr .row input,.mr .row>span:first-child{grid-row:1/4}\n .mr .row :is(.entry,.lib,.tags){grid-column:2}\n .mr .row .lib{color:var(--muted);font-size:12px}\n .mr .row .state{grid-column:3;grid-row:1/3;font-size:12px}\n .mr .row .link{grid-column:3;grid-row:3;justify-self:end}\n .mr .cover{display:none}\n .mr .headings{display:flex;padding:8px 3px}\n .mr .headings span:not(:first-of-type){display:none}\n .mr nav{gap:3px;justify-content:space-between}\n .mr nav button:not(.form *){padding:9px 1px;font-size:12px}\n .mr .layout{display:block}\n .mr aside{grid-template-columns:repeat(3,1fr);margin-bottom:12px}\n .mr aside button:not(.form *){padding:7px 2px;justify-content:center;font-size:12px}\n}\n")
+  const Style = () => h('style', null, ".mp-dashboard {\n  --ink:rgb(var(--v-theme-on-surface,30,43,63));--paper:rgb(var(--v-theme-surface,255,255,255));\n  --line:rgba(var(--v-theme-on-surface,30,43,63),.13);--muted:rgba(var(--v-theme-on-surface,30,43,63),.66);\n  --wash:rgba(var(--v-theme-on-surface,30,43,63),.04);--tint:rgba(39,163,143,.10);\n  --brand:#097b70;--jade:color-mix(in srgb,#14ad95 65%,var(--ink));\n  --warn:color-mix(in srgb,#e08a0a 63%,var(--ink));--red:color-mix(in srgb,#eb535e 75%,var(--ink));\n  background:var(--paper);color:var(--ink);font-size:14px;line-height:1.55;text-align:start;\n  display:flex;flex-direction:column;width:100%;max-height:88vh;max-height:88dvh;overflow:hidden;\n  container:mpdash / inline-size;border-radius:16px;overflow-wrap:anywhere\n}\n.mp-dashboard * {box-sizing:border-box}\n.mp-dashboard :is(.bar,.heading,.find,nav,footer,.signals,.overview,.flex) {display:flex;align-items:center;gap:8px;min-width:0}\n.mp-dashboard :is(nav,footer,.signals,.flex) {flex-wrap:wrap}\n.mp-dashboard header {display:flex;align-items:center;padding:15px 15px 15px 24px;gap:8px;border-bottom:1px solid var(--line);flex:none;font-size:17px}\n.mp-dashboard .heading {font-size:19px;font-weight:700;letter-spacing:.35px;gap:12px}\n.mp-dashboard .heading svg {width:42px;height:42px;flex:none}\n.mp-dashboard small {display:block;font-size:12px;font-weight:400;color:var(--muted)}\n.mp-dashboard .heading small {font-size:11px;letter-spacing:.4px;font-weight:500}\n.mp-dashboard .icon {width:17px;height:17px;flex:none}\n.mp-dashboard :is(.push,.bar,header>b+button,.heading+button) {margin-inline-start:auto}\n.mp-dashboard :is(main,dialog>section) {padding:14px 24px 18px;overflow:auto;overscroll-behavior:contain;min-height:0}\n.mp-dashboard footer {flex:none;padding:12px 24px;border-top:1px solid var(--line);font-size:13px}\n.mp-dashboard :where(button,select,.find):not(:where(.form *)) {\n  display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:8px 12px;\n  font:inherit;font-size:13px;line-height:1.4;font-weight:600;border:1px solid var(--line);border-radius:9px;\n  color:inherit;background:var(--paper);cursor:pointer;max-width:100%;transition:background-color .16s,border-color .16s\n}\n.mp-dashboard :where(button):not(:where(.form *)):disabled {cursor:default;opacity:.5}\n.mp-dashboard :where(button):not(:where(.form *)):not(:disabled):hover {border-color:var(--brand);background:var(--tint)}\n.mp-dashboard :focus-visible {outline:2px solid #38b5a9;outline-offset:2px}\n.mp-dashboard button.primary {background:var(--brand);color:white;border-color:transparent}\n.mp-dashboard button.primary:hover:not(:disabled) {background:#08655d}\n.mp-dashboard button.close {width:42px;height:42px;border:0;padding:0;border-radius:50%;background:transparent;flex:none}\n.mp-dashboard .close .icon {width:23px;height:23px}\n.mp-dashboard button.link,.mp-dashboard nav button.active {background:var(--tint);color:var(--jade);border-color:transparent}\n.mp-dashboard .signals {gap:5px 19px;margin-bottom:14px;font-size:13px}\n.mp-dashboard .signals span:before {content:\"\";display:inline-block;width:8px;height:8px;margin-right:7px;border-radius:50%;background:#e39b46}\n.mp-dashboard .signals .on:before {background:#22b092}\n.mp-dashboard .signals small {margin-left:auto;font-variant-numeric:tabular-nums}\n.mp-dashboard .overview {padding:12px 18px 12px 12px;min-height:144px;border-radius:17px;color:#fff;background:linear-gradient(108deg,#122739,#124852)}\n.mp-dashboard .art {width:20%;max-width:197px;flex:none}\n.mp-dashboard .metrics {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));flex:1;min-width:0}\n.mp-dashboard .metrics button {position:relative;display:grid;justify-content:stretch;gap:3px;border:0;background:transparent;text-align:left;padding:12px 1.95cqw;color:white;font-weight:500}\n.mp-dashboard .metrics button+button:before {content:\"\";position:absolute;left:0;top:18%;height:64%;border-left:1px solid #bde9e82b}\n.mp-dashboard .metrics button:hover:not(:disabled),.mp-dashboard .metrics button.active {background:#a9fff112}\n.mp-dashboard .metrics button.active {box-shadow:inset 0 -2px #63dec8}\n.mp-dashboard .metrics span {display:flex;align-items:center;gap:7px;color:#e0f0f3;font-size:14px}\n.mp-dashboard .metrics .icon {color:#83dccc}\n.mp-dashboard .metrics strong {font-size:30px;font-variant-numeric:tabular-nums;color:white;font-weight:650}\n.mp-dashboard .metrics strong.green {color:#74e7c6}\n.mp-dashboard .metrics strong.warn {color:#ffcf91}\n.mp-dashboard .metrics small {font-size:12px;color:#b3d1d9}\n.mp-dashboard nav {gap:5px;border-bottom:1px solid var(--line);padding:13px 0}\n.mp-dashboard nav button {border-color:transparent;background:transparent;white-space:nowrap}\n.mp-dashboard nav button.active {box-shadow:inset 0 -2px #158d80}\n.mp-dashboard nav em {padding:1px 6px;border-radius:6px;font-size:12px;background:var(--wash);font-style:normal}\n.mp-dashboard .find,.mp-dashboard select:not(:where(.form *)) {font-weight:400;appearance:auto;min-width:0}\n.mp-dashboard .find {flex:1;max-width:360px;color:var(--muted);cursor:text}\n.mp-dashboard .find input {flex:1;min-width:0;font:inherit;border:none;outline:none;background:none;color:var(--ink)}\n.mp-dashboard .find:focus-within {border-color:var(--brand)}\n.mp-dashboard input[type=checkbox]:not(.form *) {width:17px;height:17px;flex:none;appearance:auto;accent-color:var(--brand);vertical-align:middle}\n.mp-dashboard .notice,.mp-dashboard .summary,.mp-dashboard article {background:var(--wash);padding:12px 14px;border-radius:10px;margin:12px 0;font-size:13px}\n.mp-dashboard .notice {color:var(--warn);background:#ea9b3422}\n.mp-dashboard .empty {padding:36px 0;text-align:center;color:var(--muted)}\n.mp-dashboard dialog {margin:auto;width:min(600px,94vw);max-height:85dvh;overflow:auto;color:var(--ink);background:var(--paper);border:1px solid var(--line);padding:0;border-radius:16px;overflow-wrap:anywhere}\n.mp-dashboard dialog[open] {display:flex;flex-direction:column}\n.mp-dashboard dialog::backdrop {background:#0b1e3180}\n.mp-dashboard dialog p {margin-block:10px}\n.mp-dashboard dialog footer {justify-content:flex-end}\n.mp-dashboard .hits button {width:100%;justify-content:space-between;text-align:left;padding:12px;flex-wrap:wrap;border:none;border-bottom:1px solid var(--line)}\n.mp-dashboard .menu {display:grid;grid-template-columns:repeat(var(--groups),minmax(0,1fr));padding:12px 0}\n.mp-dashboard .menu button {padding-inline:2px}\n.mp-dashboard .form {--v-theme-primary:21,141,128;padding-top:16px}\n.mp-dashboard .form>.v-card {border:none;overflow:visible;background:transparent}\n.mp-dashboard .form>.v-card>.v-card-text {padding:6px 4px 0!important}\n.mp-dashboard .form :is(.v-expansion-panel,.v-expansion-panel-title,.v-col,.v-input,.v-chip) {min-width:0;max-width:100%}\n.mp-dashboard .form .v-card-text>.v-row {margin-inline:0}\n.mp-dashboard .form .v-card-text>.v-row>[class*=\"v-col\"] {padding-inline:5px}\n.mp-dashboard .form .v-chip {height:auto;min-height:28px}\n.mp-dashboard .form .v-chip__content {white-space:normal;overflow-wrap:anywhere}\n.mp-dashboard .form [data-field].found {outline:2px solid #24b99f;outline-offset:3px;border-radius:8px}\n@container mpdash (max-width:920px) {\n .mp-dashboard .art {display:none}\n .mp-dashboard .metrics button {padding-inline:3cqw}\n}\n@container mpdash (max-width:760px) {\n .mp-dashboard :is(main,dialog>section,footer) {padding:12px 14px}\n .mp-dashboard header {padding:12px 7px 12px 14px;gap:5px}\n .mp-dashboard .heading {font-size:16px;gap:8px}\n .mp-dashboard .heading svg {width:34px;height:34px}\n .mp-dashboard button.close {width:36px;height:36px}\n .mp-dashboard .bar {gap:5px}\n .mp-dashboard .menu {grid-template-columns:repeat(3,minmax(0,1fr));gap:3px}\n .mp-dashboard .find {max-width:none}\n .mp-dashboard .metrics button {padding-inline:2cqw}\n .mp-dashboard .metrics small {font-size:11px}\n .mp-dashboard .form .v-expansion-panel-text__wrapper {padding-inline:10px}\n .mp-dashboard .form>.v-card>.v-card-text {padding-inline:0!important}\n}\n@container mpdash (max-width:610px) {\n .mp-dashboard .full,.mp-dashboard .metrics small,.mp-dashboard .metrics .icon {display:none}\n .mp-dashboard .signals {font-size:12px;gap:5px 10px;margin-bottom:10px}\n .mp-dashboard .signals small {font-size:11px}\n .mp-dashboard .overview {padding:8px 0;min-height:94px;border-radius:13px}\n .mp-dashboard .metrics span {font-size:12px;justify-content:center}\n .mp-dashboard .metrics button {padding:8px 0;text-align:center;gap:6px}\n .mp-dashboard .metrics strong {font-size:clamp(17px,5.6cqw,23px)}\n .mp-dashboard button:not(:where(.form *,.metrics *,.close)) {padding:7px 9px;font-size:12px}\n .mp-dashboard nav {gap:2px;justify-content:space-between;padding:11px 0}\n .mp-dashboard nav button:not(.form *) {font-size:12px;gap:3px;padding:8px 4px}\n .mp-dashboard nav em {font-size:11px;padding:1px 4px}\n .mp-dashboard small {font-size:11px}\n .mp-dashboard .menu button {white-space:normal}\n}\n@container mpdash (max-width:410px) {\n .mp-dashboard .heading {font-size:15px;gap:6px;letter-spacing:0}\n .mp-dashboard .heading small {font-size:10px;letter-spacing:0}\n .mp-dashboard .heading svg {width:30px;height:30px}\n .mp-dashboard nav em {display:none}\n .mp-dashboard nav button:not(.form *) {padding-inline:3px}\n .mp-dashboard .bar .primary .icon {display:none}\n}\n@container mpdash (max-width:340px) {\n .mp-dashboard .heading {font-size:14px}\n .mp-dashboard .heading svg {width:25px;height:25px}\n .mp-dashboard .metrics span {font-size:11px}\n .mp-dashboard .bar button:not(.form *) {padding-inline:6px}\n}\n.mr .warn {color:var(--red)}\n.mr .green {color:var(--jade)}\n.mr .report {padding:14px 0 0;font-size:13px}\n.mr .report.notice {padding:12px}\n.mr .report>div {flex:1;min-width:min(100%,290px)}\n.mr .report small {margin-top:3px}\n.mr nav+small {margin-top:10px}\n.mr .tools {margin:14px 0;font-size:13px}\n.mr .tools select {max-width:30%}\n.mr .row {display:grid;grid-template-columns:18px minmax(160px,1.65fr) .85fr 1fr 1.1fr 56px;gap:14px;align-items:center;padding:14px 4px;border-top:1px solid var(--line);font-size:13px}\n.mr .row:not(.headings):hover {background:var(--wash)}\n.mr .row.selected {background:var(--tint)}\n.mr .headings {color:var(--muted);font-size:12px;padding-block:8px}\n.mr .entry {display:flex;align-items:center;gap:10px;font-size:14px}\n.mr .cover {flex:none;width:40px;height:42px;background:var(--tint);color:var(--jade);border-radius:11px;display:grid;place-items:center}\n.mr .cover .icon {width:21px;height:21px}\n.mr .cover.Movie {background:#458ad722;color:color-mix(in srgb,#448cd9 74%,var(--ink))}\n.mr .cover.Season,.mr .tag.violet {background:#8964ea20;color:color-mix(in srgb,#9e77eb 75%,var(--ink))}\n.mr .tag {border-radius:6px;font-size:12px;padding:3px 7px;display:inline-block;margin:2px 3px 2px 0;background:#ea9b3422;color:var(--warn)}\n.mr .tag.good {background:var(--tint);color:var(--jade)}\n.mr .line {display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:16px 0;border-bottom:1px solid var(--line);font-size:13px}\n.mr .line>div:first-child {flex:1;min-width:145px}\n.mr .line>div:nth-child(2) {flex:2;min-width:min(210px,100%)}\n.mr .pages,.mr article .flex,.mr nav+.flex {margin-block:14px;font-size:13px}\n.mr .compact,.mr .narrow {display:none}\n@container mpdash (max-width:800px) {\n .mr .tools select {flex:1;min-width:0;max-width:45%}\n .mr .row {grid-template-columns:18px minmax(0,1fr) minmax(76px,30%);gap:5px 10px;padding:13px 0}\n .mr .row input,.mr .row>span:first-child {grid-row:1/4}\n .mr .row :is(.entry,.lib,.tags) {grid-column:2}\n .mr .row .lib {color:var(--muted);font-size:12px}\n .mr .lib small {display:inline;margin-left:6px}\n .mr .row .state {grid-column:3;grid-row:1/3;font-size:12px}\n .mr .row .link {grid-column:3;grid-row:3;justify-self:end}\n .mr .cover {width:28px;height:28px;border-radius:8px}\n .mr .cover .icon {width:16px;height:16px}\n .mr .headings {display:flex;padding:8px 0;gap:10px}\n .mr .headings>span:not(:first-of-type) {display:none}\n .mr .compact,.mr .narrow {display:inline}\n .mr footer select {max-width:45%}\n}\n@container mpdash (max-width:610px) {\n .mr .tools .find {flex-basis:100%}\n .mr .tools select {padding-inline:5px;max-width:44%}\n .mr .tools {gap:6px}\n .mr .report:not(.notice) .stamp,.mr .report .wide {display:none}\n .mr .report .compact,.mr nav em {display:inline}\n .mr .report.notice .wide {display:inline}\n .mr .report.notice .compact {display:none}\n .mr .report button.push {margin-left:0;margin-right:auto}\n .mr .entry {gap:6px;font-size:13px}\n .mr footer.batch {display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:5px}\n .mr footer select {grid-area:1/1/2/4;width:100%;max-width:100%}\n .mr footer .preview {grid-column:3}\n .mr footer .link {justify-self:start}\n .mr footer small {flex:1}\n .mr .line {gap:8px}\n}\n")
   // Inline strokes also work when MoviePilot has no MDI webfont installed.
   const paths = {
+    find:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6',
+    done:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12l3 3 5-6',
+    wait:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2',
+    alert:'M12 3 2 20h20L12 3ZM12 9v4m0 3v.2',
+    text:'M4 6h16M4 12h16M4 18h10',
     close:'M5 5l14 14M19 5L5 19',
     refresh:'M20 5v6h-6M20 11a8 8 0 1 0-2 7',
     tune:'M3 6h5m4 0h9M3 12h10m4 0h4M3 18h3m4 0h11M8 4v4M17 10v4M6 16v4',
+    Movie:'M3 5h18v14H3zM7 5v14M17 5v14M3 10h4m10 0h4M3 14h4m10 0h4',
+    Series:'M3 6h18v13H3zM8 22h8M8 2l4 4 4-4',
+    Season:'M3 9h18v12H3zM5 5h14M8 2h8',
+    Episode:'M3 5h18v14H3zM10 9l5 3-5 3z',
     library:'M3 4v16m5-16v16m5-15 5 15M3 8h5M3 17h5M15 9l4-1 3 10-4 2',
   }
-  const Glyph = ({name})=>h('svg',{class:'mr-icon',viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',
+  const Glyph = ({name})=>h('svg',{class:'icon',viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',
     'stroke-width':name==='close'?2.2:1.8,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'},[h('path',{d:paths[name]})])
   const props = ['api','pluginId','initialConfig','show_switch']
   const emits = ['layout','close','save','switch']
@@ -33,51 +42,172 @@ function create(Vue) {
   const labels={Movie:'电影',Series:'剧集',Episode:'单集',Season:'季'}
   const time=ts=>ts?new Date(ts*1000).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'}):'—'
   const Page={
-    props,emits,components:{Style,Glyph},render:(function(){const { resolveComponent: _resolveComponent, createVNode: _createVNode, createElementVNode: _createElementVNode, toDisplayString: _toDisplayString, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, createTextVNode: _createTextVNode, renderList: _renderList, Fragment: _Fragment, normalizeClass: _normalizeClass, vModelText: _vModelText, withDirectives: _withDirectives, vModelSelect: _vModelSelect, vModelCheckbox: _vModelCheckbox, withModifiers: _withModifiers } = Vue
+    props,emits,components:{Style,Glyph},render:(function(){const { resolveComponent: _resolveComponent, createVNode: _createVNode, createElementVNode: _createElementVNode, openBlock: _openBlock, createElementBlock: _createElementBlock, createTextVNode: _createTextVNode, createCommentVNode: _createCommentVNode, toDisplayString: _toDisplayString, normalizeClass: _normalizeClass, renderList: _renderList, Fragment: _Fragment, vModelText: _vModelText, withDirectives: _withDirectives, vModelSelect: _vModelSelect, vModelCheckbox: _vModelCheckbox, withModifiers: _withModifiers } = Vue
 
 return function render(_ctx, _cache) {
   const _component_Style = _resolveComponent("Style")
   const _component_Glyph = _resolveComponent("Glyph")
 
-  return (_openBlock(), _createElementBlock("div", { class: "mr" }, [
+  return (_openBlock(), _createElementBlock("div", { class: "mp-dashboard mr" }, [
     _createVNode(_component_Style),
     _createElementVNode("header", null, [
-      _createElementVNode("div", { class: "logo" }, [
-        _createVNode(_component_Glyph, { name: "library" })
-      ]),
-      _createElementVNode("div", null, [
-        _createElementVNode("b", null, "媒体库元数据刷新"),
-        (_ctx.info)
-          ? (_openBlock(), _createElementBlock("small", { key: 0 }, _toDisplayString(!_ctx.info.enabled?'已停用':_ctx.info.schedule?_ctx.info.cron:'未定时') + " · 入库事件" + _toDisplayString(_ctx.info.enabled&&_ctx.info.event?'开启':'关闭') + _toDisplayString(_ctx.info.auto_episode?' · Emby 单集自动替换已启用':''), 1 /* TEXT */))
-          : _createCommentVNode("v-if", true)
-      ]),
-      _createElementVNode("div", { class: "flex controls" }, [
-        (_ctx.show_switch!==false)
-          ? (_openBlock(), _createElementBlock("button", {
-              key: 0,
-              onClick: $event => (_ctx.$emit('switch'))
+      _createElementVNode("div", { class: "heading" }, [
+        (_openBlock(), _createElementBlock("svg", {
+          xmlns: "http://www.w3.org/2000/svg",
+          viewBox: "0 0 128 128",
+          width: "512",
+          height: "512",
+          fill: "none",
+          "aria-hidden": "true",
+          class: "mr-logo"
+        }, [
+          _createElementVNode("defs", null, [
+            _createElementVNode("linearGradient", {
+              id: "mr-shell",
+              x1: ".1",
+              y1: ".05",
+              x2: ".84",
+              y2: "1"
             }, [
-              _createVNode(_component_Glyph, { name: "tune" }),
-              _createTextVNode("设置")
-            ], 8 /* PROPS */, ["onClick"]))
-          : _createCommentVNode("v-if", true),
-        _createElementVNode("button", {
-          disabled: !_ctx.info?.enabled||_ctx.posting||!!_ctx.info.progress,
-          title: "重新读取检查范围内的条目，同步待复核结果",
-          onClick: $event => (_ctx.act('audit'))
-        }, "只读检查", 8 /* PROPS */, ["disabled", "onClick"]),
+              _createElementVNode("stop", { "stop-color": "#217572" }),
+              _createElementVNode("stop", {
+                offset: ".53",
+                "stop-color": "#123d4e"
+              }),
+              _createElementVNode("stop", {
+                offset: "1",
+                "stop-color": "#0d2236"
+              })
+            ]),
+            _createElementVNode("linearGradient", {
+              id: "mr-jade",
+              x1: "0",
+              y1: "0",
+              x2: "1",
+              y2: ".9"
+            }, [
+              _createElementVNode("stop", { "stop-color": "#9effdf" }),
+              _createElementVNode("stop", {
+                offset: "1",
+                "stop-color": "#27c7ac"
+              })
+            ]),
+            _createElementVNode("linearGradient", {
+              id: "mr-ice",
+              x1: ".2",
+              y1: ".1",
+              x2: ".7",
+              y2: "1"
+            }, [
+              _createElementVNode("stop", { "stop-color": "#fff" }),
+              _createElementVNode("stop", {
+                offset: "1",
+                "stop-color": "#d1f6ee"
+              })
+            ])
+          ]),
+          _createElementVNode("rect", {
+            x: "1",
+            y: "1",
+            width: "126",
+            height: "126",
+            rx: "31",
+            fill: "url(#mr-shell)"
+          }),
+          _createElementVNode("rect", {
+            x: "2",
+            y: "2",
+            width: "124",
+            height: "124",
+            rx: "30",
+            stroke: "#afffe5",
+            "stroke-opacity": ".18",
+            "stroke-width": "2"
+          }),
+          _createElementVNode("rect", {
+            x: "33",
+            y: "19",
+            width: "68",
+            height: "38",
+            rx: "10",
+            fill: "url(#mr-jade)",
+            transform: "rotate(10 67 38)"
+          }),
+          _createElementVNode("rect", {
+            x: "16",
+            y: "32",
+            width: "85",
+            height: "64",
+            rx: "13",
+            stroke: "#113b4a",
+            "stroke-width": "5",
+            fill: "url(#mr-ice)"
+          }),
+          _createElementVNode("rect", {
+            x: "27",
+            y: "44",
+            width: "32",
+            height: "39",
+            rx: "6",
+            fill: "#145568"
+          }),
+          _createElementVNode("path", {
+            d: "M39 56l12 8-12 8Z",
+            fill: "#a0ffdd"
+          }),
+          _createElementVNode("path", {
+            d: "M70 49h19M70 60h11",
+            stroke: "#196078",
+            "stroke-width": "6",
+            "stroke-linecap": "round"
+          }),
+          _createElementVNode("circle", {
+            cx: "89",
+            cy: "88",
+            r: "29",
+            fill: "#103747"
+          }),
+          _createElementVNode("path", {
+            d: "M105 82a17 17 0 1 0-1 15",
+            stroke: "url(#mr-jade)",
+            "stroke-width": "8",
+            "stroke-linecap": "round"
+          }),
+          _createElementVNode("path", {
+            d: "M112 68l-1 19-19-2Z",
+            fill: "#8bf7d6"
+          })
+        ])),
+        _createElementVNode("div", null, [
+          _createTextVNode("媒体库元数据刷新"),
+          _createElementVNode("small", null, "MoviePilot　/　2.1.0")
+        ])
+      ]),
+      _createElementVNode("div", { class: "bar" }, [
         _createElementVNode("button", {
           disabled: _ctx.busy,
           "aria-label": "刷新状态",
           title: "刷新状态",
           onClick: $event => {_ctx.error='';_ctx.read()}
         }, [
-          _createVNode(_component_Glyph, { name: "refresh" })
-        ], 8 /* PROPS */, ["disabled", "onClick"])
+          _createVNode(_component_Glyph, { name: "refresh" }),
+          _createElementVNode("span", { class: "full" }, "刷新")
+        ], 8 /* PROPS */, ["disabled", "onClick"]),
+        (_ctx.show_switch!==false)
+          ? (_openBlock(), _createElementBlock("button", {
+              key: 0,
+              class: "primary",
+              onClick: $event => (_ctx.$emit('switch'))
+            }, [
+              _createVNode(_component_Glyph, { name: "tune" }),
+              _createTextVNode("设置")
+            ], 8 /* PROPS */, ["onClick"]))
+          : _createCommentVNode("v-if", true)
       ]),
       _createElementVNode("button", {
-        "aria-label": "关闭",
         class: "close",
+        "aria-label": "关闭",
+        title: "关闭",
         onClick: $event => (_ctx.$emit('close'))
       }, [
         _createVNode(_component_Glyph, { name: "close" })
@@ -93,25 +223,135 @@ return function render(_ctx, _cache) {
         : _createCommentVNode("v-if", true),
       (_ctx.info)
         ? (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [
-            _createElementVNode("div", { class: "metrics" }, [
-              (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.cards, ([name,value,caption,g,color]) => {
-                return (_openBlock(), _createElementBlock("button", {
-                  key: g,
-                  class: _normalizeClass({active:_ctx.tab===0&&_ctx.group===g}),
-                  onClick: $event => (_ctx.switchTab(0,g))
-                }, [
-                  _createTextVNode(_toDisplayString(name), 1 /* TEXT */),
-                  _createElementVNode("strong", {
-                    class: _normalizeClass(color)
-                  }, _toDisplayString(value), 3 /* TEXT, CLASS */),
-                  _createElementVNode("small", null, _toDisplayString(caption), 1 /* TEXT */)
-                ], 10 /* CLASS, PROPS */, ["onClick"]))
-              }), 128 /* KEYED_FRAGMENT */))
+            _createElementVNode("div", { class: "signals" }, [
+              _createElementVNode("span", {
+                class: _normalizeClass({on:_ctx.info.enabled})
+              }, _toDisplayString(_ctx.info.enabled?'插件已开启':'插件已关闭'), 3 /* TEXT, CLASS */),
+              _createElementVNode("span", {
+                class: _normalizeClass({on:_ctx.info.enabled&&_ctx.info.schedule})
+              }, _toDisplayString(_ctx.info.enabled&&_ctx.info.schedule?_ctx.info.cron:'未定时'), 3 /* TEXT, CLASS */),
+              _createElementVNode("span", {
+                class: _normalizeClass({on:_ctx.info.enabled&&_ctx.info.event})
+              }, "入库事件" + _toDisplayString(_ctx.info.enabled&&_ctx.info.event?'开启':'关闭'), 3 /* TEXT, CLASS */),
+              (_ctx.info.auto_episode)
+                ? (_openBlock(), _createElementBlock("small", { key: 0 }, "已配置 Emby 单集自动替换"))
+                : _createCommentVNode("v-if", true)
+            ]),
+            _createElementVNode("section", {
+              class: "overview",
+              "aria-label": "媒体库概览"
+            }, [
+              _createElementVNode("div", { class: "metrics" }, [
+                (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.cards, ([name,value,caption,g,color]) => {
+                  return (_openBlock(), _createElementBlock("button", {
+                    key: g,
+                    class: _normalizeClass({active:_ctx.tab===0&&_ctx.group===g}),
+                    onClick: $event => (_ctx.switchTab(0,g))
+                  }, [
+                    _createElementVNode("span", null, [
+                      _createVNode(_component_Glyph, {
+                        name: ({all:'library',missing:'alert',titles:'text',complete:'done'})[g]
+                      }, null, 8 /* PROPS */, ["name"]),
+                      _createTextVNode(_toDisplayString(name), 1 /* TEXT */)
+                    ]),
+                    _createElementVNode("strong", {
+                      class: _normalizeClass(color)
+                    }, _toDisplayString(value), 3 /* TEXT, CLASS */),
+                    _createElementVNode("small", null, _toDisplayString(caption), 1 /* TEXT */)
+                  ], 10 /* CLASS, PROPS */, ["onClick"]))
+                }), 128 /* KEYED_FRAGMENT */))
+              ]),
+              (_openBlock(), _createElementBlock("svg", {
+                class: "art",
+                viewBox: "0 0 224 140",
+                fill: "none",
+                "aria-hidden": "true"
+              }, [
+                _createElementVNode("path", {
+                  d: "M12 89Q82 3 197 37T73 128",
+                  stroke: "#6fcfbf",
+                  opacity: ".5",
+                  "stroke-dasharray": "4 5"
+                }),
+                _createElementVNode("g", { transform: "rotate(11 126 68)" }, [
+                  _createElementVNode("rect", {
+                    x: "64",
+                    y: "16",
+                    width: "118",
+                    height: "90",
+                    rx: "10",
+                    fill: "#215866",
+                    stroke: "#62cab9",
+                    "stroke-width": "2"
+                  })
+                ]),
+                _createElementVNode("g", { transform: "rotate(-9 100 73)" }, [
+                  _createElementVNode("rect", {
+                    x: "35",
+                    y: "28",
+                    width: "130",
+                    height: "88",
+                    rx: "11",
+                    fill: "#0e3144",
+                    stroke: "#79e6c9",
+                    "stroke-width": "2"
+                  }),
+                  _createElementVNode("rect", {
+                    x: "47",
+                    y: "41",
+                    width: "46",
+                    height: "62",
+                    rx: "6",
+                    fill: "#6fd9bd"
+                  }),
+                  _createElementVNode("path", {
+                    d: "M47 85l12-17 11 11 9-8 14 14v12q0 6-6 6H53q-6 0-6-6Z",
+                    fill: "#298484"
+                  }),
+                  _createElementVNode("circle", {
+                    cx: "77",
+                    cy: "57",
+                    r: "7",
+                    fill: "#ffe2a5"
+                  }),
+                  _createElementVNode("path", {
+                    d: "M107 50h42",
+                    stroke: "#a0f6dd",
+                    "stroke-width": "6",
+                    "stroke-linecap": "round"
+                  }),
+                  _createElementVNode("path", {
+                    d: "M107 65h32m-32 12h18m-18 12h12",
+                    stroke: "#62afb2",
+                    "stroke-width": "4",
+                    "stroke-linecap": "round"
+                  })
+                ]),
+                _createElementVNode("circle", {
+                  cx: "161",
+                  cy: "93",
+                  r: "34",
+                  fill: "#103347",
+                  stroke: "#48bfae",
+                  "stroke-width": "2"
+                }),
+                _createElementVNode("path", {
+                  d: "M182 89a21 21 0 1 0-3 15m-11-16 15 2 1-15",
+                  stroke: "#8af6ce",
+                  "stroke-width": "5",
+                  "stroke-linejoin": "round",
+                  "stroke-linecap": "round"
+                }),
+                _createElementVNode("path", {
+                  d: "M25 27q1 11 11 12-10 1-11 12-1-11-11-12 10-1 11-12",
+                  fill: "#ffce8a"
+                })
+              ]))
             ]),
             _createElementVNode("div", {
-              class: _normalizeClass(["flex summary", {notice:_ctx.report.failed}])
+              class: _normalizeClass(["flex report", {notice:_ctx.report.failed}])
             }, [
-              _createElementVNode("div", null, [
+              _createElementVNode("div", { class: "stamp" }, [
                 _createElementVNode("b", null, _toDisplayString(_ctx.report.time || '尚未检查') + " · " + _toDisplayString(_ctx.report.trigger||'选择只读检查获取清单'), 1 /* TEXT */),
                 _createElementVNode("small", null, _toDisplayString(_ctx.report.summary) + " " + _toDisplayString(_ctx.report.libraries?.some(l=>l.more)?' · 部分库已达单轮上限':''), 1 /* TEXT */),
                 (_ctx.report.errors?.length)
@@ -120,14 +360,26 @@ return function render(_ctx, _cache) {
               ]),
               _createElementVNode("button", {
                 class: "link push",
+                "aria-label": "查看诊断",
                 onClick: $event => (_ctx.switchTab(2))
-              }, "查看诊断 ›", 8 /* PROPS */, ["onClick"])
+              }, [
+                _createElementVNode("span", { class: "wide" }, "查看诊断 ›"),
+                _createElementVNode("span", { class: "compact" }, _toDisplayString(_ctx.report.time||'查看诊断') + " ›", 1 /* TEXT */)
+              ], 8 /* PROPS */, ["onClick"]),
+              _createElementVNode("button", {
+                disabled: !_ctx.info.enabled||_ctx.posting||!!_ctx.info.progress,
+                title: "读取媒体库并更新本地清单，不提交刷新",
+                onClick: $event => (_ctx.act('audit'))
+              }, [
+                _createVNode(_component_Glyph, { name: "find" }),
+                _createTextVNode("只读检查")
+              ], 8 /* PROPS */, ["disabled", "onClick"])
             ], 2 /* CLASS */),
             (_ctx.info.progress||_ctx.note)
               ? (_openBlock(), _createElementBlock("div", {
                   key: 0,
                   role: "status",
-                  class: "purple"
+                  class: "summary green"
                 }, _toDisplayString(_ctx.info.progress||_ctx.note), 1 /* TEXT */))
               : _createCommentVNode("v-if", true),
             _createElementVNode("nav", null, [
@@ -136,7 +388,12 @@ return function render(_ctx, _cache) {
                   key: n,
                   class: _normalizeClass({active:_ctx.tab===i}),
                   onClick: $event => (_ctx.switchTab(i))
-                }, _toDisplayString(n) + " " + _toDisplayString(i===3&&_ctx.queue?_ctx.queue:''), 11 /* TEXT, CLASS, PROPS */, ["onClick"]))
+                }, [
+                  _createTextVNode(_toDisplayString(i===3&&_ctx.info.paused?'队列暂停':n), 1 /* TEXT */),
+                  (i===3&&_ctx.queue)
+                    ? (_openBlock(), _createElementBlock("em", { key: 0 }, _toDisplayString(_ctx.queue), 1 /* TEXT */))
+                    : _createCommentVNode("v-if", true)
+                ], 10 /* CLASS, PROPS */, ["onClick"]))
               }), 128 /* KEYED_FRAGMENT */))
             ]),
             (_ctx.tab===0||_ctx.tab===3)
@@ -158,30 +415,21 @@ return function render(_ctx, _cache) {
                         _createElementVNode("small", null, "已提交只表示服务器已接收。复核会重新读取数据，暂停或取消不会停止复核。")
                       ]))
                     : _createCommentVNode("v-if", true),
-                  (_ctx.tab===0&&_ctx.queue)
-                    ? (_openBlock(), _createElementBlock("div", {
-                        key: 1,
-                        class: "flex summary"
-                      }, [
-                        _createElementVNode("span", null, "队列中还有 " + _toDisplayString(_ctx.queue) + " 项，待复核条目会在核对后更新。", 1 /* TEXT */),
-                        _createElementVNode("button", {
-                          class: "link push",
-                          onClick: $event => (_ctx.switchTab(3))
-                        }, "查看队列 ›", 8 /* PROPS */, ["onClick"])
-                      ]))
-                    : _createCommentVNode("v-if", true),
-                  (_ctx.tab===0&&_ctx.info.rows.some(r=>r.kind==='Episode'&&_ctx.pickable(r)))
-                    ? (_openBlock(), _createElementBlock("small", { key: 2 }, "「仅补缺失」会保留已有标题。占位标题或补缺后仍无简介的 Emby 单集，可选「替换元数据，保留图片」，确认后会覆盖已有文字。"))
+                  (_ctx.tab===0&&_ctx.info.rows.some(r=>r.kind==='Episode'&&_ctx.chosen.includes(r.id)))
+                    ? (_openBlock(), _createElementBlock("small", { key: 1 }, "「仅补缺失」会保留已有标题。占位标题或补缺后仍无简介的 Emby 单集，可选「替换元数据，保留图片」，确认后会覆盖已有文字。"))
                     : _createCommentVNode("v-if", true),
                   _createElementVNode("div", { class: "flex tools" }, [
-                    _withDirectives(_createElementVNode("input", {
-                      type: "search",
-                      placeholder: "搜索片名或集号",
-                      "aria-label": "搜索",
-                      "onUpdate:modelValue": $event => ((_ctx.query) = $event),
-                      onInput: _ctx.search
-                    }, null, 40 /* PROPS, NEED_HYDRATION */, ["onUpdate:modelValue", "onInput"]), [
-                      [_vModelText, _ctx.query]
+                    _createElementVNode("label", { class: "find" }, [
+                      _createVNode(_component_Glyph, { name: "find" }),
+                      _withDirectives(_createElementVNode("input", {
+                        type: "search",
+                        placeholder: "搜索片名或集号",
+                        "aria-label": "搜索",
+                        "onUpdate:modelValue": $event => ((_ctx.query) = $event),
+                        onInput: _ctx.search
+                      }, null, 40 /* PROPS, NEED_HYDRATION */, ["onUpdate:modelValue", "onInput"]), [
+                        [_vModelText, _ctx.query]
+                      ])
                     ]),
                     _withDirectives(_createElementVNode("select", {
                       "onUpdate:modelValue": $event => ((_ctx.lib) = $event),
@@ -219,7 +467,7 @@ return function render(_ctx, _cache) {
                   ]),
                   (_ctx.info.rows.length)
                     ? (_openBlock(), _createElementBlock("div", {
-                        key: 3,
+                        key: 2,
                         class: "row headings"
                       }, [
                         (_ctx.tab===0)
@@ -233,7 +481,15 @@ return function render(_ctx, _cache) {
                               [_vModelCheckbox, _ctx.all]
                             ])
                           : (_openBlock(), _createElementBlock("span", { key: 1 })),
-                        _createElementVNode("span", null, "作品与集号"),
+                        _createElementVNode("span", null, [
+                          (_ctx.tab===0)
+                            ? (_openBlock(), _createElementBlock("span", {
+                                key: 0,
+                                class: "narrow"
+                              }, "全选本页 · "))
+                            : _createCommentVNode("v-if", true),
+                          _createTextVNode("作品与集号")
+                        ]),
                         _createElementVNode("span", null, "媒体库"),
                         _createElementVNode("span", null, "检查结果"),
                         _createElementVNode("span", null, "处理状态"),
@@ -243,7 +499,7 @@ return function render(_ctx, _cache) {
                   (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.info.rows, (r) => {
                     return (_openBlock(), _createElementBlock("div", {
                       key: r.id,
-                      class: "row"
+                      class: _normalizeClass(["row", {selected:_ctx.tab===0&&_ctx.chosen.includes(r.id)}])
                     }, [
                       (_ctx.tab===0)
                         ? _withDirectives((_openBlock(), _createElementBlock("input", {
@@ -259,8 +515,13 @@ return function render(_ctx, _cache) {
                         : (_openBlock(), _createElementBlock("span", { key: 1 })),
                       _createElementVNode("div", { class: "entry" }, [
                         _createElementVNode("div", {
-                          class: _normalizeClass(["cover", r.kind])
-                        }, _toDisplayString(_ctx.labels[r.kind]?.slice(-1)), 3 /* TEXT, CLASS */),
+                          class: _normalizeClass(["cover", r.kind]),
+                          title: _ctx.labels[r.kind]
+                        }, [
+                          _createVNode(_component_Glyph, {
+                            name: r.kind
+                          }, null, 8 /* PROPS */, ["name"])
+                        ], 10 /* CLASS, PROPS */, ["title"]),
                         _createElementVNode("b", null, _toDisplayString(r.label), 1 /* TEXT */)
                       ]),
                       _createElementVNode("div", { class: "lib" }, [
@@ -289,16 +550,16 @@ return function render(_ctx, _cache) {
                         class: "link",
                         onClick: $event => (_ctx.show('detail',r))
                       }, "详情", 8 /* PROPS */, ["onClick"])
-                    ]))
+                    ], 2 /* CLASS */))
                   }), 128 /* KEYED_FRAGMENT */)),
                   (!_ctx.info.rows.length)
                     ? (_openBlock(), _createElementBlock("div", {
-                        key: 4,
+                        key: 3,
                         class: "empty"
                       }, _toDisplayString(_ctx.tab===3?'暂无匹配的队列条目':_ctx.report.failed?'查库异常，请查看诊断':'当前条件下没有记录'), 1 /* TEXT */))
                     : _createCommentVNode("v-if", true),
                   _createElementVNode("div", { class: "flex pages" }, [
-                    _createElementVNode("small", null, "保留最近 90 天的条目状态 · 每页 12 项"),
+                    _createElementVNode("small", { class: "full" }, "保留最近 90 天的条目状态 · 每页 12 项"),
                     _createElementVNode("button", {
                       class: "push",
                       disabled: _ctx.page<=1,
@@ -403,14 +664,20 @@ return function render(_ctx, _cache) {
           : _createCommentVNode("v-if", true)
     ]),
     (_ctx.info)
-      ? (_openBlock(), _createElementBlock("footer", { key: 0 }, [
+      ? (_openBlock(), _createElementBlock("footer", {
+          key: 0,
+          class: _normalizeClass({batch:_ctx.tab===0})
+        }, [
           (_ctx.tab===0)
             ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
                 _createElementVNode("span", null, "已选 " + _toDisplayString(_ctx.chosen.length) + " 项", 1 /* TEXT */),
-                _createElementVNode("button", {
-                  class: "link",
-                  onClick: $event => (_ctx.chosen=[])
-                }, "清空选择", 8 /* PROPS */, ["onClick"]),
+                (_ctx.chosen.length)
+                  ? (_openBlock(), _createElementBlock("button", {
+                      key: 0,
+                      class: "link",
+                      onClick: $event => (_ctx.chosen=[])
+                    }, "清空选择", 8 /* PROPS */, ["onClick"]))
+                  : _createCommentVNode("v-if", true),
                 _withDirectives(_createElementVNode("select", {
                   class: "push",
                   "onUpdate:modelValue": $event => ((_ctx.mode) = $event),
@@ -426,7 +693,7 @@ return function render(_ctx, _cache) {
                   [_vModelSelect, _ctx.mode]
                 ]),
                 _createElementVNode("button", {
-                  class: "primary",
+                  class: "primary preview",
                   disabled: !_ctx.info.enabled||_ctx.posting||!_ctx.chosen.length,
                   onClick: $event => (_ctx.act('preview',{ids:_ctx.chosen,mode: _ctx.mode}))
                 }, "预览补全方案", 8 /* PROPS */, ["disabled", "onClick"])
@@ -439,7 +706,7 @@ return function render(_ctx, _cache) {
                   onClick: $event => (_ctx.show('run'))
                 }, "执行一次补缺", 8 /* PROPS */, ["disabled", "onClick"])
               ], 64 /* STABLE_FRAGMENT */))
-        ]))
+        ], 2 /* CLASS */))
       : _createCommentVNode("v-if", true),
     _createElementVNode("dialog", {
       ref: "dialog",
@@ -535,7 +802,7 @@ return function render(_ctx, _cache) {
   ]))
 }})(),
     setup(p,{emit}){
-      emit('layout',{maxWidth:'70rem'})
+      emit('layout',{maxWidth:'72rem'})
       const info=ref(),busy=ref(false),error=ref(''),note=ref(''),posting=ref(false)
       const dialog=ref(),modal=ref(''),item=ref(),mode=ref('missing'),ticket=ref(),accept=ref(false)
       const tab=ref(0),group=ref('missing'),page=ref(1),query=ref(''),lib=ref(''),historyPage=ref(1)
@@ -546,7 +813,7 @@ return function render(_ctx, _cache) {
       const panels=['缺项清单','任务记录','媒体库','处理队列']
       const cards=computed(()=>{
         const c=info.value.counts
-        return [['最近检查',report.value.scanned??'—','本轮缺项 '+(report.value.missing??'—'),'all',''],
+        return [['最近检查',report.value.scanned?.toLocaleString('zh-CN')??'—','本轮缺项 '+(report.value.missing??'—'),'all',''],
           ['待处理',['missing','review','failed','protected','cancelled'].reduce((n,k)=>n+(c[k]||0),0),'含受保护与待确认','missing','warn'],
           ['占位标题',c.titles||0,info.value.auto_episode?'Emby 单集自动处理':'覆盖文字需确认','titles','purple'],['已复核补齐',c.complete||0,'保留期内最新结果','complete','green']]
       })
@@ -615,26 +882,192 @@ return function render(_ctx, _cache) {
         states,labels,time}
     }
   }
-    const Config={
-    props,emits,components:{Style,Glyph},render:(function(){const { resolveComponent: _resolveComponent, createVNode: _createVNode, createElementVNode: _createElementVNode, toDisplayString: _toDisplayString, createTextVNode: _createTextVNode, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, renderList: _renderList, Fragment: _Fragment, normalizeClass: _normalizeClass, resolveDynamicComponent: _resolveDynamicComponent, createBlock: _createBlock, vModelSelect: _vModelSelect, withDirectives: _withDirectives } = Vue
+    // Search the form schema only. Never index current values or credential hints.
+  function useSettingsSearch(panels,group){
+    const term=ref(''), container=ref(), opened=reactive(new Map())
+    const fields=computed(()=>{
+      const result=[]
+      panels.value.forEach((panel,index)=>{
+        function walk(node,branch){
+          const {model:key,label}=node.props||{}
+          if(key&&label)result.push({key,label,index,branch})
+          node.content?.forEach((child,i)=>{
+            const next=node.component==='VExpansionPanels'
+              ? {node,value:child.props?.value??i,multiple:!!node.props?.multiple,number:node.content.length>1?i+1:0,parent:branch} : branch
+            walk(child,next)
+          })
+        }
+        walk(panel)
+      })
+      return result
+    })
+    const hits=computed(()=>fields.value.filter(f=>f.label.toLowerCase().includes(term.value.trim().toLowerCase())))
+    function bindPanel(node,attr){
+      if(node.component!=='VExpansionPanels')return
+      attr.modelValue=opened.get(node)
+      attr['onUpdate:modelValue']=v=>opened.set(node,v)
+    }
+    async function jump({key,index,branch}){
+      group.value=index
+      term.value=''
+      for(let b=branch;b;b=b.parent){
+        opened.set(b.node,b.multiple?[...new Set([...(opened.get(b.node)||[]),b.value])]:b.value)
+      }
+      await Vue.nextTick()
+      const el=Array.from(container.value?.querySelectorAll('[data-field]')||[]).find(e=>e.dataset.field===key)
+      if(!el)return
+      el.scrollIntoView({block:'center'})
+      el.classList.add('found')
+      setTimeout(()=>el.classList.remove('found'),2400)
+    }
+    return {term,container,hits,jump,bindPanel}
+  }
+  const Config={
+    props,emits,components:{Style,Glyph},render:(function(){const { resolveComponent: _resolveComponent, createVNode: _createVNode, createElementVNode: _createElementVNode, openBlock: _openBlock, createElementBlock: _createElementBlock, toDisplayString: _toDisplayString, createTextVNode: _createTextVNode, createCommentVNode: _createCommentVNode, vModelText: _vModelText, withDirectives: _withDirectives, renderList: _renderList, Fragment: _Fragment, normalizeClass: _normalizeClass, normalizeStyle: _normalizeStyle, resolveDynamicComponent: _resolveDynamicComponent, createBlock: _createBlock, vModelSelect: _vModelSelect } = Vue
 
 return function render(_ctx, _cache) {
   const _component_Style = _resolveComponent("Style")
   const _component_Glyph = _resolveComponent("Glyph")
 
-  return (_openBlock(), _createElementBlock("div", { class: "mr" }, [
+  return (_openBlock(), _createElementBlock("div", { class: "mp-dashboard mr" }, [
     _createVNode(_component_Style),
     _createElementVNode("header", null, [
-      _createElementVNode("div", { class: "logo" }, [
-        _createVNode(_component_Glyph, { name: "tune" })
-      ]),
-      _createElementVNode("div", null, [
-        _createElementVNode("b", null, "媒体库元数据刷新"),
-        _createElementVNode("small", null, "插件设置 · " + _toDisplayString(_ctx.model.enabled?'已启用':'已停用'), 1 /* TEXT */)
+      _createElementVNode("div", { class: "heading" }, [
+        (_openBlock(), _createElementBlock("svg", {
+          xmlns: "http://www.w3.org/2000/svg",
+          viewBox: "0 0 128 128",
+          width: "512",
+          height: "512",
+          fill: "none",
+          "aria-hidden": "true",
+          class: "mr-logo"
+        }, [
+          _createElementVNode("defs", null, [
+            _createElementVNode("linearGradient", {
+              id: "mr-shell",
+              x1: ".1",
+              y1: ".05",
+              x2: ".84",
+              y2: "1"
+            }, [
+              _createElementVNode("stop", { "stop-color": "#217572" }),
+              _createElementVNode("stop", {
+                offset: ".53",
+                "stop-color": "#123d4e"
+              }),
+              _createElementVNode("stop", {
+                offset: "1",
+                "stop-color": "#0d2236"
+              })
+            ]),
+            _createElementVNode("linearGradient", {
+              id: "mr-jade",
+              x1: "0",
+              y1: "0",
+              x2: "1",
+              y2: ".9"
+            }, [
+              _createElementVNode("stop", { "stop-color": "#9effdf" }),
+              _createElementVNode("stop", {
+                offset: "1",
+                "stop-color": "#27c7ac"
+              })
+            ]),
+            _createElementVNode("linearGradient", {
+              id: "mr-ice",
+              x1: ".2",
+              y1: ".1",
+              x2: ".7",
+              y2: "1"
+            }, [
+              _createElementVNode("stop", { "stop-color": "#fff" }),
+              _createElementVNode("stop", {
+                offset: "1",
+                "stop-color": "#d1f6ee"
+              })
+            ])
+          ]),
+          _createElementVNode("rect", {
+            x: "1",
+            y: "1",
+            width: "126",
+            height: "126",
+            rx: "31",
+            fill: "url(#mr-shell)"
+          }),
+          _createElementVNode("rect", {
+            x: "2",
+            y: "2",
+            width: "124",
+            height: "124",
+            rx: "30",
+            stroke: "#afffe5",
+            "stroke-opacity": ".18",
+            "stroke-width": "2"
+          }),
+          _createElementVNode("rect", {
+            x: "33",
+            y: "19",
+            width: "68",
+            height: "38",
+            rx: "10",
+            fill: "url(#mr-jade)",
+            transform: "rotate(10 67 38)"
+          }),
+          _createElementVNode("rect", {
+            x: "16",
+            y: "32",
+            width: "85",
+            height: "64",
+            rx: "13",
+            stroke: "#113b4a",
+            "stroke-width": "5",
+            fill: "url(#mr-ice)"
+          }),
+          _createElementVNode("rect", {
+            x: "27",
+            y: "44",
+            width: "32",
+            height: "39",
+            rx: "6",
+            fill: "#145568"
+          }),
+          _createElementVNode("path", {
+            d: "M39 56l12 8-12 8Z",
+            fill: "#a0ffdd"
+          }),
+          _createElementVNode("path", {
+            d: "M70 49h19M70 60h11",
+            stroke: "#196078",
+            "stroke-width": "6",
+            "stroke-linecap": "round"
+          }),
+          _createElementVNode("circle", {
+            cx: "89",
+            cy: "88",
+            r: "29",
+            fill: "#103747"
+          }),
+          _createElementVNode("path", {
+            d: "M105 82a17 17 0 1 0-1 15",
+            stroke: "url(#mr-jade)",
+            "stroke-width": "8",
+            "stroke-linecap": "round"
+          }),
+          _createElementVNode("path", {
+            d: "M112 68l-1 19-19-2Z",
+            fill: "#8bf7d6"
+          })
+        ])),
+        _createElementVNode("div", null, [
+          _createTextVNode("媒体库元数据刷新"),
+          _createElementVNode("small", null, "插件设置　/　" + _toDisplayString(_ctx.model.enabled?'已启用':'已停用'), 1 /* TEXT */)
+        ])
       ]),
       _createElementVNode("button", {
         class: "close",
-        "aria-label": "关闭设置",
+        "aria-label": "关闭",
+        title: "关闭",
         onClick: $event => (_ctx.$emit('close'))
       }, [
         _createVNode(_component_Glyph, { name: "close" })
@@ -648,20 +1081,56 @@ return function render(_ctx, _cache) {
           ]))
         : (!_ctx.ready)
           ? (_openBlock(), _createElementBlock("p", { key: 1 }, "正在读取配置…"))
-          : (_openBlock(), _createElementBlock("div", {
-              key: 2,
-              class: "layout"
-            }, [
-              _createElementVNode("aside", null, [
+          : (_openBlock(), _createElementBlock("div", { key: 2 }, [
+              _createElementVNode("div", { class: "flex" }, [
+                _createElementVNode("label", { class: "find" }, [
+                  _createVNode(_component_Glyph, { name: "find" }),
+                  _withDirectives(_createElementVNode("input", {
+                    type: "search",
+                    "aria-label": "搜索设置",
+                    placeholder: "搜索设置",
+                    "onUpdate:modelValue": $event => ((_ctx.term) = $event)
+                  }, null, 8 /* PROPS */, ["onUpdate:modelValue"]), [
+                    [_vModelText, _ctx.term]
+                  ])
+                ]),
+                _createElementVNode("small", { class: "push full" }, "修改后点击「保存设置」生效")
+              ]),
+              (_ctx.term.trim())
+                ? (_openBlock(), _createElementBlock("div", {
+                    key: 0,
+                    class: "hits"
+                  }, [
+                    (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.hits, (hit) => {
+                      return (_openBlock(), _createElementBlock("button", {
+                        key: hit.key,
+                        onClick: $event => (_ctx.jump(hit))
+                      }, [
+                        _createTextVNode(_toDisplayString(hit.label), 1 /* TEXT */),
+                        _createElementVNode("small", null, _toDisplayString(_ctx.sections[hit.index]) + _toDisplayString(hit.branch?.number?' · 第 '+hit.branch.number+' 项':'') + "　›", 1 /* TEXT */)
+                      ], 8 /* PROPS */, ["onClick"]))
+                    }), 128 /* KEYED_FRAGMENT */)),
+                    (!_ctx.hits.length)
+                      ? (_openBlock(), _createElementBlock("p", {
+                          key: 0,
+                          class: "empty"
+                        }, "没有匹配的设置"))
+                      : _createCommentVNode("v-if", true)
+                  ]))
+                : _createCommentVNode("v-if", true),
+              _createElementVNode("nav", {
+                class: "menu",
+                style: _normalizeStyle({'--groups':_ctx.sections.length})
+              }, [
                 (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.sections, (s, i) => {
                   return (_openBlock(), _createElementBlock("button", {
                     key: s,
                     class: _normalizeClass({active:_ctx.group===i}),
-                    onClick: $event => (_ctx.group=i)
+                    onClick: $event => {_ctx.group=i;_ctx.term=''}
                   }, _toDisplayString(s), 11 /* TEXT, CLASS, PROPS */, ["onClick"]))
                 }), 128 /* KEYED_FRAGMENT */))
-              ]),
-              _createElementVNode("div", null, [
+              ], 4 /* STYLE */),
+              _createElementVNode("div", { ref: "container" }, [
                 _createElementVNode("div", { class: "form" }, [
                   (_openBlock(), _createBlock(_resolveDynamicComponent(_ctx.Fields), { key: _ctx.group }))
                 ]),
@@ -696,7 +1165,7 @@ return function render(_ctx, _cache) {
                       ])
                     ]))
                   : _createCommentVNode("v-if", true)
-              ])
+              ], 512 /* NEED_PATCH */)
             ])),
       (_ctx.warning)
         ? (_openBlock(), _createElementBlock("p", {
@@ -712,9 +1181,8 @@ return function render(_ctx, _cache) {
             onClick: $event => (_ctx.$emit('switch'))
           }, "查看数据", 8 /* PROPS */, ["onClick"]))
         : _createCommentVNode("v-if", true),
-      _createElementVNode("small", { class: "push" }, "保存后生效"),
       _createElementVNode("button", {
-        class: "primary",
+        class: "primary push",
         disabled: !_ctx.ready,
         onClick: _ctx.save
       }, "保存设置", 8 /* PROPS */, ["disabled", "onClick"])
@@ -764,14 +1232,17 @@ return function render(_ctx, _cache) {
         }catch{error.value='无法完整加载设置，请重新读取'}
       }
       onMounted(load)
+      const search=useSettingsSearch(panels,group)
       function field(n,target=model,override=''){
         const type=n.component, attr={...n.props},key=override||attr.model
         if(key){
+          attr['data-field']=key
           delete attr.model
           attr.modelValue=target[key]
           attr['onUpdate:modelValue']=v=>{target[key]=v}
           if(type==='VSwitch')delete attr.variant
         }
+        search.bindPanel(n,attr)
         const children=()=>n.content?n.content.map(c=>field(c)):n.text
         return type.startsWith('V')?h(resolveComponent(type),attr,n.content||n.text?{default:children}:undefined):h(type,attr,children())
       }
@@ -799,7 +1270,7 @@ return function render(_ctx, _cache) {
         dialog.value.close()
         emit('save',JSON.parse(JSON.stringify(model)))
       }
-      return {ready,error,group,model,lib,sections,byKey,Fields,PerLibrary,toggle,dialog,warning,save,load}
+      return {...search,ready,error,group,model,lib,sections,byKey,Fields,PerLibrary,toggle,dialog,warning,save,load}
     }
   }
 

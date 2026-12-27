@@ -25,10 +25,10 @@ _STATE_LOCK = threading.RLock()
 class CustomSiteLogin(_PluginBase):
     plugin_name = '站点自动签到'
     plugin_desc = '色花堂、Chiphell、颠影多账号签到，按账号核验与补签，提供近 30 天日历、本月收益和晚间查漏汇总。'
-    plugin_version = '3.1.0'
+    plugin_version = '3.2.0'
     plugin_author = 'wei9527633'
     author_url = 'https://github.com/wei9527633/MoviePilot-Plugins'
-    plugin_icon = 'https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/customsitelogin.png'
+    plugin_icon = 'https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/customsitelogin-v2.png'
     plugin_config_prefix = 'customsitelogin_'
     plugin_order = 99
     auth_level = 2

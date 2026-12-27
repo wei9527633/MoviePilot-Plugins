@@ -256,7 +256,7 @@ def form(plugin):
                               hint='当前：' + account['expected_uid']), md=6),
                 ]),
                 field(prefix + 'cookie', '新完整 Cookie（留空不改）', autocomplete='off',
-                      hint='明文便于核对；保存后写入私密文件，不回显旧值。'),
+                      hint='保存后写入私密文件，不回显旧值。'),
                 node('VDivider', style='margin:10px 0;'),
                 node('VRow', content=[
                     col(node('VCheckbox', model=prefix + 'delete', label='删除这个账号',

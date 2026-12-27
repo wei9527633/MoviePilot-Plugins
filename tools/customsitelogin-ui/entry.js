@@ -16,12 +16,17 @@ function create(Vue) {
   const Style = () => h('style', null, /*CSS*/)
   // Inline strokes also work when MoviePilot has no MDI webfont installed.
   const paths = {
+    find:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6',
+    done:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12l3 3 5-6',
+    wait:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2',
+    alert:'M12 3 2 20h20L12 3ZM12 9v4m0 3v.2',
+    text:'M4 6h16M4 12h16M4 18h10',
     close:'M5 5l14 14M19 5L5 19',
     refresh:'M20 5v6h-6M20 11a8 8 0 1 0-2 7',
     tune:'M3 6h5m4 0h9M3 12h10m4 0h4M3 18h3m4 0h11M8 4v4M17 10v4M6 16v4',
     calendar:'M3 5h18v16H3zM7 3v4M17 3v4M3 10h18M8 15l3 3 5-5',
   }
-  const Glyph = ({name})=>h('svg',{class:'csl-icon',viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',
+  const Glyph = ({name})=>h('svg',{class:'icon',viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',
     'stroke-width':name==='close'?2.2:1.8,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'},[h('path',{d:paths[name]})])
   const props = ['api','pluginId','initialConfig','show_switch']
   const emits = ['layout','close','save','switch']
@@ -50,19 +55,25 @@ function create(Vue) {
   const Page={
     props,emits,components:{Style,Glyph,Snapshot},render:/*Page*/,
     setup(p,{emit}){
-      emit('layout',{maxWidth:'70rem'})
+      emit('layout',{maxWidth:'72rem'})
       const data=ref(), error=ref(''), busy=ref(false), posting=ref(false)
       const status=ref(''), site=ref(''), key=ref(''), modal=ref(''), dialog=ref()
       const date=ref(''), range=ref(30), view=ref('logs'), filter=ref('all'), page=ref(1)
       const all=computed(()=>data.value?.rows||[])
       const selected=computed(()=>all.value.find(x=>x.key===key.value))
       const siteRows=computed(()=>all.value.filter(x=>!site.value||x.site===site.value))
-      const rows=computed(()=>siteRows.value.filter(x=>!status.value||x.group===status.value))
+      const query=ref('')
+      const rows=computed(()=>siteRows.value.filter(x=>
+        (!status.value||x.group===status.value)&&
+        [data.value.sites[x.site],x.name,x.uid].some(v=>String(v??'').toLowerCase().includes(query.value.trim().toLowerCase()))))
+      const siteCount=k=>all.value.filter(x=>!k||x.site===k).length
       const cards=computed(()=>{
         const count=k=>siteRows.value.filter(x=>x.group===k).length
-        const n=siteRows.value.length
-        return [['','今日进度',count('ok')+' / '+n],['ok','已完成',count('ok')],
-                ['auto','自动处理中',count('auto')],['issue','需要处理',count('issue')]]
+        const n=siteRows.value.length, done=count('ok')
+        return [['','今日进度',n?Math.round(done*100/n)+'%':'—',done+' / '+n+' 个账号','calendar',''],
+                ['ok','已完成',done,'今日任务成功','done','green'],
+                ['auto','自动处理',count('auto'),'计划执行或复核','wait',''],
+                ['issue','需处理',count('issue'),'需核验或更新凭据','alert','warn']]
       })
       const records=computed(()=>{
         if(!selected.value)return []
@@ -113,7 +124,7 @@ function create(Vue) {
         }catch{hide();error.value='未收到任务确认，请刷新后核对状态'}
         finally{posting.value=false}
       }
-      return {data,error,busy,posting,status,site,rows,all,cards,selected,modal,dialog,records,date,
+      return {query,siteCount,data,error,busy,posting,status,site,rows,all,cards,selected,modal,dialog,records,date,
         range,view,filter,page,pages,refresh,settings,show,hide,choose,act,siteIndex}
     }
   }

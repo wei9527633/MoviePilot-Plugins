@@ -65,8 +65,8 @@ class MetaRefresh(_PluginBase, Engine):
 
     plugin_name = "媒体库元数据刷新"
     plugin_desc = "Emby / Jellyfin 缺项检查、入库补全与延迟复核，支持任务队列和 Plex 手动整库刷新。"
-    plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/metarefresh.png"
-    plugin_version = "2.0.3"
+    plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/metarefresh-v2.png"
+    plugin_version = "2.1.0"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "metarefresh_"

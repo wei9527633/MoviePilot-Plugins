@@ -28,14 +28,17 @@
         }catch{error.value='无法完整加载设置，请重新读取'}
       }
       onMounted(load)
+      const search=useSettingsSearch(panels,group)
       function field(n,target=model,override=''){
         const type=n.component, attr={...n.props},key=override||attr.model
         if(key){
+          attr['data-field']=key
           delete attr.model
           attr.modelValue=target[key]
           attr['onUpdate:modelValue']=v=>{target[key]=v}
           if(type==='VSwitch')delete attr.variant
         }
+        search.bindPanel(n,attr)
         const children=()=>n.content?n.content.map(c=>field(c)):n.text
         return type.startsWith('V')?h(resolveComponent(type),attr,n.content||n.text?{default:children}:undefined):h(type,attr,children())
       }
@@ -63,6 +66,6 @@
         dialog.value.close()
         emit('save',JSON.parse(JSON.stringify(model)))
       }
-      return {ready,error,group,model,lib,sections,byKey,Fields,PerLibrary,toggle,dialog,warning,save,load}
+      return {...search,ready,error,group,model,lib,sections,byKey,Fields,PerLibrary,toggle,dialog,warning,save,load}
     }
   }

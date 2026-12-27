@@ -6,7 +6,7 @@
     <article v-for="s in info.sources" :key="s.label">
       <b>{{s.label}}</b><small>{{s.updated || '无上传时间'}}</small>
       <p v-if="s.error" class="issue">{{s.error}}</p>
-      <div class="csl-flex" v-for="(c,k) in s.sites" :key="k">
+      <div class="flex" v-for="(c,k) in s.sites" :key="k">
         {{info.sites[k]}}{{info.selected.includes(k)?'':'（停用）'}}
         <span :class="c.available?(c.status==='即将过期'?'auto':'ok'):'issue'">{{c.status}}</span>
         <small v-if="c.expires">{{c.expires}} 到期</small>

@@ -1,16 +1,25 @@
-<div class="mr">
+<div class="mp-dashboard mr">
   <Style/>
   <header>
-    <div class="logo"><Glyph name="tune"/></div>
-    <div><b>媒体库元数据刷新</b><small>插件设置 · {{model.enabled?'已启用':'已停用'}}</small></div>
-    <button class="close" aria-label="关闭设置" @click="$emit('close')"><Glyph name="close"/></button>
+    <div class="heading"><!--MARK--><div>媒体库元数据刷新<small>插件设置　/　{{model.enabled?'已启用':'已停用'}}</small></div></div>
+    <button class="close" aria-label="关闭" title="关闭" @click="$emit('close')"><Glyph name="close"/></button>
   </header>
   <main>
     <p v-if="error">{{error}} <button @click="load">重新读取</button></p>
     <p v-else-if="!ready">正在读取配置…</p>
-    <div class="layout" v-else>
-      <aside><button v-for="(s,i) in sections" :key="s" :class="{active:group===i}" @click="group=i">{{s}}</button></aside>
-      <div>
+    <div v-else>
+      <div class="flex">
+        <label class="find"><Glyph name="find"/><input type="search" aria-label="搜索设置" placeholder="搜索设置" v-model="term"/></label>
+        <small class="push full">修改后点击「保存设置」生效</small>
+      </div>
+      <div v-if="term.trim()" class="hits">
+        <button v-for="hit in hits" :key="hit.key" @click="jump(hit)">{{hit.label}}<small>{{sections[hit.index]}}{{hit.branch?.number?' · 第 '+hit.branch.number+' 项':''}}　›</small></button>
+        <p class="empty" v-if="!hits.length">没有匹配的设置</p>
+      </div>
+      <nav class="menu" :style="{'--groups':sections.length}">
+        <button v-for="(s,i) in sections" :key="s" :class="{active:group===i}" @click="group=i;term=''">{{s}}</button>
+      </nav>
+      <div ref="container">
         <div class="form"><component :is="Fields" :key="group"/></div>
         <article v-if="group===2">
           <b>分库规则</b><small>全局规则适用于所有选中的媒体库。可为单个库设置不同规则。</small>
@@ -28,7 +37,7 @@
   </main>
   <footer>
     <button v-if="show_switch!==false" @click="$emit('switch')">查看数据</button>
-    <small class="push">保存后生效</small><button class="primary" :disabled="!ready" @click="save">保存设置</button>
+    <button class="primary push" :disabled="!ready" @click="save">保存设置</button>
   </footer>
   <dialog ref="dialog" aria-label="确认立即执行"><section>已选择保存后立即执行。将向媒体服务器提交符合规则的补缺请求。</section>
     <footer><button @click="dialog.close()">取消</button><button class="primary push" @click="save">保存并执行</button></footer>

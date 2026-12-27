@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512" fill="none" aria-hidden="true" class="mr-logo">
+  <defs>
+    <linearGradient id="mr-shell" x1=".1" y1=".05" x2=".84" y2="1">
+      <stop stop-color="#217572"/><stop offset=".53" stop-color="#123d4e"/><stop offset="1" stop-color="#0d2236"/>
+    </linearGradient>
+    <linearGradient id="mr-jade" x1="0" y1="0" x2="1" y2=".9">
+      <stop stop-color="#9effdf"/><stop offset="1" stop-color="#27c7ac"/>
+    </linearGradient>
+    <linearGradient id="mr-ice" x1=".2" y1=".1" x2=".7" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#d1f6ee"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="126" height="126" rx="31" fill="url(#mr-shell)"/>
+  <rect x="2" y="2" width="124" height="124" rx="30" stroke="#afffe5" stroke-opacity=".18" stroke-width="2"/>
+  <rect x="33" y="19" width="68" height="38" rx="10" fill="url(#mr-jade)" transform="rotate(10 67 38)"/>
+  <rect x="16" y="32" width="85" height="64" rx="13" stroke="#113b4a" stroke-width="5" fill="url(#mr-ice)"/>
+  <rect x="27" y="44" width="32" height="39" rx="6" fill="#145568"/>
+  <path d="M39 56l12 8-12 8Z" fill="#a0ffdd"/>
+  <path d="M70 49h19M70 60h11" stroke="#196078" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="89" cy="88" r="29" fill="#103747"/>
+  <path d="M105 82a17 17 0 1 0-1 15" stroke="url(#mr-jade)" stroke-width="8" stroke-linecap="round"/>
+  <path d="M112 68l-1 19-19-2Z" fill="#8bf7d6"/>
+</svg>
