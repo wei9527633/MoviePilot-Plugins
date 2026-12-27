@@ -27,7 +27,7 @@ https://github.com/wei9527633/MoviePilot-Plugins/
 | **番号刮削助手** | `JavOrganizer` | `V2.1.1` | 成人影片自动识别、多源聚合刮削、AI 翻译、封面角标、字幕同步、本地 / 115 双存储分流与 Emby 联动 | [`安装与配置说明.md`](./安装与配置说明.md) |
 | **站点自动签到** | `CustomSiteLogin` | `V3.1.0` | 色花堂 & 颠影 MADREEL 多账号管理、Chiphell 奖励核验、站点快速切换看板、一键立即执行与卡片式汇总通知 | 见下方简介 |
 | **媒体库元数据刷新** | `MetaRefresh` | `V2.0.1` | Emby / Jellyfin 只读诊断、分库补缺、入库队列与复核，Plex 手动整库刷新 | 见下方简介 |
-| **精翻字幕助手** | `EmbySubRefiner` | `V1.10.0` | 日语多路听写、低声补漏与自动复核实验、Sakura 精翻、日文缓存重翻、断点续跑、115 回传 | 见下方简介 |
+| **精翻字幕助手** | `EmbySubRefiner` | `V2.0.0` | MOSS / Whisper 听写、Sakura 翻译、双语校对、115 直连、OneStrm 核验 | 见下方简介 |
 
 ---
 
@@ -70,16 +70,12 @@ https://github.com/wei9527633/MoviePilot-Plugins/
 - **复核与维护**　提交后默认等待至少 90 秒，复核仍缺失时延长间隔，默认追加两次。复核结果可在清单中筛选。开启冷却后，多轮未补齐的条目最长等待基础冷却的 8 倍。0 表示关闭冷却。支持分库重置、异常通知和可选 22:30 日报。
 - **开发**　在 `tools/metarefresh-ui` 安装 npm 依赖后执行 `npm run build`。仓库根目录执行 `python -m unittest discover -s tests -p 'test_metarefresh*.py'` 运行离线测试。
 
-### 4. 精翻字幕助手（`V1.10.0`）
+### 4. 精翻字幕助手（`V2.0.0`）
 
-- **日语自动复核（实验）** 在低声补漏和本机精翻后保留多路听写候选，结合独立声学评分核对问答、动作方向、指代和否定。证据不足时保留首轮结果。证据充分时可扩展截短的语句或合并相邻两条。设置页可关闭，需[安装复核模型](./tools/emby-sub-worker/README.md)。未安装时保留原精翻结果。
-- **日语低声补漏（实验）** 以 MOSS 优先双路为底稿，使用四路候选、密集扫描和局部增强找回空档中的台词。短答可能误补，建议先在测试片库使用。新方案保留底稿时间，不启用下文的中文合并和最小停留时长平滑。需同时[更新 Worker 并安装 SenseVoice](./tools/emby-sub-worker/README.md)。
-
-- **分区设置页 + 预抽流水线 + 两级断点续跑**：采用与 `JavOrganizer` 一致的「顶部状态条 + 左侧 5 大竖排导航 + 右侧 2 列卡片」；批量队列支持单槽预抽下一部 WAV 无缝接力（不增加 115 并发）；Worker 支持 Whisper 分块级与翻译批次级原子断点缓存（完成后自动清理，过期 72 小时自动回收）。
-- **多语种 Whisper 与自定义翻译 API**：支持日语（默认）/ 自动检测 / 英语 / 韩语，预设 `small` / `large-v3-turbo` / `medium` / `large-v3` 或任意 `faster-whisper` 模型 ID；支持自定义 OpenAI 兼容翻译 API（Ollama / vLLM / DeepSeek / OpenAI 等）及外网 API 可选代理（局域网永远直连）。
-- **双向滑动上下文 + 提速缓存 + 指数退避重试**：默认每批 18 句并内置片内高频短句安全复用缓存，同时向翻译模型注入前 N 句译文与后 N 句原文；遇限流或超时自动指数退避重试。
-- **静音谷分块、防偏轴、块级自救与中文双保险**：抽音轨默认串入 `aresample=async=1:first_pts=0` 与无进度看门狗超时；`whisper.cpp` Metal GPU 端支持单次加载模型 + 6–8 分钟静音谷切片（2.5s 重叠去重拼接）+ 全套防幻觉解码参数 + 块级体检异常自动降级重跑（默认关闭 VAD 防止轻声对白被误切）；翻译输出后再走中文喘息/刷屏/周期幻觉兜底过滤及最小停留时长平滑（≥0.85s）。
-- **动态词典、纠偏、角标与独立算力端**：自动复用 `JavOrganizer` 内置术语表（`SAKURA_BUILTIN_GLOSSARY`）、`overrides.json` 纠偏词条、离线女优库与角标样式字体，仓库附带脱敏版 [`tools/emby-sub-worker/`](./tools/emby-sub-worker/) 部署包（支持 CPU / Apple Silicon Metal GPU / NVIDIA CUDA 及可选托管启停本地模型）。
+- MoviePilot 监听选中账号的新增 Emby 收藏。当前进度、队列与历史显示影片缩略图，可查找双语字幕、筛选疑点、保存校对草稿和导出 SRT。
+- 日语使用 MOSS BF16，疑似非日语内容由 Qwen3-ASR 局部复听。英语、韩语与自动检测走 Whisper large-v3-turbo。两条路线均用本机 Sakura 翻译。
+- 群晖从 115 直连取音，向 Mac 分块续传。可选回传字幕、调整角标和 NFO、迁移单片目录、通知 OneStrm、核验 Emby 成品及清理旧目录。
+- 需要[配套 Worker 和独立网盘环境](./tools/studio-worker/README.md)。协议 2 与旧版服务不兼容。
 
 ---
 
@@ -101,7 +97,9 @@ MoviePilot-Plugins/
 │   ├── metarefresh/                 # MetaRefresh 插件源码
 │   └── embysubrefiner/              # EmbySubRefiner 插件源码
 ├── tools/
-│   └── emby-sub-worker/             # EmbySubRefiner 局域网算力 Worker 部署包
+│   ├── emby-sub-worker/             # 1.x 兼容测试与旧版实现
+│   ├── embysubrefiner-ui/           # Vue 工作台源码
+│   └── studio-worker/               # 精翻字幕 2.0 配套服务
 └── tests/
     ├── test_core.py                 # JavOrganizer 核心单元测试
     ├── test_metarefresh.py          # MetaRefresh 单元测试

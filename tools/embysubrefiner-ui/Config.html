@@ -1,0 +1,41 @@
+<div class="sf2">
+ <Style/>
+ <header><div class="sf-brand"><i></i><span>精翻设置<small>精翻字幕助手　/　2.0</small></span></div><div class="sf-btns"><button v-if="show_switch!==false" @click="$emit('switch')">任务</button><button class="quit" aria-label="关闭" @click="$emit('close')">×</button></div></header>
+ <main>
+  <nav><button v-for="(title,i) in ['收藏监听','制作引擎','片库交付']" :class="{picked:tab===i}" @click="tab=i">{{title}}</button></nav>
+  <div v-if="tab===0" class="sf-form">
+   <label class="wide"><input v-model="model.enabled" type="checkbox">自动制作新增收藏</label>
+   <label>Emby 服务<select v-model="model.server" @change="load(true)"><option v-for="s in servers" :value="s">{{s}}</option></select></label>
+   <label>检查间隔（分钟）<input type="number" min="1" max="60" v-model.number="model.interval"></label>
+   <div class="wide"><b>监听账号</b><p>首次记录已有收藏。需要制作旧片时，在「当前收藏」手动入队。</p><div class="sf-btns"><label v-for="u in users"><input type="checkbox" v-model="model.users" :value="u.id">{{u.name}}</label><button @click="load(false)" :disabled="loading">重新读取</button></div></div>
+   <label class="wide">限定 Emby 目录<input v-model="model.paths" placeholder="留空覆盖映射范围，多个目录用逗号分隔"></label>
+   <label class="wide"><input v-model="model.notify" type="checkbox">完成后发送 MoviePilot 通知</label>
+  </div>
+  <div v-if="tab===1" class="sf-form">
+   <label>Mac Worker 地址<input v-model.trim="model.worker_url" placeholder="http://Mac 局域网地址:8081"></label>
+   <label>原声语言<select v-model="model.language"><option value="ja">日语</option><option value="auto">自动检测</option><option value="en">英语</option><option value="ko">韩语</option></select></label>
+   <div class="sf-tip wide">{{model.language==='ja'?'MOSS BF16 主听写 · Qwen 局部复听 · Sakura 翻译':'Whisper large-v3-turbo 听写 · Sakura 翻译'}}</div>
+   <label v-if="model.language==='ja'"><input v-model="model.normalize" type="checkbox">音量标准化</label>
+   <label v-if="model.language==='ja'"><input v-model="model.review" type="checkbox">复听时对比多个窗口</label>
+   <label>每批翻译行数<input type="number" min="1" max="30" v-model.number="model.batch"></label>
+   <label>上下文行数<input type="number" min="0" max="10" v-model.number="model.context"></label>
+   <label>翻译重试次数<input type="number" min="1" max="5" v-model.number="model.retries"></label>
+   <label><input type="checkbox" v-model="model.keep">保留复听音轨</label>
+   <p class="wide">音轨分块传输，自动续传。字幕和复听音轨按项目保存在群晖插件数据目录。Mac 只需运行后台服务。</p>
+  </div>
+  <div v-if="tab===2" class="sf-form">
+   <label>Emby 根目录<input v-model.trim="model.embyRoot"></label>
+   <label>MoviePilot 挂载目录<input v-model.trim="model.localRoot"></label>
+   <label>115 根目录<input v-model.trim="model.cloudRoot"></label>
+   <label>115 迁移目标<input v-model.trim="model.moveTo" placeholder="留空则原位回传"></label>
+   <label><input type="checkbox" v-model="model.upload">回传 115 并通知 OneStrm</label>
+   <label><input type="checkbox" v-model="model.badge" :disabled="!model.upload">更新图片角标和 NFO</label>
+   <label>上传间隔（秒）<input type="number" min="1" max="30" v-model.number="model.delay"></label>
+   <label>限流冷却（分钟）<input type="number" min="10" max="1440" v-model.number="model.cooldown"></label>
+   <label class="wide"><input type="checkbox" v-model="model.unstar" :disabled="!model.upload">交付核验后取消触发账号的收藏</label>
+   <label class="wide"><input type="checkbox" v-model="model.cleanupOld" :disabled="!model.upload||!model.moveTo">核验后清理本次旧字幕与群晖旧目录</label>
+   <p class="wide">启用清理后，正式字幕在 115 校验通过即删除本次旧字幕，再通知 OneStrm。原片、STRM、字幕、NFO 及图片全部一致后才清理旧目录。</p>
+  </div>
+ </main>
+ <footer><span v-if="error" role="alert">{{error}}</span><button class="prime" :disabled="loading" @click="save">保存设置</button></footer>
+</div>

@@ -1,0 +1,34 @@
+# 精翻字幕助手 2.0 的配套服务
+
+本目录用于升级已经具备 Studio 3.0.0 本机运行环境的 Apple Silicon Mac。仅有源码不能独立推理。模型权重、推理库、个人字典、账号授权和配对密钥均需另行准备。插件与 Worker 一起升级，旧版客户端和旧 Worker 使用不同协议。
+
+## Mac
+
+1. 等待 Studio 和旧 Worker 空闲，停止旧监听，备份原服务目录中的启动脚本和服务程序。保留原 App、项目及模型。不要同时打开 App 的自动监听。
+2. 将本目录的 `worker_server.py`、`start_worker.sh` 和 `studio_moss_300/*.py` 覆盖到原 Worker 对应位置。保留该目录中的 `venv`、`ensemble-v1/env`、MOSS 的模型对、`llama-b12977`、`src` 和 `deps`。确认可调用 Qwen3-ASR 1.7B、CrispASR 和 pywhispercpp。Whisper 使用上级目录中的 `models/whisper/ggml-large-v3-turbo.bin`。Sakura 由 `~/SakuraLLM/start_sakura.sh` 按需启动。
+3. 首次配对时，在服务目录中生成私密文件。已有配对时保留原文件。在可信局域网内安全复制同一文件到群晖。限制防火墙只允许 MoviePilot 所在主机访问服务，HTTP 不提供传输加密。
+   ```sh
+   (umask 077 && set -C && openssl rand -hex 32 > worker.key)
+   chmod 700 start_worker.sh
+   ```
+4. 用原 launchd 作业重新启动服务。检查 `http://127.0.0.1:8081/health`，确认 protocol 为 2，asr_modes 同时包含 studio_moss 和 whisper。Mac 需要保持唤醒。
+
+## MoviePilot v3
+
+- 安装 `plugins.v3/embysubrefiner`，保留 `connectors` 和 `ui/remoteEntry.js`。修改 UI 后可在 `tools/embysubrefiner-ui` 运行 `npm install` 和 `npm run build`。
+- 在 MoviePilot 容器内建立专用运行环境。部署机使用 Python 3.14，需可调用同目录下的 ffmpeg 和 ffprobe。升级容器后核对虚拟环境及媒体目录挂载。
+  ```sh
+  umask 077
+  root=/config/embysubrefiner-v2
+  mkdir -p "$root/private"
+  uv venv --python "$(command -v python)" "$root/runtime"
+  uv pip install --python "$root/runtime/bin/python" p115client==0.0.9.8.6 p115oss==0.1.2 requests==2.34.2 pillow==13.0.0
+  ```
+- 将配对文件放到 `private/worker.key`。需要回传时在 `private/onestrm.url` 保存现有快速扫描 Webhook 地址，含 token、不预填目录。两个文件仅供运行用户读取。Emby 与 115 开放平台使用 MoviePilot 的授权。可将本机 Studio 的 `terms.json`、`dict_pack.db` 放在 `dictionary/`。
+- 在插件设置选择 Emby 服务和账号、原声语言、Worker 地址与目录映射。首次扫描只登记已有收藏。制作旧片时可从当前收藏手动入队。任务配置保存在入队时，变更交付范围会暂停旧任务。
+- 首次验证可关闭回传。启用回传后，插件会校验 115 同名影片，按配置处理图片、NFO 和目录。OneStrm 必须能访问最终目录。只有核验原片标识、STRM、成品字幕、NFO 和全部图片后，才逐文件清理指定旧目录。无法确认时保留旧目录。
+- SQLite 保存进度和收藏快照，`projects/` 保存字幕和回执，`replay/` 保存选留音轨，Mac 工作缓存位于 Worker 下的 `tmp/studio-v2/`。每小时单声道音轨约 115 MB。校对草稿可导出，保存草稿不会直接覆盖片库。
+
+## 回退
+
+停止插件监听并确认没有正在交付的任务，保留新数据。恢复备份中的旧插件运行目录、持久目录、原配置和实例开关。恢复配套旧 Worker 和启动脚本，重启服务。确认健康检查正常后，仅恢复一个监听入口。原 Studio 若被重新安装，可能改写 Worker，切换前务必备份。

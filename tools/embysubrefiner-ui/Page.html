@@ -1,0 +1,64 @@
+<div class="sf2">
+ <Style/>
+ <header>
+  <div class="sf-brand"><i></i><span>{{sheet?'双语校对':'精翻字幕助手'}}<small>{{sheet?sheet.title:'MoviePilot　/　2.0'}}</small></span></div>
+  <div class="sf-btns">
+   <button v-if="sheet" @click="back">返回任务</button>
+   <template v-else>
+    <button :disabled="busy||!data.enabled" @click="act('scan')">检查收藏</button>
+    <button v-if="show_switch!==false" class="prime" @click="$emit('switch')">设置</button>
+   </template>
+   <button class="quit" aria-label="关闭" @click="close">×</button>
+  </div>
+ </header>
+ <main>
+ <p v-if="error||data.problem" class="sf-alert" role="alert">{{error||data.problem}}</p>
+ <p v-if="notice" class="sf-tip" role="status">{{notice}}</p>
+ <template v-if="!sheet">
+  <div class="sf-signals"><span :class="{on:data.enabled}">{{data.enabled?'监听中 · '+data.accounts+' 个账号':'监听关闭'}}</span><span :class="{on:data.online}">{{data.online?(data.busy?'Mac 正在制作':'Mac 已连接'):'等待 Mac'}}</span><small>上次检查　{{time(data.last)}}</small></div>
+  <div class="sf-live" v-if="active">
+    <Cover :uid="active.id" :api="api" :title="active.title"/>
+    <div class="sf-info">
+     <div class="sf-line"><b>{{active.title}}</b><strong>{{active.progress}}%</strong></div>
+     <div class="sf-line"><span>{{active.hold?'等待核对':active.stage||active.label}}</span><small>{{duration(now-(active.started||active.created))}}</small></div>
+     <progress :value="active.progress" max="100"></progress>
+     <div class="sf-steps"><span v-for="(k,i) in ['排队','取音','传输','制作','回传','同步','核验']" :class="{hot:i<=steps.indexOf(active.step)}">{{k}}</span></div>
+     <p v-if="active.note">{{active.note}}</p>
+    </div>
+  </div>
+  <div v-else class="sf-live sf-empty">
+   <div><b>{{data.enabled?'正在等待新收藏':'从 Emby 收藏开始'}}</b><p>{{data.enabled?'新收藏会自动加入队列。Mac 离线时，任务保留在群晖。':'在设置中选择 Emby 账号，开启监听后只处理新增收藏。'}}</p></div>
+   <svg viewBox="0 0 220 80" aria-hidden="true"><path v-for="(n,i) in [4,7,10,18,9,25,39,18,23,11,5,14,23,34,19,27,12,6,14,9,3]" :d="'M'+(10*i+8)+' '+(40-n)+'v'+(n*2)" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg>
+  </div>
+  <nav><button v-for="t in tabs" :class="{picked:tab===t[0]}" @click="tab=t[0];query=''">{{t[1]}} <small>{{t[2]}}</small></button><input v-model="query" type="search" placeholder="搜索片名或番号" aria-label="搜索记录"></nav>
+  <div v-if="!list.length" class="sf-none">{{query?'没有匹配的影片':tab==='favorites'?'所选账号暂无符合范围的收藏':tab==='queue'?'队列为空':'还没有制作记录'}}</div>
+  <article v-for="j in list.slice((page-1)*8,page*8)" :key="j.id||j.key">
+   <Cover v-if="j.id" :uid="j.id" :api="api" :title="j.title"/>
+   <div class="sf-info"><div class="sf-line"><b>{{j.title}}</b><em v-if="j.id" :class="{warn:j.hold}">{{j.hold?'待核对':j.cancel&&j.step!=='cancelled'?'正在取消':j.label}}</em></div>
+    <small v-if="j.id">{{time(j.finished||j.created)}}　{{j.count?j.count+' 条字幕':j.stage||''}}　{{j.step==='archived'?'插件 1.x':j.language==='ja'?'MOSS':'Whisper'}}　{{j.imported?'已导入':j.heard?'制作 '+duration(j.heard+j.translated):''}}</small>
+    <p v-if="j.note">{{j.note}} <span v-if="j.next>now&&!j.hold">· {{time(j.next)}} 复查</span></p>
+    <details v-if="j.message"><summary>交付详情</summary>{{j.message}}</details>
+    <progress v-if="steps.includes(j.step)" :value="j.progress" max="100"></progress>
+   </div>
+   <div class="sf-btns">
+    <button v-if="j.key" :disabled="busy||!data.enabled" @click="act('enqueue',j.key)">加入队列</button>
+    <button v-if="j.hasText" @click="open(j.id)" :disabled="busy">校对</button>
+    <button v-if="j.hold||j.next>now" @click="act('retry',j.id)" :disabled="busy">重试</button>
+    <button v-if="['queued','extract','send','infer'].includes(j.step)" @click="act('cancel',j.id)" :disabled="busy||j.cancel">取消</button>
+   </div>
+  </article>
+  <footer v-if="list.length>8"><button :disabled="page<=1" @click="page--">上一页</button>{{page}} / {{Math.ceil(list.length/8)}}<button :disabled="page*8>=list.length" @click="page++">下一页</button></footer>
+ </template>
+ <template v-else>
+  <div class="sf-btns"><button @click="download('ja')">导出原文</button><button @click="download('chs')">导出中文</button><button class="prime" :disabled="!dirty||busy" @click="save">保存草稿 {{dirty||''}}</button></div>
+  <p>校对稿单独保存。{{sheet.draft?'改动与机器原稿对比。':'有上一版时按时间重叠对比。'}} 疑点仅供核对。</p>
+  <nav><button v-for="t in [['all','全部'],['risk','疑点'],['diff','改动']]" :class="{picked:filter===t[0]}" @click="filter=t[0]">{{t[1]}}</button><input v-model="text" placeholder="搜索原文、译文" type="search"></nav>
+  <div class="sf-none" v-if="!results.length">没有符合条件的字幕</div>
+  <section v-for="r in results.slice((section-1)*12,section*12)" :key="r.i" class="sf-cue">
+   <small>#{{r.i}}　{{r.span.split(',')[0]}} <em v-for="flag in r.flags" class="warn">{{flag}}</em></small>
+   <div><p>{{r.text}}</p><input :aria-label="'第 '+r.i+' 条译文'" :value="changes[r.i]??r.zh" @input="changes[r.i]=$event.target.value" maxlength="500"><small v-if="r.changed">旧版　{{r.old||'无对应字幕'}}</small></div>
+  </section>
+  <footer v-if="results.length"><button :disabled="section<=1" @click="section--">上一页</button>{{section}} / {{Math.ceil(results.length/12)}} · {{results.length}} 条<button :disabled="section*12>=results.length" @click="section++">下一页</button></footer>
+ </template>
+ </main>
+</div>

@@ -17,7 +17,7 @@ import worker_server as worker
 
 
 def load_module(name):
-    spec = importlib.util.spec_from_file_location(name, ROOT / "plugins.v3/embysubrefiner" / (name + ".py"))
+    spec = importlib.util.spec_from_file_location(name, ROOT / "tools/emby-sub-worker/legacy-plugin" / (name + ".py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

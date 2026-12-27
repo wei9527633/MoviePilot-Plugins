@@ -13,7 +13,7 @@ from pathlib import Path
 from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-CORE_PATH = REPO_ROOT / "plugins.v3" / "embysubrefiner" / "core.py"
+CORE_PATH = REPO_ROOT / "tools" / "emby-sub-worker" / "legacy-plugin" / "core.py"
 spec = importlib.util.spec_from_file_location("embysubrefiner_core", str(CORE_PATH))
 core = importlib.util.module_from_spec(spec)
 sys.modules["embysubrefiner_core"] = core
@@ -622,7 +622,7 @@ class TestEmbySubRefinerCore(unittest.TestCase):
 
     def test_v140_ui_tabs_and_worker_checkpoints(self) -> None:
         # 1. Verify redesigned VTabs/VWindow form schema
-        ui_path = REPO_ROOT / "plugins.v3" / "embysubrefiner" / "ui.py"
+        ui_path = REPO_ROOT / "tools" / "emby-sub-worker" / "legacy-plugin" / "ui.py"
         ui_spec = importlib.util.spec_from_file_location("embysubrefiner_ui_v140", str(ui_path))
         ui_mod = importlib.util.module_from_spec(ui_spec)
         ui_spec.loader.exec_module(ui_mod)
@@ -824,7 +824,7 @@ class TestEmbySubRefinerCore(unittest.TestCase):
     def test_v150_ui_uniform_two_column_grid(self):
         import importlib.util
 
-        ui_path = REPO_ROOT / "plugins.v3" / "embysubrefiner" / "ui.py"
+        ui_path = REPO_ROOT / "tools" / "emby-sub-worker" / "legacy-plugin" / "ui.py"
         ui_spec = importlib.util.spec_from_file_location("embysub_ui_v150", ui_path)
         ui_mod = importlib.util.module_from_spec(ui_spec)
         ui_spec.loader.exec_module(ui_mod)
@@ -887,7 +887,7 @@ class TestEmbySubRefinerCore(unittest.TestCase):
         import time
         from typing import Optional
 
-        init_src = (REPO_ROOT / "plugins.v3" / "embysubrefiner" / "__init__.py").read_text(encoding="utf-8")
+        init_src = (REPO_ROOT / "tools" / "emby-sub-worker" / "legacy-plugin" / "entry.py").read_text(encoding="utf-8")
         tree = ast.parse(init_src)
         prune_node = None
         for node in ast.walk(tree):
