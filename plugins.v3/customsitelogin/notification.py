@@ -147,7 +147,9 @@ def format_sehuatang_block(name, result):
     else:
         header = f'👤 {label}'
 
-    if result.get('checkin_confirmed'):
+    if result.get('checkin_requested') is False and result.get('logged_in'):
+        status_text = '仅核验登录'
+    elif result.get('checkin_confirmed'):
         cstatus = result.get('checkin_status')
         if cstatus == 'already_signed':
             status_text = '今日已签到'
@@ -261,7 +263,9 @@ def format_dian115_block(uid, result, reward_amount=None, before_points=None, la
     else:
         header = f'👤 颠影 MADREEL（UID {uid_str}）'
     complete = bool(result.get('reward_confirmed'))
-    if complete:
+    if result.get('dian_error') == 'NoCookieCloudSession':
+        status_text = '缺少 Cookie，请重新同步含 portal_token 的登录凭据'
+    elif complete:
         status_text = '今日已完成'
     else:
         err = result.get('dian_error') or result.get('wheel_status') or '等待核验'

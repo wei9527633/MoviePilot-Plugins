@@ -18,6 +18,10 @@ ROOT = Path('/config/custom-site-login')
 CHECKPOINT = ROOT / 'dian115-checkpoint.json'
 
 
+def checkpoint_path(uid):
+    return ROOT / f'dian115-checkpoint-{uid}.json' if uid.isdigit() else CHECKPOINT
+
+
 def write_checkpoint(value):
     fd, name = tempfile.mkstemp(prefix='.dian115-', dir=ROOT)
     try:
@@ -25,7 +29,7 @@ def write_checkpoint(value):
             json.dump(value, handle)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(name, CHECKPOINT)
+        os.replace(name, checkpoint_path(str(value.get('uid') or '')))
     finally:
         if os.path.exists(name):
             os.unlink(name)
@@ -43,7 +47,10 @@ def execute(payload):
         raise ValueError('InvalidSignInMode')
     day = datetime.now(TZ).date().isoformat()
     deadline = time.monotonic() + 540
-    state = json.loads(CHECKPOINT.read_text()) if CHECKPOINT.exists() else {}
+    source = checkpoint_path(uid)
+    if not source.exists():
+        source = CHECKPOINT
+    state = json.loads(source.read_text()) if source.exists() else {}
     if state.get('day') != day or state.get('uid') != uid:
         state = dict(day=day, uid=uid, attempts=0, pending_before=None)
     cache = {}

@@ -113,10 +113,9 @@ def should_retry(result):
     if (result.get('wheel_enabled') and type(used) is int and type(limit) is int
             and 0 <= used < min(20, limit)):
         return True
-    # A missing/expired Cookie may still fail after one on-demand refresh. Keep
-    # a bounded retry pending so a later browser CookieCloud upload can recover.
+    # Resume missing credentials on a fresh sync or the next ordinary schedule.
     return (not result.get('logged_in') and result.get('dian_error') in (
-        'NoCookieCloudSession', 'LoginOrBrowserChallenge', 'PageUnavailable'))
+        'LoginOrBrowserChallenge', 'PageUnavailable', 'TimeoutError'))
 
 
 def state_for(state, now, uid):
@@ -177,13 +176,17 @@ def reserve_retry(state, now, uid):
 def update_retry_state(previous, result, now, uid,
                        delay_minutes=RETRY_DELAY_MINUTES):
     """Persist one bounded, UID/day-isolated 10-minute retry decision."""
+    if result.get('read_only'):
+        return copy.deepcopy(previous)
     value = state_for(previous, now, uid)
     value.update(in_progress=False,
                  last_finished_at=now.strftime('%Y-%m-%d %H:%M:%S'))
     value['last_reason'] = str(result.get('dian_error') or
                                result.get('wheel_status') or
                                result.get('status') or '未完成')[:120]
-    if result.get('reward_confirmed') or result.get('wheel_status') == 'complete':
+    if result.get('dian_error') == 'NoCookieCloudSession':
+        value.update(status='credentials', next_retry_at=None)
+    elif result.get('reward_confirmed') or result.get('wheel_status') == 'complete':
         value.update(status='done', next_retry_at=None)
     elif result.get('wheel_status') in TERMINAL_WHEEL_STATES:
         value.update(status='blocked', next_retry_at=None)

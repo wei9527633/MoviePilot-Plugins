@@ -60,6 +60,7 @@ def state_of(row, today=None):
     if row.get('site_id') == 'dian115':
         if row.get('reward_confirmed'):return 'success','签到与所选任务已确认'
         return 'unconfirmed','已登录 · 签到或转盘待完成'
+    if row.get('checkin_status')=='unsigned':return 'unconfirmed','今日未签到'
     if row.get('checkin_status')=='failed':
         recognition=row.get('checkin_recognition') or {}
         if recognition and not row.get('checkin_captcha_submissions'):
@@ -68,7 +69,7 @@ def state_of(row, today=None):
             return 'unconfirmed','登录成功 · 验证码提交未确认'
         return 'unconfirmed','登录成功 · 签到失败'
     if row.get('checkin_reward_confirmed'):return 'success','登录与签到奖励已确认'
-    if row.get('checkin_confirmed'):return 'unconfirmed','已签到 · 新增奖励待核验'
+    if row.get('checkin_confirmed'):return 'success','已签到 · 新增奖励待核验'
     if row.get('reward_confirmed'):return 'success','奖励已确认'
     return 'unconfirmed','登录成功 · 奖励待确认'
 
@@ -397,6 +398,15 @@ def form(plugin):
         schedule('dian115'),
     ])
     channel_options = plugin.notification_channel_options()
+    defaults.update(evening_review=True, daily_summary=True, proof_keep_days=30)
+    maintenance = section('6 · 每日查漏与凭证', '按北京时间运行。手动补签单独执行，仍受站点限额和未决提交保护。', [
+        node('VRow', content=[
+            col(switch('evening_review', '22:30 查漏补签', '跳过已完成账号，先复核再决定是否补签'), md=6),
+            col(switch('daily_summary', '22:30 每日汇总', '需开启结果通知，汇总所有已启用账号'), md=6),
+            col(field('proof_keep_days', '签到凭证保留天数', type='number', min=0, max=3650,
+                      hint='默认 30 天，每天 03:15 清理过期余额截图。填 0 关闭清理。')),
+        ]),
+    ])
     notifications = section('5 · 结果通知', '通过 MoviePilot 渠道推送卡片式汇总通知。', [
         node('VRow', content=[
             col(switch('notify', '推送执行结果', '多账号结果合并为卡片消息'), md=6),
@@ -409,8 +419,73 @@ def form(plugin):
     ])
     defaults['notification_channels'] = list(
         getattr(plugin, '_notification_channel_ids', []))
-    return [node('VContainer', content=[basic, sehuatang, chiphell, dian, notifications],
+    return [node('VContainer', content=[basic, sehuatang, chiphell, dian, notifications, maintenance],
                  fluid=True, style='padding:4px 2px;max-width:100%;')], defaults
+
+
+def account_calendar(plugin, view, site, account, now):
+    from . import daily as report
+    aid, uid = account.get('id', ''), account.get('uid')
+    today = now.date()
+    stats = report.statistics(account['history'], site, uid, today)
+    count = stats['observed']
+    rate = f"{stats['wins'] / count:.0%}" if count else '—'
+    earned = stats['earned']
+    gain = f"{earned:+d} {core.SITES[site]['currency']}" if earned is not None else '—'
+    last = account.get('last') or {}
+    label = report.health(site, last)
+    retry_key = (f'sehuatang_account_{aid}_retry_v1' if site == 'sehuatang' and aid != 'default'
+                 else site + '_retry_v1')
+    state = {} if site == 'dian115' and aid else (plugin.get_data(retry_key) or {})
+    if state.get('day') != today.isoformat() or state.get('uid') != str(uid or ''):
+        state = {}
+    if state.get('failure_kind') in report.PAUSES:
+        label = report.PAUSES[state['failure_kind']]
+    due = state.get('next_retry_at') or '暂无'
+    if stats['days'].get(today, {}).get('ok') and site == 'sehuatang':
+        label, due = '今日已签到', '暂无'
+    metrics = [
+        value(str(stats['streak']) + ' 天', '连续签到' if site != 'chiphell' else '连续领取'),
+        value(rate, f"本月成功率 · {stats['wins']}/{count} 天"),
+        value(gain, '本月已确认收益'),
+    ]
+    first = today - timedelta(days=29)
+    days = [node('span', text=day, style=MUTED + 'text-align:center;') for day in '一二三四五六日']
+    days.extend(node('span') for _ in range(first.weekday()))
+    for offset in range(30):
+        when = first + timedelta(days=offset)
+        entry = stats['days'].get(when)
+        tone, mark = ('secondary', '·') if not entry else ('success', '✓') if entry['ok'] else ('warning', '!')
+        stamp = when.isoformat()
+        cell = button(f'{when.day} {mark}', base_params(view, account_id=aid, days=0, day=stamp,
+                      section='runs', status='all', page=1, record_id=''), variant='tonal')
+        cell['props'].update(color=tone, title=stamp, disabled=not entry,
+                             style='min-width:0;padding:0;font-variant-numeric:tabular-nums;letter-spacing:0;'
+                                   + ('outline:1px solid currentColor;' if when == today else ''))
+        days.append(cell)
+    controls = []
+    if plugin.get_state() and site in plugin._sites:
+        for action, text, icon in [
+                ('verify_account', '只读核验', 'mdi-eye-outline'),
+                ('run_account', '手动补签' if site != 'chiphell' else '领取奖励', 'mdi-play-circle-outline')]:
+            if site == 'sehuatang' and not plugin._checkin_enabled and action == 'run_account':
+                text = '核验登录'
+            controls.append(button(text, base_params(view, account_id=aid, action=action),
+                                   icon=icon, variant='tonal' if action == 'run_account' else 'text'))
+    hint = {'sehuatang': '登录与签到奖励', 'chiphell': '登录奖励', 'dian115': '签到积分，不含转盘'}[site]
+    return node('VCard', content=[node('VCardText', content=[
+        node('div', content=[node('strong', text=account.get('name') or '主账号'), *controls],
+             style='display:flex;gap:6px;align-items:center;flex-wrap:wrap;'),
+        node('div', text=label, style='font-size:13px;margin:6px 0 12px;'),
+        node('div', content=metrics, style='display:grid;grid-template-columns:repeat(3,1fr);gap:8px;'),
+        node('div', text='近 30 天 · ' + first.strftime('%m/%d') + ' – ' + today.strftime('%m/%d'),
+             style='margin:14px 0 6px;font-weight:600;'),
+        node('div', content=days, style='display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;'),
+        node('div', text='✓ 已完成　! 未确认　· 无记录　点日期查看日志', style=MUTED + 'margin-top:8px;'),
+        node('div', text='按有记录的日期统计，每日仅计一次' + hint, style=MUTED),
+        node('div', text='最近成功 ' + (stats['last'] or '暂无') + '　下次重试 ' + due,
+             style=MUTED + 'margin-top:6px;'),
+    ], style='padding:14px;')], variant='outlined', style='min-width:0;')
 
 
 def page(plugin):
@@ -431,7 +506,7 @@ def page(plugin):
             configured=[account for account in getattr(plugin,'_sehuatang_accounts',[])
                         if account.get('enabled') and not account.get('legacy')]
             for account in configured:
-                prefix='sehuatang_account_'+account['id']+'_'
+                prefix='sehuatang_' if account['id']=='default' else 'sehuatang_account_'+account['id']+'_'
                 account_history=plugin.get_data(prefix+'history_v1') or []
                 account_last=core.normalise(plugin.get_data(prefix+'last_v1')) or {}
                 account_balance=core.normalise(plugin.get_data(prefix+'balance_v1')) or {}
@@ -584,8 +659,10 @@ def page(plugin):
                 item = dict(item, last=e_last, history=e_hist, balance=e_bal, status=e_status, label=e_label)
         history=item['history'];balance=item['balance']
         page_title=spec['name']+(' · '+selected_account['name'] if selected_account else '')
-        run_btn=button('立即执行',base_params(view,action='run_site_now'),icon='mdi-play-circle-outline',variant='tonal')
-        title_right=[run_btn]
+        run_btn=button('执行全部账号',base_params(view,action='run_site_now'),icon='mdi-play-circle-outline',variant='tonal')
+        title_right = [button('刷新', base_params(view), icon='mdi-refresh')]
+        if item['id']=='sehuatang' and len(item['accounts']) > 1 and not selected_account:
+            title_right.append(run_btn)
         if item['id']=='chiphell':
             title_right.append(button('读取 UID',base_params(view,action='read_chiphell_profile'),icon='mdi-account-search-outline',variant='outlined'))
         children += [node('div',content=[
@@ -593,7 +670,8 @@ def page(plugin):
             node('div',content=title_right,style='display:flex;align-items:center;gap:8px;flex-wrap:wrap;'),
         ],style='display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:2px 0 10px;')]
         manual_notice=getattr(plugin,'_manual_run_notice',None)
-        if manual_notice and manual_notice.get('site_id')==item['id']:
+        if (manual_notice and manual_notice.get('site_id')==item['id'] and
+                (not view.get('account_id') or manual_notice.get('account_id')==view['account_id'])):
             children.append(node('VAlert',text=manual_notice['text'],type='info',variant='tonal',density='compact',style='margin-bottom:10px;'))
         if item['id']=='chiphell':
             lookup = getattr(plugin, '_chiphell_profile_result', None)
@@ -601,6 +679,17 @@ def page(plugin):
                 children.append(node('div',text=lookup['message'],style='font-size:12px;margin:0 0 10px;color:'+COLORS['success' if lookup['ok'] else 'failed']+';'))
         if site_account_tabs:
             children.append(node('div',content=site_account_tabs,style='display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 10px;'))
+        if view['section'] == 'daily':
+            if item['id'] == 'sehuatang':
+                cards = list(item['accounts'])
+            else:
+                cards = [dict(selected_account or {'name': '主账号', 'id': '', 'uid': plugin._uids.get(item['id'])},
+                              history=history, last=item['last'])]
+            if cards:
+                children.append(node('div', content=[account_calendar(plugin, view, item['id'], a, now) for a in cards],
+                    style='display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px;margin:0 0 14px;'))
+            else:
+                children.append(node('VAlert', text='尚未配置启用的账号，请先在设置中添加。', type='info', variant='tonal'))
         children += [node('div',text=f'最近有效余额：积分 {balance.get("total", "—")} · {spec["currency"]} {balance.get(spec["balance_field"], "—")}（{balance.get("day", "暂无记录")}）',style=MUTED+'margin:0 0 12px;'),
                      node('div',content=[button('每日变化',base_params(view,section='daily',page=1,day='',record_id=''),active=view['section']=='daily',icon='mdi-chart-timeline-variant'),button('执行日志',base_params(view,section='runs',page=1,day='',record_id=''),active=view['section']=='runs',icon='mdi-format-list-bulleted')],style='display:flex;gap:8px;border-bottom:1px solid rgba(var(--v-theme-on-surface),.12);padding:0 0 10px;margin-bottom:10px;'),filters(view)]
         if item['id'] in ('chiphell','sehuatang'):
@@ -628,7 +717,7 @@ def page(plugin):
                     daily.extend(account_daily)
                 daily.sort(key=lambda row:str(row.get('checked_at') or row.get('day') or ''),reverse=True)
             else:
-                daily=core.daily_history(history,item['id'],plugin._uids.get(item['id']))
+                daily=core.daily_history(history,item['id'],selected_account['uid'] if selected_account else plugin._uids.get(item['id']))
             rows=[r for r in daily if (not cutoff or r['day']>=cutoff) and (view['status']=='all' or matches('failed' if not r['logged_in'] else 'success' if r['reward_status'].startswith('已确认') else 'unconfirmed',view['status']))]
             display,p,last,total=pages(rows,view);rendered=[]
             for row in display:
@@ -644,7 +733,7 @@ def page(plugin):
                 if row.get('account_name'):day_secondary=row['account_name']+' · '+day_secondary
                 rendered.append([value(row['day'],day_secondary),value(row['total'],delta(row['total_change'],row.get('previous_total_observed_day'))),value(row['balance'],delta(row['balance_change'],row.get('previous_observed_day'))),
                     badge('曾登录，最近未通过' if row['logged_in'] and row['latest_failed'] else '登录成功' if row['logged_in'] else '登录未通过','failed' if row['latest_failed'] else st),
-                    badge(row['reward_status'],'success' if st=='success' else 'pending'),button('查看当天',base_params(view,section='runs',day=row['day'],page=1,status='all',record_id=''))])
+                    badge(row['reward_status'],'success' if st=='success' else 'pending'),button('查看当天',base_params(view,section='runs',account_id=row.get('account_id',view.get('account_id','')),day=row['day'],page=1,status='all',record_id=''))])
             headers=['日期','总积分',spec['currency'],'登录','登录奖励','']
             if item['id']=='dian115':
                 headers=['日期','积分余额','登录','签到与转盘','']
@@ -658,7 +747,7 @@ def page(plugin):
                             and r.get('checkin_status')]
                     confirmed=[r for r in events if r.get('checkin_reward_confirmed')]
                     signed=[r for r in events if r.get('checkin_confirmed')]
-                    label='已确认 +'+str(confirmed[-1]['checkin_reward_amount']) if confirmed else '已签到，金额待核验' if signed else '签到失败' if events else '尚无签到记录'
+                    label='已确认 +'+str(confirmed[-1]['checkin_reward_amount']) if confirmed else '已签到，金额待核验' if signed else '今日未签到' if events and events[-1].get('checkin_status')=='unsigned' else '签到失败' if events else '尚无签到记录'
                     rendered_row.insert(-1,badge(label,'success' if confirmed else 'unconfirmed' if signed else 'failed' if events else 'pending'))
             children += [table(headers,rendered,label='每日积分变化'),pager(view,p,last,total),
                 node('p',text=('变化按相邻有效观测日计算；签到和转盘完成状态以站点返回为准。本次积分变化可能包含其他操作，不等同于转盘净收益。' if item['id']=='dian115' else '变化按相邻有效观测日计算；缺测日期不记作 0。余额变化可能包含其他操作，登录 +1 单独以站点奖励记录核验。'),style=MUTED)]
@@ -710,7 +799,7 @@ def page(plugin):
                     label='已确认签到金钱 +'+str(selected.get('checkin_reward_amount')) if selected.get('checkin_reward_confirmed') else '站点显示已签到，新增奖励待核验' if selected.get('checkin_confirmed') else '签到失败：'+str(selected.get('checkin_failure_reason') or selected.get('checkin_error_type','未取得完整证据'))
                     details += [node('p',text='签到：'+label,style='font-size:13px;line-height:1.8;'),node('p',text='签到前后金钱：'+str(selected.get('checkin_money_before','—'))+' → '+str(selected.get('checkin_money_after','—'))+'；累计签到 '+str(selected.get('checkin_days','—'))+' 天；验证码：'+', '.join(selected.get('checkin_captcha_types') or []),style=MUTED)]
                 if selected.get('checkin_retry_attempt'):
-                    text=f'本日第 {selected["checkin_retry_attempt"]}/5 次'
+                    text=('手动补签 · ' if selected.get('checkin_manual') else '') + f'自动尝试 {selected["checkin_retry_attempt"]}/5 次'
                     if selected.get('checkin_failure_reason'):text+='；失败原因：'+selected['checkin_failure_reason']
                     text+='；下次尝试：'+(selected.get('checkin_next_retry_at') or '今日停止')
                     details.append(node('p',text=text,style=MUTED+'line-height:1.8;'))

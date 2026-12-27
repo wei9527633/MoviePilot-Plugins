@@ -47,15 +47,17 @@ def summarise(*,before,after,money_before,money_after,now,source,started_day=Non
     old_total,new_total=before.get('reward_total'),after.get('reward_total')
     reward=new_total-old_total if numeric(old_total) and numeric(new_total) else None
     advanced=numeric(before.get('days')) and numeric(after.get('days')) and after['days']==before['days']+1
-    confirmed=bool(same and before.get('state')=='unsigned' and numeric(delta) and delta>0)
-    signed=bool(signed or confirmed)
-    reward=delta if confirmed else None
+    # A balance increase can be a login reward, transfer or other activity.
+    # Only the site's signed flag confirms the day. Attribute rewards to the
+    # counter change for that day, never to the full balance movement.
+    confirmed = bool(signed and not old_signed and before.get('state') == 'unsigned'
+                     and advanced and numeric(reward) and reward > 0)
     return {'day':now.date().isoformat(),'uid':after.get('uid'),'checkin_checked_at':now.strftime('%Y-%m-%d %H:%M:%S'),
             'checkin_confirmed':signed,'checkin_reward_confirmed':confirmed,'checkin_reward_amount':reward if confirmed else None,
             'checkin_money_before':money_before,'checkin_money_after':money_after,'checkin_money_change':delta,
             'checkin_days':after.get('days'),'checkin_reward_total':new_total,'checkin_source':source,
             'checkin_status':'already_signed' if signed and old_signed else 'confirmed' if confirmed else 'signed_reward_unconfirmed' if signed else 'failed',
-            'checkin_evidence':'已单独核验登录；同一账号签到前后金钱实际增加，按到账确认成功' if confirmed else '站点显示已签到，本次未取得新增奖励的完整证据' if signed else '未取得已签到证据'}
+            'checkin_evidence':'站点已签到，累计天数增加一天，奖励按站点累计奖励差额核算' if confirmed else '站点显示已签到，本次未取得新增奖励的完整证据' if signed else '未取得已签到证据'}
 
 def done_today(record,now,uid):
     return bool(record and record.get('day')==now.date().isoformat() and record.get('uid')==str(uid) and record.get('checkin_confirmed'))
@@ -66,12 +68,16 @@ def can_submit(snapshot,checkpoint,day,uid,*,now=None,permit=None):
     if not pending:return True
     if not now or not isinstance(permit,dict):return False
     if permit.get('day')!=day or permit.get('uid')!=str(uid) or not permit.get('id') or permit.get('id')==checkpoint.get('attempt_id'):return False
-    number=permit.get('number');previous=checkpoint.get('attempts_started',1)
-    if not isinstance(number,int) or isinstance(number,bool) or not 1<=number<=5 or number<=previous:return False
+    number = permit.get('number')
+    if type(number) is not int or not 1 <= number <= 5:
+        return False
+    if not permit.get('manual') and not checkpoint.get('manual') and number <= checkpoint.get('attempts_started', 1):
+        return False
     try:
         prior=datetime.fromisoformat(checkpoint['created_at'])
         prior=prior.replace(tzinfo=ZoneInfo('Asia/Shanghai')) if prior.tzinfo is None else prior
-        return now-prior>=timedelta(hours=1)
+        # Old checkpoints lack outcome information. Keep their original safety window.
+        return now >= prior and (checkpoint.get('verified_unsigned') is True or now-prior >= timedelta(hours=1))
     except (KeyError,TypeError,ValueError):return False
 
 # Use the site's action, not the HTTP verb. The new dialog uses POST for
@@ -156,7 +162,7 @@ def run_worker(candidate,uid,proxy,should_stop=None,timeout=180,read_only=False,
             except subprocess.TimeoutExpired:pending=None
         if process.returncode or len(output)>65536:raise RuntimeError('worker failed')
         result=json.loads(output)
-        allowed={'day','uid','checkin_checked_at','checkin_confirmed','checkin_reward_confirmed','checkin_reward_amount','checkin_money_before','checkin_money_after','checkin_money_change','checkin_days','checkin_reward_total','checkin_source','checkin_status','checkin_evidence','checkin_captcha_types','checkin_error_type','checkin_error_stage','checkin_proofs','checkin_read_only','checkin_captcha_requests','checkin_captcha_submissions','checkin_sign_requests','checkin_proof_status','checkin_provenance','checkin_failure_reason','checkin_stop_for_day','checkin_recognition'}
+        allowed={'day','uid','checkin_checked_at','checkin_confirmed','checkin_reward_confirmed','checkin_reward_amount','checkin_money_before','checkin_money_after','checkin_money_change','checkin_days','checkin_reward_total','checkin_source','checkin_status','checkin_evidence','checkin_captcha_types','checkin_error_type','checkin_error_stage','checkin_proofs','checkin_read_only','checkin_captcha_requests','checkin_captcha_submissions','checkin_sign_requests','checkin_proof_status','checkin_provenance','checkin_failure_reason','checkin_stop_for_day','checkin_recognition','checkin_site_state'}
         return {k:v for k,v in result.items() if k in allowed}
     finally:
         try:os.killpg(process.pid,signal.SIGKILL)

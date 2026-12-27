@@ -66,7 +66,7 @@ def execute(payload):
     from captcha_solver import CaptchaSolver
     from cloakbrowser import launch
     candidate=payload['candidate'];uid=str(payload['uid']);proxy=payload.get('proxy')
-    if not uid.isdigit() or not proxy:raise ValueError('required account/proxy missing')
+    if not uid.isdigit():raise ValueError('required account missing')
     origin=sehuatang.origin_for_cookies(candidate['cookies'])
     read_only=bool(payload.get('read_only'));captcha_authorized=False;permit=payload.get('retry_permit') or {}
     checkpoint_path=Path(f'/config/custom-site-login/checkin-checkpoint-{uid}.json')
@@ -99,8 +99,6 @@ def execute(payload):
     def route(route):
         return route_request(route,checkin,read_only=read_only,captcha_authorized=captcha_authorized,actions=actions,server_failure=server_failure,start_day=start_day,deadline=deadline,current=now(),monotonic=time.monotonic())
     try:
-        if not read_only:
-            stage='recognition_setup';solver=CaptchaSolver();solver.prepare_click_recognizer()
         stage='launch'
         browser=launch(headless=True,proxy=proxy,args=['--no-sandbox','--disable-dev-shm-usage'],locale='zh-CN',timezone='Asia/Shanghai')
         context=browser.new_context(viewport={'width':1100,'height':900},device_scale_factor=1)
@@ -122,15 +120,18 @@ def execute(payload):
         context.add_cookies(cookies);page=context.new_page();page.set_default_timeout(5000)
         stage='balance_before';money_before=balance(page)
         stage='checkin_before';visit(page,'plugin.php?id=dd_sign');before=snapshot(page)
-        recovery=checkpoint.get('day')==start_day and checkpoint.get('uid')==uid and checkpoint.get('submission_started') and isinstance(checkpoint.get('money_before'),int) and isinstance(money_before,int) and money_before>checkpoint['money_before']
-        if before['state'] not in ('signed','unsigned') and not recovery:raise ValueError('unknown check-in state')
-        if before['state']=='unsigned' and not recovery:
-            if read_only:raise RuntimeError('read-only verification found unsigned state')
+        if before['state'] not in ('signed','unsigned'):
+            raise ValueError('unknown check-in state')
+        if before['state'] == 'unsigned' and not read_only:
+            stage = 'recognition_setup'
+            solver = CaptchaSolver()
+            solver.prepare_click_recognizer()
+            stage = 'checkin_before'
             if not checkin.can_submit(before,checkpoint,start_day,uid,now=now(),permit=permit):raise RuntimeError('pending submission blocks retry')
             check_deadline();current=snapshot(page)
             if current['state']!='unsigned':raise ValueError('check-in state changed before action')
             if permit.get('day')!=start_day or permit.get('uid')!=uid or not isinstance(permit.get('number'),int) or not 1<=permit['number']<=5:raise ValueError('retry permit missing')
-            checkpoint={'day':start_day,'uid':uid,'source':candidate['label'],'before':before,'money_before':money_before,'created_at':now().strftime('%Y-%m-%d %H:%M:%S'),'submission_started':True,'provenance':'atomic pre-submit snapshot','attempt_id':permit.get('id'),'attempts_started':permit.get('number')}
+            checkpoint={'day':start_day,'uid':uid,'source':candidate['label'],'before':before,'money_before':money_before,'created_at':now().strftime('%Y-%m-%d %H:%M:%S'),'submission_started':True,'provenance':'atomic pre-submit snapshot','attempt_id':permit.get('id'),'attempts_started':permit.get('number'),'manual':bool(permit.get('manual'))}
             checkpoint_path.parent.mkdir(mode=0o700,exist_ok=True)
             import tempfile
             with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=checkpoint_path.parent,prefix='.checkpoint-',delete=False) as handle:
@@ -174,12 +175,12 @@ def execute(payload):
             after={'uid':uid,'authenticated':True,'state':'unknown','days':None,'reward_total':None}
         else:
             after=before
-            if checkpoint.get('day')==start_day and checkpoint.get('uid')==uid and checkpoint.get('submission_started') and checkpoint.get('before',{}).get('state')=='unsigned':
+            if before['state']=='signed' and checkpoint.get('day')==start_day and checkpoint.get('uid')==uid and checkpoint.get('submission_started') and checkpoint.get('before',{}).get('state')=='unsigned':
                 before=checkpoint['before'];money_before=checkpoint.get('money_before')
         captcha_authorized=False
         stage='balance_after'
         money_after=None
-        for delay in (0,1500,3000):
+        for delay in ((0,) if read_only else (0,1500,3000)):
             try:
                 check_deadline()
                 if delay:page.wait_for_timeout(delay)
@@ -188,22 +189,34 @@ def execute(payload):
             except Exception:pass
         if isinstance(money_before,int) and isinstance(money_after,int) and money_after>money_before:
             after=dict(after,uid=uid,authenticated=True)
-        # Money confirms the reward, but the balance page does not contain sign-in counters.
-        # Always refresh missing counters, including the successful money-increase branch.
+        # Re-read the site's own counters even if the balance changed.
         if (after.get('state')!='signed' or after.get('days') is None
                 or after.get('reward_total') is None):
             try:
                 visit(page,'plugin.php?id=dd_sign&_check='+str(time.time_ns()))
                 observed=snapshot(page)
                 after=observed
-            except Exception:pass  # Counter lookup failure must not undo verified credited money.
+            except Exception:pass  # Unknown state stays unconfirmed.
         result=checkin.summarise(before=before,after=after,money_before=money_before,money_after=money_after,now=now(),source=candidate['label'],started_day=start_day)
         result['checkin_captcha_types']=stages
+        result['checkin_site_state'] = after.get('state')
+        if (not read_only and stages and after.get('state') == 'unsigned'
+                and not actions['sign_requests'] and not actions['captcha_submissions']):
+            # A failed load did not submit anything. Allow the scheduler's
+            # shorter network backoff only after an authenticated recheck.
+            checkpoint['verified_unsigned'] = True
+            with tempfile.NamedTemporaryFile(mode='w', dir=checkpoint_path.parent, delete=False) as handle:
+                json.dump(checkpoint, handle)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(handle.name, checkpoint_path)
         decision=getattr(solver,'last_decision',{}) if 'solver' in locals() else {}
         if decision:
             decision['submission_blocked']=bool(not actions['captcha_submissions'] and decision.get('verification_started') and server_failure.get('reason'))
             result['checkin_recognition']=decision
-        if not result['checkin_confirmed']:
+        if read_only and not result['checkin_confirmed']:
+            result.update(checkin_status='unsigned', checkin_failure_reason='站点显示今日未签到')
+        elif not result['checkin_confirmed']:
             result['checkin_failure_reason']=checkin.recognition_failure_reason(decision,server_failure,actions)
             result['checkin_stop_for_day']=bool(server_failure.get('stop'))
         result['checkin_read_only']=read_only
@@ -211,9 +224,9 @@ def execute(payload):
             result['checkin_provenance']={k:checkpoint.get(k) for k in ['provenance','counter_observed_at','money_observation','created_at'] if checkpoint.get(k)}
             result['checkin_evidence']+='；本次只读复核，未重新提交验证码。签到前计数观测：'+str(checkpoint.get('counter_observed_at') or checkpoint.get('created_at') or '检查点')
         result.update({'checkin_'+k:v for k,v in actions.items()})
-        if result['checkin_confirmed']:
+        if result['checkin_confirmed'] and not read_only:
             proof=Path('/config/custom-site-login/proofs');paths=[]
-            stem='sehuatang-'+now().strftime('%Y%m%d-%H%M%S')
+            stem='sehuatang-'+now().strftime('%Y%m%d-%H%M%S-%f')
             try:
                 proof.mkdir(mode=0o700,exist_ok=True);proof.chmod(0o700)
                 target=proof/(stem+'-balance.png');page.screenshot(path=str(target));target.chmod(0o600);paths.append(str(target))
