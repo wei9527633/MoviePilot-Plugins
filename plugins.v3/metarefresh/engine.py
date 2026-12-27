@@ -1,0 +1,493 @@
+"""Shared read-only discovery and bounded item work for all triggers."""
+
+import time
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
+from uuid import uuid4
+
+from . import core, rules
+
+
+class ReadError(Exception):
+    """Only fixed, safe messages are shown on the dashboard."""
+
+
+def connect(inst):
+    for attempt in range(2):
+        try:
+            if attempt and callable(getattr(inst, "reconnect", None)):
+                inst.reconnect()
+            libs = inst.get_librarys()
+            if libs:
+                return libs
+        except Exception:
+            pass
+    raise ReadError("媒体库读取失败或无访问权限，重连后仍为空")
+
+
+def fetch(inst, url):
+    for attempt in range(2):
+        try:
+            result = inst.get_data(url=url)
+            status = getattr(result, "status_code", 200)
+            if isinstance(status, int) and not 200 <= status < 300:
+                raise ReadError("查询失败 HTTP " + str(status))
+            value = result if isinstance(result, (dict, list)) else result.json()
+            if value is not None:
+                return value
+        except ReadError as exc:
+            if attempt or status in (401, 403, 429):
+                raise exc
+        except Exception:
+            pass
+        if not attempt:
+            time.sleep(0.35)
+    raise ReadError("媒体服务器未返回可用数据")
+
+
+def page_data(inst, url):
+    data = fetch(inst, url)
+    if not isinstance(data, dict) or not isinstance(data.get("Items"), list):
+        raise ReadError("条目列表格式异常")
+    if any(
+        not isinstance(r, dict) or not rules.VALID_ID.fullmatch(str(r.get("Id") or "")) for r in data["Items"]
+    ):
+        raise ReadError("条目 ID 无效")
+    return data
+
+
+def num(value, default, low, high):
+    try:
+        return max(low, min(high, int(value)))
+    except (ValueError, TypeError):
+        return default
+
+
+def timestamp():
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+class Engine:
+    def _rule(self, scope):
+        custom = self._overrides.get(scope) or {}
+        fields = rules.fields(custom.get("fields", self._missing_check_fields))
+        mode = custom.get("mode", self._meta_refresh_mode)
+        types = list(self._item_types)
+        if "season" in fields and "Season" not in types:
+            types.append("Season")
+        return dict(
+            fields=fields,
+            mode=mode if mode in rules.SAFE else "missing",
+            titles=custom.get("titles", self._refresh_placeholder_episode_title),
+            types=",".join(types),
+            width=self._width,
+            columns=rules.BASE + (",People" if {"actors", "portraits"}.intersection(fields) else ""),
+        )
+
+    def _targets(self, name, inst):
+        libs = connect(inst)
+        selected = rules.libraries(
+            name, libs, self._meta_refresh_libraries, self._exclude_libraries, self._targets_v2
+        )
+        if not selected:
+            raise ReadError("媒体库已连接，筛选后没有匹配的库")
+        return selected
+
+    def _read_range(self, inst, pid, rule, cutoff, start, limit):
+        result = []
+        cursor = start
+        while len(result) < limit:
+            if self._stop.is_set():
+                raise ReadError("已停止")
+            size = min(200, limit - len(result))
+            order = "DateCreated&SortOrder=Descending" if cutoff else "SortName&SortOrder=Ascending"
+            url = (
+                f"[HOST]Items?SortBy={order}&Recursive=true&IncludeItemTypes={rule['types']}"
+                f"&Fields={rule['columns']}&StartIndex={cursor}&Limit={size}&api_key=[APIKEY]"
+            )
+            if pid:
+                url += "&ParentId=" + quote(pid, safe="")
+            data = page_data(inst, url)
+            items = data["Items"]
+            total = data.get("TotalRecordCount")
+            if not items and isinstance(total, int) and cursor < total:
+                raise ReadError("分页未返回应有条目")
+            for item in items:
+                created = core.parse_iso_datetime(item.get("DateCreated"))
+                if cutoff and created and created < cutoff:
+                    return result, 0
+                result.append(item)
+            cursor += len(items)
+            if not items or (cursor >= total if type(total) is int else len(items) < size):
+                return result, 0
+        return result, cursor
+
+    def _collect_recent_items(self, inst, cutoff, parent_id=None):
+        return self._read_range(inst, parent_id, self._rule(""), cutoff, 0, self._max_items_per_lib)[0]
+
+    def _inspect(self, inst, item, rule):
+        if (
+            "resolution" in rule["fields"]
+            and item.get("Type") in ("Movie", "Series")
+            and (item.get("ImageTags") or {}).get("Primary")
+        ):
+            data = fetch(inst, "[HOST]Items/" + str(item["Id"]) + "/Images?api_key=[APIKEY]")
+            if not isinstance(data, list):
+                raise ReadError("图片信息不可用")
+            item["_width"] = next((x.get("Width") for x in data if x.get("ImageType") == "Primary"), None)
+        return rules.inspect_item(item, rule)
+
+    def _discover(self, services, run, cursors, queries):
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(days=self._meta_refresh_days)
+            if self._meta_refresh_scope == "recent"
+            else None
+        )
+        for name in self._mediaservers:
+            if name not in services:
+                run["errors"].append(name + " · 未找到已启用的服务器")
+        found = []
+        for name, service in services.items():
+            if self._stop.is_set():
+                break
+            if service.type not in ("emby", "jellyfin"):
+                run["errors"].append(name + " · 不支持逐项检查，请使用明确授权的 Plex 根库刷新")
+                continue
+            inst = service.instance
+            try:
+                selected = self._targets(name, inst)
+            except ReadError as exc:
+                run["errors"].append(f"{name} · {exc}")
+                continue
+            for pid, library in selected:
+                if self._stop.is_set():
+                    break
+                scope = rules.libkey(name, pid)
+                rule = self._rule(scope)
+                report = dict(
+                    server=name, name=library, key=scope, scanned=0, missing=0, error="", more=False
+                )
+                run["libraries"].append(report)
+                self._progress = library + " · 查询中"
+                try:
+                    if queries:
+                        cache = {}
+                        for q in queries:
+
+                            def read(url):
+                                if url not in cache:
+                                    cache[url] = page_data(inst, url)["Items"]
+                                return cache[url]
+
+                            for item in rules.event_items(read, pid, q, rule["types"], rule["columns"]):
+                                found.append((name, pid, report, rule, inst, item, rules.digest(q)))
+                        continue
+                    ckey = name + ":" + pid
+                    start = 0 if cutoff else num(cursors.get(ckey), 0, 0, 10**9)
+                    items, cursor = self._read_range(inst, pid, rule, cutoff, start, self._max_items_per_lib)
+                    report["more"] = bool(cursor)
+                    if not cutoff:
+                        cursors[ckey] = cursor
+                    found.extend((name, pid, report, rule, inst, item, "") for item in items)
+                except Exception as exc:
+                    report["error"] = str(exc) if isinstance(exc, ReadError) else "读取条目失败"
+                    run["errors"].append(name + " · " + library + " · " + report["error"])
+        if queries:
+            matches = Counter((r[0], r[-1]) for r in found)
+            if any(v > 1 for v in matches.values()):
+                run["errors"].append("入库事件匹配到多个候选，已暂停相关条目")
+            found = [r for r in found if matches[(r[0], r[-1])] == 1]
+        return found
+
+    def _scan(self, source, audit=False, queries=None):
+        start = time.monotonic()
+        batch = uuid4().hex
+        scope = self._meta_refresh_scope
+        label = (
+            "入库事件" if queries else (f"近{self._meta_refresh_days}天" if scope == "recent" else "分批巡检")
+        )
+        run = dict(
+            time=timestamp(),
+            trigger=source,
+            mode=label + (" · 只读" if audit else " · 补缺"),
+            scanned=0,
+            missing=0,
+            refreshed=0,
+            failed=0,
+            skipped=0,
+            protected=0,
+            cooled=0,
+            complete=0,
+            libraries=[],
+            errors=[],
+            batch=batch,
+            audit=audit,
+        )
+        self._progress = "连接媒体服务器"
+        found_queries = set()
+        try:
+            services = self._services()
+            self._plex = [n for n, v in services.items() if v.type == "plex"]
+            if not services:
+                raise ReadError("找不到可用的媒体服务器，请检查连接和选择范围")
+            cursors = dict(self.get_data("scan_cursors") or {})
+            raw = self._discover(services, run, cursors, queries)
+            seen, rows, resolved = set(), [], []
+            now = time.time()
+            cooldown = core.prune_cooldown_map(self.get_data("cooldown"), now, self._cooldown_days * 8)
+            backoff = self.ledger.backoff()
+            for name, pid, report, rule, inst, item, query_key in raw:
+                if self._stop.is_set():
+                    return set()
+                found_queries.add(query_key)
+                item_id = str(item["Id"])
+                uid = rules.digest([name, item_id])
+                if uid in seen:
+                    continue
+                seen.add(uid)
+                report["scanned"] += 1
+                run["scanned"] += 1
+                try:
+                    gaps = self._inspect(inst, item, rule)
+                except Exception:
+                    report["error"] = "检查字段或图片信息失败"
+                    if report["error"] not in run["errors"]:
+                        run["errors"].append(report["error"])
+                    continue
+                if not gaps:
+                    run["complete"] += 1
+                    if audit or self._smart_missing_check:
+                        resolved.append(uid)
+                        continue
+                else:
+                    run["missing"] += 1
+                    report["missing"] += 1
+                reason = rules.protection(item)
+                mode = rule["mode"]
+                if reason:
+                    state = "protected"
+                    run["protected"] += 1
+                elif gaps and not rules.actionable(gaps, mode):
+                    state, reason = "review", "需要手动确认或切换补全范围"
+                elif audit:
+                    state, reason = "missing", "只读检查"
+                elif core.is_in_cooldown(
+                    cooldown,
+                    name + ":" + item_id,
+                    now,
+                    self._cooldown_days * (2 ** max(0, backoff.get(uid, 0) - 1)),
+                ):
+                    state, reason = "missing", "冷却期内"
+                    run["cooled"] += 1
+                else:
+                    state, reason = "queued", "等待提交"
+                rows.append(
+                    dict(
+                        id=uid,
+                        server=name,
+                        item=item_id,
+                        lib=pid,
+                        library=report["name"],
+                        scope=report["key"],
+                        label=core.format_item_label(item)[:220],
+                        kind=item.get("Type"),
+                        gaps="、".join(gaps),
+                        state=state,
+                        mode=mode,
+                        reason=reason,
+                        due=0,
+                        tries=0,
+                        priority=0 if queries else 2,
+                        stamp=now,
+                        batch=batch,
+                        revision=uuid4().hex,
+                        signature=self._signature(item),
+                    )
+                )
+            with self._lock:
+                if self._stop.is_set() or not audit and self._epoch != self._scan_epoch:
+                    return set()
+                self.ledger.put(rows, resolved)
+                if not queries and not audit and scope != "recent":
+                    self.save_data("scan_cursors", cursors)
+            if not audit:
+                self._submit(services, run, cooldown, batch)
+                self.save_data(
+                    "cooldown", core.prune_cooldown_map(cooldown, time.time(), self._cooldown_days * 8)
+                )
+        except Exception as exc:
+            run["errors"].append(
+                str(exc) if isinstance(exc, ReadError) else "任务异常 · " + type(exc).__name__
+            )
+        finally:
+            self._progress = ""
+        if self._stop.is_set():
+            return set()
+        run["duration_s"] = round(time.monotonic() - start, 2)
+        run["failed"] += len(run["errors"])
+        run["skipped"] = max(
+            0, run["scanned"] - run["refreshed"] - max(0, run["failed"] - len(run["errors"]))
+        )
+        run["status"] = (
+            ("partial" if run["scanned"] else "failed")
+            if run["failed"]
+            else ("checked" if audit else "success" if run["refreshed"] else "skipped")
+        )
+        run["summary"] = (
+            f"检查 {run['scanned']} 项，缺项 {run['missing']}，已提交 {run['refreshed']}，"
+            f"跳过完整 {run['complete']} 项，保护 {run['protected']}，冷却 {run['cooled']}"
+        )
+        if not run["scanned"] and not run["failed"]:
+            run["summary"] = "未匹配到入库条目" if queries else "查询正常，范围内无条目"
+        if not queries:
+            self.ledger.set("report", run)
+        self._history(run)
+        return found_queries
+
+    @staticmethod
+    def _signature(item):
+        return rules.digest(
+            [
+                item.get(k)
+                for k in (
+                    "Id",
+                    "Type",
+                    "Name",
+                    "SeriesId",
+                    "ParentIndexNumber",
+                    "IndexNumber",
+                    "ProductionYear",
+                    "ProviderIds",
+                    "Overview",
+                    "ImageTags",
+                    "BackdropImageTags",
+                )
+            ]
+        )
+
+    def _reread(self, row, services):
+        service = services.get(row["server"])
+        if not service or service.type not in ("emby", "jellyfin"):
+            raise ReadError("服务器不可用")
+        inst = service.instance
+        if (row["lib"], row["library"]) not in self._targets(row["server"], inst):
+            raise ReadError("库已不在选定范围")
+        rule = self._rule(row["scope"])
+        url = (
+            f"[HOST]Items?Recursive=true&Ids={row['item']}&ParentId={quote(row['lib'], safe='')}"
+            f"&Fields={rule['columns']}&api_key=[APIKEY]"
+        )
+        items = page_data(inst, url)["Items"]
+        if (
+            len(items) != 1
+            or str(items[0]["Id"]) != row["item"]
+            or items[0].get("Type") not in rule["types"].split(",")
+        ):
+            raise ReadError("条目已变化或不在范围")
+        item = items[0]
+        return inst, item, self._inspect(inst, item, rule)
+
+    def _submit(self, services, run, cooldown, batch=None):
+        ledger = self.ledger
+        for _ in range(self._budget):
+            if self._stop.is_set() or ledger.get("paused"):
+                break
+            task = ledger.ready(batch=batch)
+            if not task:
+                break
+            key = task["id"]
+            if task["batch"] != batch:
+                try:
+                    inst, item, gaps = self._reread(task, services)
+                    if rules.protection(item) or self._signature(item) != task["signature"]:
+                        ledger.update(key, "queued", "review", "条目或锁定状态已变，请重新检查")
+                        continue
+                    if task["batch"] != "manual" and task["mode"] != self._rule(task["scope"])["mode"]:
+                        ledger.update(key, "queued", "review", "规则已变化，请重新检查")
+                        continue
+                except Exception as exc:
+                    ledger.update(
+                        key, "queued", "failed", str(exc) if isinstance(exc, ReadError) else "复查失败"
+                    )
+                    run["failed"] += 1
+                    continue
+            else:
+                inst = services[task["server"]].instance
+            self._progress = "正在提交 · " + task["label"]
+            delay = self._request_interval_ms / 1000 - (time.monotonic() - self._last_post)
+            if delay > 0 and self._stop.wait(delay):
+                break
+            with self._lock:
+                if (
+                    self._stop.is_set()
+                    or ledger.get("paused")
+                    or not ledger.update(key, "queued", "sending", "正在提交")
+                ):
+                    break
+            self._last_post = time.monotonic()
+            try:
+                response = inst.post_data(url=rules.refresh_url(task["item"], task["mode"]))
+            except Exception:
+                response = None
+            due = time.time() + self._verify_delay
+            if self._is_post_ok(response):
+                ledger.update(key, "sending", "verify", "已提交，等待复核", due=due, tries=0)
+                run["refreshed"] += 1
+                run.setdefault("labels", []).append(task["label"])
+                if self._cooldown_days:
+                    cooldown[task["server"] + ":" + task["item"]] = time.time()
+            elif getattr(response, "status_code", None) == 429 and task["tries"] < 2:
+                ledger.update(
+                    key,
+                    "sending",
+                    "queued",
+                    "服务限流，稍后重试",
+                    due=time.time() + 120 * (task["tries"] + 1),
+                    tries=task["tries"] + 1,
+                )
+                break
+            else:
+                code = getattr(response, "status_code", None)
+                if isinstance(code, int) and 400 <= code < 500:
+                    ledger.update(key, "sending", "failed", "提交失败 HTTP " + str(code))
+                else:
+                    ledger.update(key, "sending", "uncertain", "响应不确定，仅复核", due=due, tries=0)
+                run["failed"] += 1
+
+    def _verify(self, services):
+        for _ in range(self._budget):
+            if self._stop.is_set():
+                return
+            r = self.ledger.ready(verify=True)
+            if not r:
+                return
+            self._progress = "正在复核 · " + r["label"]
+            try:
+                _, _, gaps = self._reread(r, services)
+                reason = "仍缺 " + "、".join(gaps)
+            except Exception:
+                gaps, reason = None, "复核查询失败"
+            if gaps == []:
+                self.ledger.reschedule(r["id"], True)
+                self.ledger.update(r["id"], r["state"], "complete", "复核通过", gaps="", due=0)
+            elif r["tries"] < self._verify_retries:
+                self.ledger.update(
+                    r["id"],
+                    r["state"],
+                    r["state"],
+                    reason,
+                    tries=r["tries"] + 1,
+                    due=time.time() + self._verify_delay * 3 ** (r["tries"] + 1),
+                )
+            else:
+                if self._cooldown_days and gaps is not None:
+                    self.ledger.reschedule(r["id"], False)
+                self.ledger.update(
+                    r["id"],
+                    r["state"],
+                    "failed" if gaps is None else "review",
+                    reason,
+                    gaps="、".join(gaps) if gaps else r["gaps"],
+                    due=0,
+                )

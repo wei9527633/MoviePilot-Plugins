@@ -318,7 +318,7 @@ class TestPluginExecution(unittest.TestCase):
             "Items": [
                 {
                     "Id": "complete_1",
-                    "Type": "Movie",
+                    "Type": "Movie", "LockData": False, "LockedFields": [],
                     "Name": "完整电影",
                     "DateCreated": now,
                     "ImageTags": {"Primary": "p"},
@@ -327,7 +327,7 @@ class TestPluginExecution(unittest.TestCase):
                 },
                 {
                     "Id": "missing_1",
-                    "Type": "Movie",
+                    "Type": "Movie", "LockData": False, "LockedFields": [],
                     "Name": "缺图电影",
                     "DateCreated": now,
                     "ImageTags": {},
@@ -382,7 +382,7 @@ class TestPluginExecution(unittest.TestCase):
             "Items": [
                 {
                     "Id": "series_ok",
-                    "Type": "Series",
+                    "Type": "Series", "LockData": False, "LockedFields": [],
                     "Name": "完整剧集",
                     "DateCreated": now,
                     "ImageTags": {"Primary": "p"},
@@ -391,7 +391,7 @@ class TestPluginExecution(unittest.TestCase):
                 },
                 {
                     "Id": "ep_miss",
-                    "Type": "Episode",
+                    "Type": "Episode", "LockData": False, "LockedFields": [],
                     "SeriesId": "series_ok",
                     "SeriesName": "完整剧集",
                     "ParentIndexNumber": 1,
@@ -415,7 +415,7 @@ class TestPluginExecution(unittest.TestCase):
     def test_custom_missing_check_fields_backdrop_and_no_provider(self):
         movie = {
             "Id": "m_nb",
-            "Type": "Movie",
+            "Type": "Movie", "LockData": False, "LockedFields": [],
             "ImageTags": {"Primary": "p"},
             "BackdropImageTags": [],
             "Overview": "有简介",
@@ -452,7 +452,7 @@ class TestPluginExecution(unittest.TestCase):
             "Items": [
                 {
                     "Id": "cold_1",
-                    "Type": "Movie",
+                    "Type": "Movie", "LockData": False, "LockedFields": [],
                     "Name": "冷门缺图",
                     "DateCreated": now,
                     "ImageTags": {},
@@ -472,6 +472,14 @@ class TestPluginExecution(unittest.TestCase):
             self.assertEqual(inst.post_data.call_count, 1)
             self.assertEqual(plugin.get_data("history")[0]["skipped"], 1)
 
+            # A submitted item remains pending until a read-back, even across a cache reset.
+            plugin.api_clear_cooldown()
+            plugin.run_meta_refresh(trigger_source="仍待复核")
+            self.assertEqual(inst.post_data.call_count, 1)
+            with plugin.ledger.tx() as db:
+                db.execute("UPDATE work SET due=0,tries=4")
+            plugin._tick()
+            self.assertEqual(plugin.ledger.counts().get('review'), 1)
             res = plugin.api_clear_cooldown()
             self.assertTrue(res["success"])
             plugin.run_meta_refresh(trigger_source="第3轮清空后")
@@ -495,14 +503,14 @@ class TestPluginExecution(unittest.TestCase):
             {
                 "TotalRecordCount": 3,
                 "Items": [
-                    {"Id": "a1", "Type": "Movie", "Name": "A1", "ImageTags": {"Primary": "p"}, "Overview": "ok", "ProviderIds": {"Tmdb": "1"}},
-                    {"Id": "a2", "Type": "Movie", "Name": "A2", "ImageTags": {}, "Overview": "", "ProviderIds": {}},
+                    {"Id": "a1", "Type": "Movie", "LockData": False, "LockedFields": [], "Name": "A1", "ImageTags": {"Primary": "p"}, "Overview": "ok", "ProviderIds": {"Tmdb": "1"}},
+                    {"Id": "a2", "Type": "Movie", "LockData": False, "LockedFields": [], "Name": "A2", "ImageTags": {}, "Overview": "", "ProviderIds": {}},
                 ],
             },
             {
                 "TotalRecordCount": 3,
                 "Items": [
-                    {"Id": "a3", "Type": "Movie", "Name": "A3", "ImageTags": {}, "Overview": "ok", "ProviderIds": {"Tmdb": "3"}},
+                    {"Id": "a3", "Type": "Movie", "LockData": False, "LockedFields": [], "Name": "A3", "ImageTags": {}, "Overview": "ok", "ProviderIds": {"Tmdb": "3"}},
                 ],
             },
         ]
@@ -511,12 +519,12 @@ class TestPluginExecution(unittest.TestCase):
 
         with patch.object(plugin, "_services", return_value={"MyEmby": service_info}):
             plugin.run_meta_refresh(trigger_source="巡检第1轮")
-            self.assertEqual(plugin.get_data("scan_cursors")["MyEmby:ALL"], 2)
+            self.assertEqual(plugin.get_data("scan_cursors")["MyEmby:lib1"], 2)
             self.assertIn("StartIndex=0&Limit=2", inst.get_data.call_args_list[0].kwargs["url"])
             self.assertIn("Items/a2/Refresh", inst.post_data.call_args_list[0].kwargs["url"])
 
             plugin.run_meta_refresh(trigger_source="巡检第2轮")
-            self.assertEqual(plugin.get_data("scan_cursors")["MyEmby:ALL"], 0)
+            self.assertEqual(plugin.get_data("scan_cursors")["MyEmby:lib1"], 0)
             self.assertIn("StartIndex=2&Limit=2", inst.get_data.call_args_list[1].kwargs["url"])
             self.assertIn("Items/a3/Refresh", inst.post_data.call_args_list[1].kwargs["url"])
 
@@ -536,7 +544,7 @@ class TestPluginExecution(unittest.TestCase):
             "Items": [
                 {
                     "Id": "ev_1",
-                    "Type": "Movie",
+                    "Type": "Movie", "LockData": False, "LockedFields": [],
                     "Name": "测试电影",
                     "ImageTags": {},
                     "Overview": "",
@@ -564,7 +572,7 @@ class TestPluginExecution(unittest.TestCase):
         self.assertIn("ReplaceAllMetadata=false", inst.post_data.call_args.kwargs["url"])
         self.assertEqual(plugin.get_data("history")[0]["trigger"], "入库事件")
 
-    def test_placeholder_episode_replaces_metadata_only(self):
+    def test_placeholder_episode_requires_explicit_text_overwrite(self):
         plugin = MetaRefresh()
         plugin.init_plugin({
             "enabled": True,
@@ -583,7 +591,7 @@ class TestPluginExecution(unittest.TestCase):
             "Items": [
                 {
                     "Id": "ep_ph",
-                    "Type": "Episode",
+                    "Type": "Episode", "LockData": False, "LockedFields": [],
                     "Name": "第 5 集",
                     "SeriesId": "s1",
                     "SeriesName": "凡人",
@@ -595,7 +603,7 @@ class TestPluginExecution(unittest.TestCase):
                 },
                 {
                     "Id": "ep_ok",
-                    "Type": "Episode",
+                    "Type": "Episode", "LockData": False, "LockedFields": [],
                     "Name": "初入道宗",
                     "SeriesId": "s1",
                     "SeriesName": "凡人",
@@ -607,7 +615,7 @@ class TestPluginExecution(unittest.TestCase):
                 },
                 {
                     "Id": "mv_miss",
-                    "Type": "Movie",
+                    "Type": "Movie", "LockData": False, "LockedFields": [],
                     "Name": "缺图电影",
                     "DateCreated": now,
                     "ImageTags": {},
@@ -622,16 +630,24 @@ class TestPluginExecution(unittest.TestCase):
         with patch.object(plugin, "_services", return_value={"MyEmby": service_info}):
             plugin.run_meta_refresh(trigger_source="占位测试")
 
+        self.assertEqual(inst.post_data.call_count, 1)
+        self.assertIn("Items/mv_miss/Refresh", inst.post_data.call_args.kwargs["url"])
+        self.assertIn("ReplaceAllMetadata=false", inst.post_data.call_args.kwargs["url"])
+        episode = plugin.dashboard(group="titles")["rows"][0]
+        self.assertEqual(episode["state"], "review")
+        ticket = plugin.action(dict(action="preview", mode="rewrite", ids=[episode["id"]]))["ticket"]
+        with patch.object(plugin, "_wake"), patch.object(plugin, "_services", return_value={"MyEmby":service_info}):
+            self.assertTrue(plugin.action(dict(action="enqueue",ticket=ticket,confirm="overwrite"))["success"])
+            old = inst.get_data.return_value
+            inst.get_data.return_value = {"Items": [old["Items"][0]]}
+            plugin._tick()
+            inst.get_data.return_value = old
         self.assertEqual(inst.post_data.call_count, 2)
-        urls = [c.kwargs["url"] for c in inst.post_data.call_args_list]
-        ep_url = next(u for u in urls if "Items/ep_ph/Refresh" in u)
-        mv_url = next(u for u in urls if "Items/mv_miss/Refresh" in u)
-        self.assertIn("Recursive=false", ep_url)
-        self.assertIn("ReplaceAllMetadata=true", ep_url)
-        self.assertIn("ReplaceAllImages=false", ep_url)
-        self.assertIn("ReplaceAllMetadata=false", mv_url)
-        self.assertIn("ReplaceAllImages=false", mv_url)
-        self.assertEqual(plugin.get_data("history")[0]["skipped"], 1)
+        url = inst.post_data.call_args.kwargs["url"]
+        self.assertIn("Items/ep_ph/Refresh?Recursive=false", url)
+        self.assertIn("ReplaceAllMetadata=true", url)
+        self.assertIn("ReplaceAllImages=false", url)
+        self.assertIn("ImageRefreshMode=None", url)
 
         # 关闭开关后占位单集被跳过
         plugin.init_plugin({
@@ -644,6 +660,8 @@ class TestPluginExecution(unittest.TestCase):
             "request_interval_ms": 0,
             "meta_refresh_notify": False,
         })
+        # Start with a new store to isolate the disabled rule from pending verification.
+        plugin.ledger = mr_pkg.store.Ledger(':memory:')
         inst.post_data.reset_mock()
         with patch.object(plugin, "_services", return_value={"MyEmby": service_info}):
             plugin.run_meta_refresh(trigger_source="关闭占位开关")

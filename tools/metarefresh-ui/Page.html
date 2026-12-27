@@ -1,0 +1,125 @@
+<div class="mr">
+  <Style/>
+  <header>
+    <div class="logo"><Glyph name="library"/></div>
+    <div><b>媒体库元数据刷新</b><small v-if="info">{{!info.enabled?'已停用':info.schedule?info.cron:'未定时'}} · 入库事件{{info.enabled&&info.event?'开启':'关闭'}}</small></div>
+    <div class="flex controls">
+      <button v-if="show_switch!==false" @click="$emit('switch')"><Glyph name="tune"/>设置</button>
+      <button :disabled="!info?.enabled||posting||!!info.progress" @click="act('audit')">只读检查</button>
+      <button :disabled="busy" aria-label="刷新状态" title="刷新状态" @click="error='';read()"><Glyph name="refresh"/></button>
+    </div>
+    <button aria-label="关闭" class="close" @click="$emit('close')"><Glyph name="close"/></button>
+  </header>
+  <main>
+    <p v-if="error" class="notice" role="alert">{{error}}</p>
+    <template v-if="info">
+      <div class="metrics">
+        <button v-for="[name,value,caption,g,color] in cards" :key="g" :class="{active:tab===0&&group===g}" @click="switchTab(0,g)">
+          {{name}}<strong :class="color">{{value}}</strong><small>{{caption}}</small>
+        </button>
+      </div>
+      <div class="flex summary" :class="{notice:report.failed}">
+        <div><b>{{report.time || '尚未检查'}} · {{report.trigger||'选择只读检查获取清单'}}</b>
+          <small>{{report.summary}} {{report.libraries?.some(l=>l.more)?' · 部分库已达单轮上限':''}}</small>
+          <span v-if="report.errors?.length">{{report.errors[0]}}</span>
+        </div>
+        <button class="link push" @click="switchTab(2)">查看诊断 ›</button>
+      </div>
+      <div v-if="info.progress||note" role="status" class="purple">{{info.progress||note}}</div>
+      <nav><button v-for="(n,i) in panels" :key="n" :class="{active:tab===i}" @click="switchTab(i)">{{n}} {{i===3&&queue?queue:''}}</button></nav>
+      <template v-if="tab===0||tab===3">
+        <div v-if="tab===3" class="flex summary">
+          <span>{{info.paused?'已暂停提交':'队列已启用'}} · 入库 {{info.counts.events}} · 等待 {{info.counts.queued||0}} · 待复核 {{(info.counts.verify||0)+(info.counts.uncertain||0)}}</span>
+          <button class="push" @click="act(info.paused?'resume':'pause')">{{info.paused?'继续':'暂停'}}</button>
+          <button :disabled="!queue&&!info.progress" @click="show('cancel')">取消队列</button>
+          <small>暂停和取消只影响未提交的任务。已提交的请求会继续复核。</small>
+        </div>
+        <div class="flex tools">
+          <input type="search" placeholder="搜索片名或集号" aria-label="搜索" v-model="query" @input="search"/>
+          <select v-model="lib" aria-label="媒体库" @change="search"><option value="">全部媒体库</option>
+            <option v-for="l in report.libraries" :key="l.key" :value="l.key">{{l.server}} · {{l.name}}</option>
+          </select>
+          <select v-if="tab===0" v-model="group" aria-label="结果筛选" @change="search">
+            <option value="missing">待处理</option><option value="titles">占位标题</option><option value="protected">受保护</option>
+            <option value="failed">失败</option><option value="complete">已复核补齐</option><option value="all">全部记录</option>
+          </select>
+          <small class="push">共 {{info.total}} 项</small>
+        </div>
+        <div class="row headings" v-if="info.rows.length">
+          <input v-if="tab===0" type="checkbox" v-model="all" :disabled="!available.length" aria-label="全选本页"/><span v-else/>
+          <span>作品与集号</span><span>媒体库</span><span>检查结果</span><span>处理状态</span><span>操作</span>
+        </div>
+        <div v-for="r in info.rows" :key="r.id" class="row">
+          <input v-if="tab===0" type="checkbox" v-model="chosen" :disabled="!pickable(r)" :value="r.id" :aria-label="'选择 '+r.label"/><span v-else/>
+          <div class="entry"><div class="cover" :class="r.kind">{{labels[r.kind]?.slice(-1)}}</div><b>{{r.label}}</b></div>
+          <div class="lib">{{r.library}}<small>{{r.server}}</small></div>
+          <div class="tags"><span v-for="gap in r.gaps.split('、').filter(Boolean)" :key="gap" class="tag" :class="{violet:gap==='占位标题'}">{{gap}}</span>{{r.gaps?'':'未检测到缺项'}}</div>
+          <div class="state" :class="{green:r.state==='complete',warn:r.state==='failed'}">{{states[r.state]}}<small>{{r.reason}}</small></div>
+          <button class="link" @click="show('detail',r)">详情</button>
+        </div>
+        <div class="empty" v-if="!info.rows.length">{{tab===3?'暂无匹配的队列条目':report.failed?'查库异常，请查看诊断':'当前条件下没有记录'}}</div>
+        <div class="flex pages"><small>保留最近 90 天的条目状态 · 每页 12 项</small>
+          <button class="push" :disabled="page<=1" @click="page--;read()">上一页</button>{{page}} / {{Math.max(1,Math.ceil(info.total/12))}}
+          <button :disabled="page*12>=info.total" @click="page++;read()">下一页</button>
+        </div>
+      </template>
+      <template v-if="tab===1">
+        <div class="line" v-for="h in info.history.slice((historyPage-1)*10,historyPage*10)">
+          <div><b>{{h.time}} · {{h.trigger}}</b><small>{{h.mode}} · {{h.duration_s??'—'}} 秒</small></div>
+          <div>{{h.summary}}<small v-for="msg in h.errors" class="warn">{{msg}}</small></div>
+          <span class="tag" :class="{good:!h.failed}">{{h.failed?'异常':h.audit?'只读':h.refreshed?'已提交':h.scanned==null?'旧版无扫描量':'无提交'}}</span>
+        </div>
+        <div class="flex pages"><small>共 {{info.history.length}} 次</small><button @click="show('history')">清空历史</button><button class="push" :disabled="historyPage<=1" @click="historyPage--">上一页</button>{{historyPage}}<button :disabled="historyPage*10>=info.history.length" @click="historyPage++">下一页</button></div>
+      </template>
+      <template v-if="tab===2">
+        <div class="flex"><small>按库重置只影响对应库的记录</small><button class="push" @click="show('cooldown')">重置全部冷却与游标</button></div>
+        <p v-if="!report.time">请先运行只读检查。</p>
+        <p v-for="e in report.errors" class="notice">{{e}}</p>
+        <div v-for="l in report.libraries" :key="l.key" class="line">
+          <div><b>{{l.name}}</b><small>{{l.server}}</small></div>
+          <div>{{l.error||('扫描 '+l.scanned+' 项 · 缺失 '+l.missing+' 项')}}<small v-if="l.more">已达上限，还有未检查的条目</small></div>
+          <button @click="inspectLib(l)">查看缺项</button><button @click="show('reset',l)">重置进度</button>
+        </div>
+        <div v-for="server in info.plex" class="line"><b>Plex · {{server}}</b><button @click="show('plex',server)">刷新整库</button></div>
+      </template>
+    </template>
+    <p v-else-if="busy">正在读取本地记录…</p>
+  </main>
+  <footer v-if="info">
+    <template v-if="tab===0">
+      <span>已选 {{chosen.length}} 项</span><button class="link" @click="chosen=[]">清空选择</button>
+      <select class="push" v-model="mode" aria-label="补全方式"><option v-for="(v,k) in info.modes" :key="k" :value="k">{{v}}</option></select>
+      <button class="primary" :disabled="!info.enabled||posting||!chosen.length" @click="act('preview',{ids:chosen,mode})">预览补全方案</button>
+    </template>
+    <template v-else>
+      <small>按设置检查并排队，只补缺失，跳过锁定条目</small>
+      <button class="primary push" :disabled="!info.enabled||!!info.progress" @click="show('run')">执行一次补缺</button>
+    </template>
+  </footer>
+  <dialog ref="dialog" @cancel.prevent="hide" aria-label="操作详情">
+    <header><b>{{({plan:'确认影响范围',history:'清空历史记录',cooldown:'确认全部重置',detail:'条目详情',run:'按设置执行补缺',cancel:'取消待处理任务',plex:'确认刷新 Plex 整库',reset:'重置媒体库进度'})[modal]}}</b>
+      <button class="close" aria-label="关闭详情" @click="hide"><Glyph name="close"/></button></header>
+    <section>
+      <template v-if="modal==='plan'">
+        <h3>{{ticket.mode}} · {{ticket.count}} 项</h3>
+        <p>{{ticket.libraries.join('、')}}</p><p>检测结果 · {{ticket.fields.join('、')||'无缺项'}}</p>
+        <p class="notice">服务器按文字或图片类别执行，无法限定到单一字段。{{ticket.risk?'已有内容可能被替换，手动编辑也会受影响。':'保留已有内容，需覆盖的占位标题等将保留待确认。'}}</p>
+        <label v-if="ticket.risk"><input type="checkbox" v-model="accept"/> 我确认覆盖所选条目的{{ticket.mode.slice(2)}}</label>
+      </template>
+      <template v-if="modal==='detail'">
+        <h3>{{item.label}}</h3><p>{{item.server}} · {{item.library}} · {{labels[item.kind]}}</p>
+        <p>缺项 · {{item.gaps||'无'}}<br/>状态 · {{states[item.state]}} · {{item.reason}}<br/>策略 · {{info.modes[item.mode]}}</p>
+        <small>最近更新 {{time(item.stamp)}}</small><small v-if="item.due&&['queued','verify','uncertain'].includes(item.state)">预计下次处理 {{time(item.due)}}</small>
+      </template>
+      <p v-if="modal==='history'">将删除所有任务历史和累计统计，保留缺项清单、队列及本轮诊断。</p>
+      <p v-if="modal==='cooldown'">清除所有库的冷却记录并从头巡检。已提交且待复核的任务会保留。</p>
+      <p v-if="modal==='cancel'">移除待提交的入库事件和补全任务，保留已经提交的请求、复核记录及媒体文件。</p>
+      <p v-if="modal==='run'">即将检查设置中指定的范围，符合规则的条目将自动向媒体服务器提交补缺。</p>
+      <p v-if="modal==='reset'">清除「{{item.name}}」的巡检游标和已记录条目的冷却时间。保留队列和历史。</p>
+      <p v-if="modal==='plex'">{{item}} 将触发根媒体库刷新，影响所有库。此操作不应用筛选条件，也不提供逐项复核。</p>
+    </section>
+    <footer><button @click="hide">{{modal==='detail'?'返回':'取消'}}</button>
+      <button v-if="modal!=='detail'" class="primary push" :disabled="posting||(modal==='plan'&&ticket.risk&&!accept)" @click="confirm">{{modal==='plan'?'加入队列':'确认操作'}}</button>
+    </footer>
+  </dialog>
+</div>

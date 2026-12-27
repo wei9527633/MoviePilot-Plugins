@@ -1,0 +1,248 @@
+"""Offline checks for the shared queue and server safety boundaries."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from test_metarefresh import MetaRefresh, mr_pkg
+
+rules = mr_pkg.rules
+LIVE = dict(
+    Id="42",
+    Type="Movie",
+    Name="Example",
+    LockData=False,
+    LockedFields=[],
+    Overview="",
+    ImageTags={"Primary": "one"},
+    ProviderIds={"Tmdb": "123"},
+)
+
+
+class V2(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name)
+        self.inst = Mock()
+        self.libs = [dict(id="a", name="A")]
+        self.inst.get_librarys.return_value = self.libs
+        self.inst.get_data.return_value = dict(Items=[dict(LIVE)])
+        self.inst.post_data.return_value = SimpleNamespace(status_code=204)
+        self.service = SimpleNamespace(type="emby", instance=self.inst)
+        self.p = self.start()
+
+    def start(self, **opts):
+        p = MetaRefresh()
+        p.get_data_path = lambda: self.path
+        p._wake = Mock()
+        p._services = Mock(return_value={"server": self.service})
+        p.init_plugin(
+            dict(
+                {
+                    "enabled": True,
+                    "request_interval_ms": 0,
+                    "cooldown_days": 0,
+                    "meta_refresh_libraries": ["A"],
+                    "event_refresh_delay": 0,
+                },
+                **opts,
+            )
+        )
+        self.addCleanup(p.ledger.db.close)
+        self.addCleanup(p.stop_service)
+        return p
+
+    def due(self):
+        with self.p.ledger.tx() as db:
+            db.execute("UPDATE work SET due=0")
+
+    def test_reconnect_and_keep_library_range(self):
+        self.inst.get_librarys.side_effect = [None, self.libs]
+        self.p.run_meta_refresh()
+        self.inst.reconnect.assert_called_once()
+        url = self.inst.get_data.call_args.kwargs["url"]
+        self.assertIn("ParentId=a", url)
+        self.assertIn("Settings,LockData,LockedFields", url)
+        self.inst.post_data.assert_called_once()
+
+    def test_no_server_is_failure(self):
+        self.p._services.return_value = {}
+        self.p.run_meta_refresh()
+        self.assertEqual(self.p.dashboard()["report"]["status"], "failed")
+        self.assertIsNotNone(self.p.ledger.get("retry"))
+
+    def test_no_library_is_not_no_missing_metadata(self):
+        for value, reason in [(None, "重连"), ([dict(id="b", name="B")], "没有匹配")]:
+            self.inst.get_librarys.return_value = value
+            self.p.run_meta_refresh()
+            self.assertIn(reason, self.p.dashboard()["report"]["errors"][0])
+        self.inst.get_data.assert_not_called()
+        self.inst.post_data.assert_not_called()
+        self.inst.refresh_root_library.assert_not_called()
+
+    def test_valid_empty_response(self):
+        self.inst.get_data.return_value = dict(Items=[])
+        self.p.run_meta_refresh()
+        r = self.p.dashboard()["report"]
+        self.assertEqual((r["failed"], r["scanned"]), (0, 0))
+        self.assertIn("范围内无条目", r["summary"])
+
+    def test_malformed_response_prevents_cursor_progress(self):
+        self.p._meta_refresh_scope = "missing_scan"
+        self.p.save_data("scan_cursors", {"server:a": 4})
+        self.inst.get_data.return_value = {"Error": "private-token"}
+        self.p.run_meta_refresh()
+        self.assertEqual(self.p.dashboard()["report"]["status"], "failed")
+        self.assertNotIn("private-token", json.dumps(self.p.dashboard()))
+        self.assertEqual(self.p.get_data("scan_cursors"), {"server:a": 4})
+
+    def test_read_only_never_submits_or_advances(self):
+        self.p._meta_refresh_scope = "missing_scan"
+        self.p._scan("audit", audit=True)
+        r = self.p.dashboard()
+        self.assertEqual(r["total"], 1)
+        self.assertEqual(r["report"]["missing"], 1)
+        self.assertIsNone(self.p.get_data("scan_cursors"))
+        self.assertIsNone(self.p.get_data("cooldown"))
+        self.assertFalse(self.p.sent_messages)
+        self.p._tick()
+        self.inst.post_data.assert_not_called()
+
+    def test_protections_even_when_missing_check_disabled(self):
+        self.p._smart_missing_check = False
+        for extra in [dict(LockData=True), dict(LockedFields=["Name"]), dict(LockData=None)]:
+            self.inst.get_data.return_value = dict(Items=[dict(LIVE, **extra)])
+            self.p.run_meta_refresh()
+            rows = self.p.dashboard()["rows"]
+            self.assertEqual(rows[0]["state"], "protected")
+            self.assertFalse(
+                self.p.action(dict(action="preview", mode="full", ids=[rows[0]["id"]]))["success"]
+            )
+        self.inst.post_data.assert_not_called()
+
+    def test_a_changed_item_cannot_be_overwritten(self):
+        self.p._scan("audit", audit=True)
+        uid = self.p.dashboard()["rows"][0]["id"]
+        request = dict(action="preview", mode="full", ids=[uid])
+        first = self.p.action(request)
+        self.assertTrue(first["risk"])
+        self.assertFalse(self.p.action(dict(action="enqueue", ticket=first["ticket"]))["success"])
+        ticket = self.p.action(request)["ticket"]
+        confirm = dict(action="enqueue", ticket=ticket, confirm="overwrite")
+        self.assertTrue(self.p.action(confirm)["success"])
+        self.assertFalse(self.p.action(confirm)["success"])
+        self.inst.get_data.return_value = dict(Items=[dict(LIVE, Name="edited")])
+        self.p._tick()
+        self.inst.post_data.assert_not_called()
+        self.assertEqual(self.p.ledger.counts()["review"], 1)
+
+    def test_queue_pause_cancel_and_verify(self):
+        self.p.action({"action": "pause"})
+        self.p._scan("scheduled")
+        self.assertEqual(self.p.ledger.counts()["queued"], 1)
+        self.inst.post_data.assert_not_called()
+        self.p.action({"action": "resume"})
+        self.p._tick()
+        self.p.action({"action": "cancel", "confirm": "cancel"})
+        self.assertEqual(self.p.ledger.counts()["verify"], 1)
+        self.inst.get_data.return_value = dict(Items=[dict(LIVE, Overview="restored")])
+        self.due()
+        self.p._tick()
+        self.assertEqual(self.p.ledger.counts()["complete"], 1)
+        self.inst.post_data.assert_called_once()
+
+    def test_uncertain_post_is_never_replayed_on_restart(self):
+        self.inst.post_data.side_effect = TimeoutError("private-token")
+        self.p.run_meta_refresh()
+        self.assertEqual(self.p.ledger.counts()["uncertain"], 1)
+        self.assertNotIn("private-token", json.dumps(self.p.dashboard()))
+        with self.p.ledger.tx() as db:
+            db.execute("UPDATE work SET state='sending',due=0")
+        self.p.stop_service()
+        p = self.start()
+        p._tick()
+        p.run_meta_refresh()
+        self.inst.post_data.assert_called_once()
+        self.assertEqual(p.ledger.counts()["uncertain"], 1)
+
+    def test_submit_limit_and_persistent_queue(self):
+        self.p._budget = 1
+        self.inst.get_data.return_value = dict(Items=[dict(LIVE, Id=str(i)) for i in range(6)])
+        self.p.run_meta_refresh()
+        self.assertEqual(self.p.ledger.counts()["queued"], 5)
+        self.p.stop_service()
+        p = self.start()
+        self.assertEqual(p.ledger.counts()["queued"], 5)
+        self.assertFalse(p.action(dict(action="cancel"))["success"])
+        p.action(dict(action="cancel", confirm="cancel"))
+        self.assertEqual(p.ledger.counts()["cancelled"], 5)
+        self.assertEqual(p.ledger.counts()["verify"], 1)
+
+    def test_repeated_events_deduplicate_and_respect_pause(self):
+        ev = SimpleNamespace(event_data=dict(mediainfo=dict(title="Example", tmdb_id=123, type="Movie")))
+        self.p.action(dict(action="pause"))
+        for _ in range(5):
+            self.p.on_transfer_complete(ev)
+        self.p._tick()
+        self.assertEqual(self.p.ledger.counts()["events"], 1)
+        self.p.action(dict(action="resume"))
+        self.p._tick()
+        self.assertEqual(self.p.ledger.counts()["events"], 0)
+        self.p.run_meta_refresh()
+        self.inst.post_data.assert_called_once()
+
+    def test_ambiguous_event_refused(self):
+        self.inst.get_data.return_value = dict(Items=[dict(LIVE), dict(LIVE, Id="43")])
+        self.p._run_event_refresh(dict(media_type="Movie", title="Example", tmdb_id="123"))
+        self.inst.post_data.assert_not_called()
+
+    def test_episode_and_conflicting_tmdb(self):
+        query = rules.event_query(
+            dict(
+                mediainfo=dict(title="Series", tmdb_id=10, type="tv"),
+                transferinfo=dict(target_path="/dir/Series.S01E02.mkv"),
+            )
+        )
+        self.assertEqual((query["season"], query["episode"]), (1, 2))
+        item = dict(Type="Episode", SeriesName="Series", IndexNumber=2, ParentIndexNumber=1)
+        self.assertTrue(rules.matches_event(item, query))
+        self.assertFalse(rules.matches_event(dict(item, IndexNumber=3), query))
+        self.assertFalse(rules.matches_event(LIVE, dict(title="Example", tmdb_id="999")))
+
+    def test_extended_rules(self):
+        rule = dict(fields=list(rules.FIELDS), titles=True, width=600)
+        movie = dict(
+            LIVE, Overview="An English synopsis", _width=250, People=[dict(Type="Actor", Name="Actor")]
+        )
+        gaps = rules.inspect_item(movie, rule)
+        self.assertTrue({"低分辨率封面", "疑似非中文简介", "演员头像", "Logo"}.issubset(gaps))
+        self.assertEqual(rules.inspect_item(dict(Type="Season"), rule), ["季封面", "季简介"])
+        self.assertIn(
+            "单集缩略图", rules.inspect_item(dict(Type="Episode"), dict(rule, fields=["thumbnail"]))
+        )
+        self.assertIn("占位简介", rules.inspect_item(dict(LIVE, Overview="暂无简介"), rule))
+
+    def test_per_library_rules_and_non_recursive(self):
+        self.p._overrides = {rules.libkey("server", "a"): dict(fields=["overview"], mode="text")}
+        self.p.run_meta_refresh()
+        url = self.inst.post_data.call_args.kwargs["url"]
+        self.assertIn("Recursive=false", url)
+        self.assertIn("ImageRefreshMode=None", url)
+        self.assertIn("ReplaceAllMetadata=false", url)
+        self.assertIn("MetadataRefreshMode=None", rules.refresh_url("42", "images"))
+
+    def test_server_specific_id_scope(self):
+        self.p._targets_v2 = [rules.libkey("another", "a")]
+        self.p.run_meta_refresh()
+        self.inst.get_data.assert_not_called()
+        self.inst.post_data.assert_not_called()
+
+    def test_no_automatic_plex_fallback(self):
+        self.service.type = "plex"
+        self.p.run_meta_refresh()
+        self.inst.refresh_root_library.assert_not_called()
+        self.assertFalse(self.p.action(dict(action="plex", server="server"))["success"])
