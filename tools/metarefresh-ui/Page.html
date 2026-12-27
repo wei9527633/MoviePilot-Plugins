@@ -67,7 +67,7 @@
         <div class="line" v-for="h in info.history.slice((historyPage-1)*10,historyPage*10)">
           <div><b>{{h.time}} · {{h.trigger}}</b><small>{{h.mode}} · {{h.duration_s??'—'}} 秒</small></div>
           <div>{{h.summary}}<small v-for="msg in h.errors" class="warn">{{msg}}</small></div>
-          <span class="tag" :class="{good:!h.failed}">{{h.failed?'异常':h.audit?'只读':h.refreshed?'已提交':h.scanned==null?'旧版无扫描量':'无提交'}}</span>
+          <span class="tag" :class="{good:!h.failed}">{{h.failed?'异常':h.audit?'只读':h.queued?'排队中':h.refreshed?'已提交':h.scanned==null?'旧版无扫描量':'无提交'}}</span>
         </div>
         <div class="flex pages"><small>共 {{info.history.length}} 次</small><button @click="show('history')">清空历史</button><button class="push" :disabled="historyPage<=1" @click="historyPage--">上一页</button>{{historyPage}}<button :disabled="historyPage*10>=info.history.length" @click="historyPage++">下一页</button></div>
       </template>

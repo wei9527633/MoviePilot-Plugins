@@ -340,6 +340,16 @@ class Engine:
         )
         if not run["scanned"] and not run["failed"]:
             run["summary"] = "未匹配到入库条目" if queries else "查询正常，范围内无条目"
+        if not audit:
+            remaining = self.ledger.remaining(batch)
+            run["queued"] = remaining
+            run["skipped"] = max(0, run["skipped"] - remaining)
+            if remaining:
+                run["summary"] += f"，排队 {remaining} 项"
+                if not run["failed"]:
+                    run["status"] = "queued"
+        elif run["failed"] and not run["scanned"]:
+            run["summary"] = "检查未完成，请查看诊断"
         if not queries:
             self.ledger.set("report", run)
         self._history(run)
@@ -390,6 +400,8 @@ class Engine:
 
     def _submit(self, services, run, cooldown, batch=None):
         ledger = self.ledger
+        if ledger.get("rate_limit_until", 0) > time.time():
+            return
         for _ in range(self._budget):
             if self._stop.is_set() or ledger.get("paused"):
                 break
@@ -438,12 +450,18 @@ class Engine:
                 if self._cooldown_days:
                     cooldown[task["server"] + ":" + task["item"]] = time.time()
             elif getattr(response, "status_code", None) == 429 and task["tries"] < 2:
+                delay = 120 * (task["tries"] + 1)
+                headers = getattr(response, "headers", {}) or {}
+                if isinstance(headers.get("Retry-After"), str):
+                    delay = max(delay, num(headers["Retry-After"], delay, 1, 3600))
+                until = time.time() + delay
+                ledger.set("rate_limit_until", until)
                 ledger.update(
                     key,
                     "sending",
                     "queued",
                     "服务限流，稍后重试",
-                    due=time.time() + 120 * (task["tries"] + 1),
+                    due=until,
                     tries=task["tries"] + 1,
                 )
                 break
@@ -477,6 +495,7 @@ class Engine:
                     r["state"],
                     r["state"],
                     reason,
+                    gaps="、".join(gaps) if gaps else r["gaps"],
                     tries=r["tries"] + 1,
                     due=time.time() + self._verify_delay * 3 ** (r["tries"] + 1),
                 )

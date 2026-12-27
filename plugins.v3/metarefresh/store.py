@@ -94,6 +94,12 @@ class Ledger:
                 (*extra.values(), key, old),
             ).rowcount
 
+    def remaining(self, batch):
+        with self.tx() as db:
+            return db.execute(
+                "SELECT count(*) FROM work WHERE batch=? AND state='queued'", (batch,)
+            ).fetchone()[0]
+
     def ready(self, verify=False, batch=None):
         clause = "state IN ('verify','uncertain')" if verify else "state='queued'"
         with self.tx() as db:

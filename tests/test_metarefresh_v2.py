@@ -246,3 +246,29 @@ class V2(unittest.TestCase):
         self.p.run_meta_refresh()
         self.inst.refresh_root_library.assert_not_called()
         self.assertFalse(self.p.action(dict(action="plex", server="server"))["success"])
+
+    def test_rate_limit_pauses_entire_queue_and_counts_pending(self):
+        self.inst.get_data.return_value = dict(Items=[dict(LIVE, Id=str(i)) for i in range(3)])
+        self.inst.post_data.return_value = SimpleNamespace(status_code=429, headers={"Retry-After": "300"})
+        self.p.run_meta_refresh()
+        self.p._tick()
+        self.inst.post_data.assert_called_once()
+        report = self.p.dashboard()["report"]
+        self.assertEqual((report["queued"], report["skipped"], report["status"]), (3, 0, "queued"))
+        self.assertGreater(self.p.ledger.get("rate_limit_until"), __import__("time").time() + 290)
+
+    def test_settings_reconnect_survives_optional_discovery_failure(self):
+        self.inst.get_librarys.side_effect = [None, self.libs]
+        self.inst.get_emby_virtual_folders.side_effect = RuntimeError()
+        resources = self.p._discover_libraries()
+        self.inst.reconnect.assert_called_once()
+        self.assertEqual(resources, [{"server": "server", "id": "a", "name": "A"}])
+
+    def test_partial_verification_updates_only_remaining_fields(self):
+        self.inst.get_data.return_value = dict(Items=[dict(LIVE, ImageTags={})])
+        self.p.run_meta_refresh()
+        self.inst.get_data.return_value = dict(Items=[dict(LIVE)])
+        self.due()
+        self.p._tick()
+        self.assertEqual(self.p.dashboard(group="active")["rows"][0]["gaps"], "简介")
+        self.inst.post_data.assert_called_once()

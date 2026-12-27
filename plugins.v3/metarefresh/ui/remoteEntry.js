@@ -309,7 +309,7 @@ return function render(_ctx, _cache) {
                       ]),
                       _createElementVNode("span", {
                         class: _normalizeClass(["tag", {good:!h.failed}])
-                      }, _toDisplayString(h.failed?'异常':h.audit?'只读':h.refreshed?'已提交':h.scanned==null?'旧版无扫描量':'无提交'), 3 /* TEXT, CLASS */)
+                      }, _toDisplayString(h.failed?'异常':h.audit?'只读':h.queued?'排队中':h.refreshed?'已提交':h.scanned==null?'旧版无扫描量':'无提交'), 3 /* TEXT, CLASS */)
                     ]))
                   }), 256 /* UNKEYED_FRAGMENT */)),
                   _createElementVNode("div", { class: "flex pages" }, [

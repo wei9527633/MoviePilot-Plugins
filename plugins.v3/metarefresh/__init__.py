@@ -55,7 +55,7 @@ except ImportError:
 
 
 from . import core, ui, rules, store
-from .engine import Engine, num, timestamp
+from .engine import Engine, num, timestamp, connect
 
 _RUN_LOCK = threading.Lock()
 
@@ -66,7 +66,7 @@ class MetaRefresh(_PluginBase, Engine):
     plugin_name = "媒体库元数据刷新"
     plugin_desc = "Emby / Jellyfin 缺项检查、入库补全与延迟复核，支持任务队列和 Plex 手动整库刷新。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/metarefresh.png"
-    plugin_version = "2.0.0"
+    plugin_version = "2.0.1"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "metarefresh_"
@@ -557,12 +557,9 @@ class MetaRefresh(_PluginBase, Engine):
             retry = db.get("retry")
             if self._scan_epoch != self._epoch:
                 return
-            if requested or retry and retry["due"] <= time.time():
+            if not events and (requested or retry and retry["due"] <= time.time()):
                 db.set("requested", None)
-                if not events:
-                    self._scan(requested or "异常重查")
-                elif requested:
-                    db.set("requested", requested)
+                self._scan(requested or "异常重查")
             elif not events and db.ready():
                 cooldown = core.prune_cooldown_map(
                     self.get_data("cooldown"), time.time(), self._cooldown_days * 8
@@ -720,12 +717,16 @@ class MetaRefresh(_PluginBase, Engine):
         for server_name, service_info in services.items():
             try:
                 instance = service_info.instance
-                libraries = instance.get_librarys() or []
+                libraries = connect(instance)
                 virtual_libraries = []
                 for method_name in ("get_emby_virtual_folders", "get_jellyfin_virtual_folders"):
                     method = getattr(instance, method_name, None)
                     if callable(method):
-                        virtual_libraries = method() or []
+                        try:
+                            virtual_libraries = method() or []
+                        except Exception:
+                            # A failed path lookup must not hide a valid user library list.
+                            virtual_libraries = []
                         break
             except Exception as error:
                 logger.debug(f"读取 {server_name} 媒体库失败 · {type(error).__name__}")
