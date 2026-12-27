@@ -272,3 +272,119 @@ class V2(unittest.TestCase):
         self.p._tick()
         self.assertEqual(self.p.dashboard(group="active")["rows"][0]["gaps"], "简介")
         self.inst.post_data.assert_called_once()
+
+    def episode(self, **extra):
+        item = dict(LIVE, Type="Episode", Name="第 5 集")
+        item.update(extra)
+        self.inst.get_data.return_value = dict(Items=[item])
+        return item
+
+    def test_manual_emby_episode_matches_web_after_partial_verification(self):
+        self.episode()
+        self.p.run_meta_refresh()
+        self.assertIn("ReplaceAllMetadata=false", self.inst.post_data.call_args.kwargs["url"])
+        self.episode(Overview="restored")
+        self.due()
+        self.p._tick()
+        row = self.p.dashboard()["rows"][0]
+        self.assertEqual((row["state"], row["gaps"]), ("review", "占位标题"))
+        request = dict(action="preview", mode="emby_episode", ids=[row["id"]])
+        ticket = self.p.action(request)
+        self.assertTrue(ticket["risk"])
+        self.assertFalse(self.p.action(dict(action="enqueue", ticket=ticket["ticket"]))["success"])
+        ticket = self.p.action(request)
+        self.assertTrue(
+            self.p.action(dict(action="enqueue", ticket=ticket["ticket"], confirm="overwrite"))["success"]
+        )
+        self.p._tick()
+        self.assertEqual(self.inst.post_data.call_count, 2)
+        url = self.inst.post_data.call_args.kwargs["url"]
+        self.assertEqual(
+            set(url.split("?")[1].split("&")),
+            {
+                "ReplaceAllMetadata=true",
+                "ReplaceAllImages=false",
+                "ReplaceThumbnailImages=false",
+                "Recursive=true",
+                "ReplaceIntroMarkers=false",
+                "ImageRefreshMode=FullRefresh",
+                "MetadataRefreshMode=FullRefresh",
+                "api_key=[APIKEY]",
+            },
+        )
+
+    def test_early_audit_preserves_due_and_observes_external_update(self):
+        self.episode()
+        self.p.run_meta_refresh()
+        old = self.p.dashboard(group="active")["rows"][0]
+        self.episode(Name="updated")
+        self.p._scan("audit", audit=True)
+        latest = self.p.dashboard(group="active")["rows"][0]
+        self.assertEqual((latest["due"], latest["gaps"]), (old["due"], "简介"))
+        self.episode(Name="updated", Overview="restored")
+        self.p._scan("audit", audit=True)
+        self.assertEqual(self.p.dashboard(group="complete")["total"], 1)
+        self.inst.post_data.assert_called_once()
+
+    def test_manual_episode_rejects_other_servers_or_containers(self):
+        for kind, server in [
+            ("Episode", "jellyfin"),
+            ("Movie", "emby"),
+            ("Season", "emby"),
+            ("Series", "emby"),
+        ]:
+            with self.assertRaises(ValueError):
+                rules.refresh_url("42", "emby_episode", server_type=server, kind=kind)
+        self.p._scan("audit", audit=True)
+        row = self.p.dashboard()["rows"][0]
+        self.assertFalse(
+            self.p.action(dict(action="preview", mode="emby_episode", ids=[row["id"]]))["success"]
+        )
+
+    def test_auto_episode_opt_in_rechecks_and_persists_cooldown(self):
+        self.episode(Overview="present")
+        self.p.run_meta_refresh()
+        self.inst.post_data.assert_not_called()
+        self.p._auto_emby_episode = True
+        self.p._scan("audit", audit=True)
+        self.inst.post_data.assert_not_called()
+        self.p.run_meta_refresh()
+        self.assertIn("ReplaceAllMetadata=true", self.inst.post_data.call_args.kwargs["url"])
+        self.p._verify_retries = 0
+        self.due()
+        self.p._tick()
+        self.p.stop_service()
+        p = self.start(auto_emby_episode=True)
+        p.run_meta_refresh()
+        self.assertEqual(p.dashboard()["report"]["cooled"], 1)
+        self.inst.post_data.assert_called_once()
+
+    def test_auto_episode_scope(self):
+        self.p._auto_emby_episode = True
+        item = self.episode(Name="proper")
+
+        def mode(kind="Episode", server="emby", gaps=("简介",), strategy="missing"):
+            return self.p._auto_mode(
+                SimpleNamespace(type=server), dict(item, Type=kind), gaps, dict(mode=strategy)
+            )
+
+        self.assertEqual(mode(), "emby_episode")
+        self.assertEqual(mode(gaps=("封面图",)), "missing")
+        self.assertEqual(mode("Series"), "missing")
+        self.assertEqual(mode(server="jellyfin"), "missing")
+        self.assertEqual(mode(strategy="images"), "images")
+        self.assertEqual(mode(strategy="text"), "text")
+        self.inst.get_data.side_effect = [dict(Items=[item]), dict(Items=[dict(item, LockData=True)])]
+        self.p.run_meta_refresh()
+        self.inst.post_data.assert_not_called()
+
+    def test_auto_disabled_after_queueing(self):
+        self.p._auto_emby_episode = True
+        self.episode()
+        self.p.action(dict(action="pause"))
+        self.p._scan("scheduled")
+        self.assertEqual(self.p.dashboard(group="active")["rows"][0]["mode"], "emby_episode")
+        self.p._auto_emby_episode = False
+        self.p.action(dict(action="resume"))
+        self.p._tick()
+        self.inst.post_data.assert_not_called()

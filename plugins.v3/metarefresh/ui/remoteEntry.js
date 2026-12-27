@@ -48,7 +48,7 @@ return function render(_ctx, _cache) {
       _createElementVNode("div", null, [
         _createElementVNode("b", null, "媒体库元数据刷新"),
         (_ctx.info)
-          ? (_openBlock(), _createElementBlock("small", { key: 0 }, _toDisplayString(!_ctx.info.enabled?'已停用':_ctx.info.schedule?_ctx.info.cron:'未定时') + " · 入库事件" + _toDisplayString(_ctx.info.enabled&&_ctx.info.event?'开启':'关闭'), 1 /* TEXT */))
+          ? (_openBlock(), _createElementBlock("small", { key: 0 }, _toDisplayString(!_ctx.info.enabled?'已停用':_ctx.info.schedule?_ctx.info.cron:'未定时') + " · 入库事件" + _toDisplayString(_ctx.info.enabled&&_ctx.info.event?'开启':'关闭') + _toDisplayString(_ctx.info.auto_episode?' · Emby 单集自动替换已启用':''), 1 /* TEXT */))
           : _createCommentVNode("v-if", true)
       ]),
       _createElementVNode("div", { class: "flex controls" }, [
@@ -63,6 +63,7 @@ return function render(_ctx, _cache) {
           : _createCommentVNode("v-if", true),
         _createElementVNode("button", {
           disabled: !_ctx.info?.enabled||_ctx.posting||!!_ctx.info.progress,
+          title: "重新读取检查范围内的条目，同步待复核结果",
           onClick: $event => (_ctx.act('audit'))
         }, "只读检查", 8 /* PROPS */, ["disabled", "onClick"]),
         _createElementVNode("button", {
@@ -154,8 +155,23 @@ return function render(_ctx, _cache) {
                           disabled: !_ctx.queue&&!_ctx.info.progress,
                           onClick: $event => (_ctx.show('cancel'))
                         }, "取消队列", 8 /* PROPS */, ["disabled", "onClick"]),
-                        _createElementVNode("small", null, "暂停和取消只影响未提交的任务。已提交的请求会继续复核。")
+                        _createElementVNode("small", null, "已提交只表示服务器已接收。复核会重新读取数据，暂停或取消不会停止复核。")
                       ]))
+                    : _createCommentVNode("v-if", true),
+                  (_ctx.tab===0&&_ctx.queue)
+                    ? (_openBlock(), _createElementBlock("div", {
+                        key: 1,
+                        class: "flex summary"
+                      }, [
+                        _createElementVNode("span", null, "队列中还有 " + _toDisplayString(_ctx.queue) + " 项，待复核条目会在核对后更新。", 1 /* TEXT */),
+                        _createElementVNode("button", {
+                          class: "link push",
+                          onClick: $event => (_ctx.switchTab(3))
+                        }, "查看队列 ›", 8 /* PROPS */, ["onClick"])
+                      ]))
+                    : _createCommentVNode("v-if", true),
+                  (_ctx.tab===0&&_ctx.info.rows.some(r=>r.kind==='Episode'&&_ctx.pickable(r)))
+                    ? (_openBlock(), _createElementBlock("small", { key: 2 }, "「仅补缺失」会保留已有标题。占位标题或补缺后仍无简介的 Emby 单集，可选「替换元数据，保留图片」，确认后会覆盖已有文字。"))
                     : _createCommentVNode("v-if", true),
                   _createElementVNode("div", { class: "flex tools" }, [
                     _withDirectives(_createElementVNode("input", {
@@ -203,7 +219,7 @@ return function render(_ctx, _cache) {
                   ]),
                   (_ctx.info.rows.length)
                     ? (_openBlock(), _createElementBlock("div", {
-                        key: 1,
+                        key: 3,
                         class: "row headings"
                       }, [
                         (_ctx.tab===0)
@@ -264,7 +280,10 @@ return function render(_ctx, _cache) {
                         class: _normalizeClass(["state", {green:r.state==='complete',warn:r.state==='failed'}])
                       }, [
                         _createTextVNode(_toDisplayString(_ctx.states[r.state]), 1 /* TEXT */),
-                        _createElementVNode("small", null, _toDisplayString(r.reason), 1 /* TEXT */)
+                        _createElementVNode("small", null, _toDisplayString(r.reason), 1 /* TEXT */),
+                        (r.due&&['verify','uncertain'].includes(r.state))
+                          ? (_openBlock(), _createElementBlock("small", { key: 0 }, "下次复核 " + _toDisplayString(_ctx.time(r.due)), 1 /* TEXT */))
+                          : _createCommentVNode("v-if", true)
                       ], 2 /* CLASS */),
                       _createElementVNode("button", {
                         class: "link",
@@ -274,7 +293,7 @@ return function render(_ctx, _cache) {
                   }), 128 /* KEYED_FRAGMENT */)),
                   (!_ctx.info.rows.length)
                     ? (_openBlock(), _createElementBlock("div", {
-                        key: 2,
+                        key: 4,
                         class: "empty"
                       }, _toDisplayString(_ctx.tab===3?'暂无匹配的队列条目':_ctx.report.failed?'查库异常，请查看诊断':'当前条件下没有记录'), 1 /* TEXT */))
                     : _createCommentVNode("v-if", true),
@@ -413,7 +432,7 @@ return function render(_ctx, _cache) {
                 }, "预览补全方案", 8 /* PROPS */, ["disabled", "onClick"])
               ], 64 /* STABLE_FRAGMENT */))
             : (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [
-                _createElementVNode("small", null, "按设置检查并排队，只补缺失，跳过锁定条目"),
+                _createElementVNode("small", null, "按设置检查并排队，跳过锁定条目"),
                 _createElementVNode("button", {
                   class: "primary push",
                   disabled: !_ctx.info.enabled||!!_ctx.info.progress,
@@ -443,16 +462,24 @@ return function render(_ctx, _cache) {
               _createElementVNode("h3", null, _toDisplayString(_ctx.ticket.mode) + " · " + _toDisplayString(_ctx.ticket.count) + " 项", 1 /* TEXT */),
               _createElementVNode("p", null, _toDisplayString(_ctx.ticket.libraries.join('、')), 1 /* TEXT */),
               _createElementVNode("p", null, "检测结果 · " + _toDisplayString(_ctx.ticket.fields.join('、')||'无缺项'), 1 /* TEXT */),
-              _createElementVNode("p", { class: "notice" }, "服务器按文字或图片类别执行，无法限定到单一字段。" + _toDisplayString(_ctx.ticket.risk?'已有内容可能被替换，手动编辑也会受影响。':'保留已有内容，需覆盖的占位标题等将保留待确认。'), 1 /* TEXT */),
+              (_ctx.ticket.strategy==='emby_episode')
+                ? (_openBlock(), _createElementBlock("p", {
+                    key: 0,
+                    class: "notice"
+                  }, "与 Emby 单集手动「替换全部元数据」一致。将重新获取整集元数据，可能覆盖手工编辑的标题、简介等。仅补缺图，保留已有图片、缩略图和片头标记。"))
+                : (_openBlock(), _createElementBlock("p", {
+                    key: 1,
+                    class: "notice"
+                  }, "服务器按文字或图片类别执行，无法限定到单一字段。" + _toDisplayString(_ctx.ticket.risk?'已有内容可能被替换，手动编辑也会受影响。':'保留已有内容，占位标题等需另行确认替换。'), 1 /* TEXT */)),
               (_ctx.ticket.risk)
-                ? (_openBlock(), _createElementBlock("label", { key: 0 }, [
+                ? (_openBlock(), _createElementBlock("label", { key: 2 }, [
                     _withDirectives(_createElementVNode("input", {
                       type: "checkbox",
                       "onUpdate:modelValue": $event => ((_ctx.accept) = $event)
                     }, null, 8 /* PROPS */, ["onUpdate:modelValue"]), [
                       [_vModelCheckbox, _ctx.accept]
                     ]),
-                    _createTextVNode(" 我确认覆盖所选条目的" + _toDisplayString(_ctx.ticket.mode.slice(2)), 1 /* TEXT */)
+                    _createTextVNode(" 我确认覆盖所选条目的" + _toDisplayString(_ctx.ticket.strategy==='emby_episode'?'全部文字元数据':_ctx.ticket.mode.slice(2)), 1 /* TEXT */)
                   ]))
                 : _createCommentVNode("v-if", true)
             ], 64 /* STABLE_FRAGMENT */))
@@ -521,7 +548,7 @@ return function render(_ctx, _cache) {
         const c=info.value.counts
         return [['最近检查',report.value.scanned??'—','本轮缺项 '+(report.value.missing??'—'),'all',''],
           ['待处理',['missing','review','failed','protected','cancelled'].reduce((n,k)=>n+(c[k]||0),0),'含受保护与待确认','missing','warn'],
-          ['占位标题',c.titles||0,'覆盖文字需确认','titles','purple'],['已复核补齐',c.complete||0,'保留期内最新结果','complete','green']]
+          ['占位标题',c.titles||0,info.value.auto_episode?'Emby 单集自动处理':'覆盖文字需确认','titles','purple'],['已复核补齐',c.complete||0,'保留期内最新结果','complete','green']]
       })
       const all=computed({get:()=>available.value.length>0&&available.value.every(x=>chosen.value.includes(x)),
         set:v=>{chosen.value=v?[...new Set([...chosen.value,...available.value])]:chosen.value.filter(x=>!available.value.includes(x))}})
@@ -565,7 +592,10 @@ return function render(_ctx, _cache) {
           if(!r?.success){hide();error.value=r?.message||'操作未完成';return}
           if(action==='preview'){ticket.value=r;show('plan');return}
           hide()
-          if(action==='enqueue'){chosen.value=[];switchTab(3);return}
+          if(action==='enqueue'){
+            chosen.value=[];mode.value='missing';note.value='已加入队列，提交后会再读取媒体库，核对实际补全结果'
+            switchTab(3);return
+          }
           if(action==='audit'||action==='run'){
             chosen.value=[];note.value='已经启动，进度与检查结果会自动更新'
             tab.value=0;page.value=1;group.value='missing';query.value=lib.value=''

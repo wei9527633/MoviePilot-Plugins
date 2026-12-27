@@ -47,7 +47,7 @@ function create(Vue) {
         const c=info.value.counts
         return [['最近检查',report.value.scanned??'—','本轮缺项 '+(report.value.missing??'—'),'all',''],
           ['待处理',['missing','review','failed','protected','cancelled'].reduce((n,k)=>n+(c[k]||0),0),'含受保护与待确认','missing','warn'],
-          ['占位标题',c.titles||0,'覆盖文字需确认','titles','purple'],['已复核补齐',c.complete||0,'保留期内最新结果','complete','green']]
+          ['占位标题',c.titles||0,info.value.auto_episode?'Emby 单集自动处理':'覆盖文字需确认','titles','purple'],['已复核补齐',c.complete||0,'保留期内最新结果','complete','green']]
       })
       const all=computed({get:()=>available.value.length>0&&available.value.every(x=>chosen.value.includes(x)),
         set:v=>{chosen.value=v?[...new Set([...chosen.value,...available.value])]:chosen.value.filter(x=>!available.value.includes(x))}})
@@ -91,7 +91,10 @@ function create(Vue) {
           if(!r?.success){hide();error.value=r?.message||'操作未完成';return}
           if(action==='preview'){ticket.value=r;show('plan');return}
           hide()
-          if(action==='enqueue'){chosen.value=[];switchTab(3);return}
+          if(action==='enqueue'){
+            chosen.value=[];mode.value='missing';note.value='已加入队列，提交后会再读取媒体库，核对实际补全结果'
+            switchTab(3);return
+          }
           if(action==='audit'||action==='run'){
             chosen.value=[];note.value='已经启动，进度与检查结果会自动更新'
             tab.value=0;page.value=1;group.value='missing';query.value=lib.value=''

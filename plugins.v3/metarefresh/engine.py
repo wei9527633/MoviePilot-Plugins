@@ -200,6 +200,17 @@ class Engine:
             found = [r for r in found if matches[(r[0], r[-1])] == 1]
         return found
 
+    def _auto_mode(self, service, item, gaps, rule):
+        if (
+            self._auto_emby_episode
+            and rule["mode"] == "missing"
+            and service.type == "emby"
+            and item.get("Type") == "Episode"
+            and ("简介" in gaps or "占位标题" in gaps)
+        ):
+            return "emby_episode"
+        return rule["mode"]
+
     def _scan(self, source, audit=False, queries=None):
         start = time.monotonic()
         batch = uuid4().hex
@@ -234,6 +245,8 @@ class Engine:
             cursors = dict(self.get_data("scan_cursors") or {})
             raw = self._discover(services, run, cursors, queries)
             seen, rows, resolved = set(), [], []
+            pending = self.ledger.pending_checks() if audit else {}
+            recent_episodes = self.ledger.recent_episodes()
             now = time.time()
             cooldown = core.prune_cooldown_map(self.get_data("cooldown"), now, self._cooldown_days * 8)
             backoff = self.ledger.backoff()
@@ -257,14 +270,17 @@ class Engine:
                     continue
                 if not gaps:
                     run["complete"] += 1
-                    if audit or self._smart_missing_check:
-                        resolved.append(uid)
-                        continue
                 else:
                     run["missing"] += 1
                     report["missing"] += 1
+                if uid in pending:
+                    self._record_check(pending[uid], item, gaps, early=True)
+                    continue
+                if not gaps and (audit or self._smart_missing_check):
+                    resolved.append(uid)
+                    continue
                 reason = rules.protection(item)
-                mode = rule["mode"]
+                mode = self._auto_mode(services[name], item, gaps, rule)
                 if reason:
                     state = "protected"
                     run["protected"] += 1
@@ -272,6 +288,9 @@ class Engine:
                     state, reason = "review", "需要手动确认或切换补全范围"
                 elif audit:
                     state, reason = "missing", "只读检查"
+                elif mode == "emby_episode" and uid in recent_episodes:
+                    state, reason = "missing", "24 小时内已替换单集元数据"
+                    run["cooled"] += 1
                 elif core.is_in_cooldown(
                     cooldown,
                     name + ":" + item_id,
@@ -392,6 +411,7 @@ class Engine:
         if (
             len(items) != 1
             or str(items[0]["Id"]) != row["item"]
+            or items[0].get("Type") != row["kind"]
             or items[0].get("Type") not in rule["types"].split(",")
         ):
             raise ReadError("条目已变化或不在范围")
@@ -409,14 +429,25 @@ class Engine:
             if not task:
                 break
             key = task["id"]
-            if task["batch"] != batch:
+            if task["batch"] != batch or task["mode"] not in rules.SAFE:
                 try:
                     inst, item, gaps = self._reread(task, services)
+                    if task["mode"] == "emby_episode" and services[task["server"]].type != "emby":
+                        raise ReadError("仅支持 Emby 单集")
                     if rules.protection(item) or self._signature(item) != task["signature"]:
                         ledger.update(key, "queued", "review", "条目或锁定状态已变，请重新检查")
                         continue
-                    if task["batch"] != "manual" and task["mode"] != self._rule(task["scope"])["mode"]:
+                    if task["batch"] != "manual" and task["mode"] != self._auto_mode(
+                        services[task["server"]], item, gaps, self._rule(task["scope"])
+                    ):
                         ledger.update(key, "queued", "review", "规则已变化，请重新检查")
+                        continue
+                    if (
+                        task["mode"] == "emby_episode"
+                        and task["batch"] != "manual"
+                        and key in ledger.recent_episodes()
+                    ):
+                        ledger.update(key, "queued", "missing", "24 小时内已替换单集元数据")
                         continue
                 except Exception as exc:
                     ledger.update(
@@ -439,10 +470,15 @@ class Engine:
                     break
             self._last_post = time.monotonic()
             try:
-                response = inst.post_data(url=rules.refresh_url(task["item"], task["mode"]))
+                url = rules.refresh_url(
+                    task["item"], task["mode"], server_type=services[task["server"]].type, kind=task["kind"]
+                )
+                response = inst.post_data(url=url)
             except Exception:
                 response = None
             due = time.time() + self._verify_delay
+            if task["mode"] == "emby_episode" and getattr(response, "status_code", None) != 429:
+                ledger.mark_episode(key)
             if self._is_post_ok(response):
                 ledger.update(key, "sending", "verify", "已提交，等待复核", due=due, tries=0)
                 run["refreshed"] += 1
@@ -482,31 +518,42 @@ class Engine:
                 return
             self._progress = "正在复核 · " + r["label"]
             try:
-                _, _, gaps = self._reread(r, services)
-                reason = "仍缺 " + "、".join(gaps)
+                _, item, gaps = self._reread(r, services)
             except Exception:
-                gaps, reason = None, "复核查询失败"
-            if gaps == []:
+                item, gaps = None, None
+            self._record_check(r, item, gaps)
+
+    def _record_check(self, r, item, gaps, *, early=False):
+        """An audit may observe completion early, but cannot consume a scheduled retry."""
+        state, reason = r["state"], "复核查询失败"
+        changes = {}
+        if item is not None:
+            remaining = "、".join(gaps)
+            changes.update(
+                gaps=remaining,
+                signature=self._signature(item),
+                label=core.format_item_label(item)[:220],
+                revision=uuid4().hex,
+            )
+            reason = "仍缺 " + remaining
+            if not gaps:
+                state, reason = "complete", "复核通过"
                 self.ledger.reschedule(r["id"], True)
-                self.ledger.update(r["id"], r["state"], "complete", "复核通过", gaps="", due=0)
-            elif r["tries"] < self._verify_retries:
-                self.ledger.update(
-                    r["id"],
-                    r["state"],
-                    r["state"],
-                    reason,
-                    gaps="、".join(gaps) if gaps else r["gaps"],
+            elif protection := rules.protection(item):
+                state, reason = "protected", protection
+            elif not rules.actionable(gaps, r["mode"]):
+                state, reason = "review", "本次范围已处理，仍缺 " + remaining
+        if state != r["state"]:
+            changes["due"] = 0
+        elif not early:
+            if r["tries"] < self._verify_retries:
+                changes.update(
                     tries=r["tries"] + 1,
                     due=time.time() + self._verify_delay * 3 ** (r["tries"] + 1),
                 )
             else:
                 if self._cooldown_days and gaps is not None:
                     self.ledger.reschedule(r["id"], False)
-                self.ledger.update(
-                    r["id"],
-                    r["state"],
-                    "failed" if gaps is None else "review",
-                    reason,
-                    gaps="、".join(gaps) if gaps else r["gaps"],
-                    due=0,
-                )
+                state = "failed" if gaps is None else "review"
+                changes["due"] = 0
+        self.ledger.update(r["id"], r["state"], state, reason, **changes)

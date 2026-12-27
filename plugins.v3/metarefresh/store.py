@@ -46,6 +46,7 @@ class Ledger:
               revision TEXT, signature TEXT);
             CREATE INDEX IF NOT EXISTS ready ON work(state,due);
             CREATE TABLE IF NOT EXISTS backoff(id TEXT PRIMARY KEY,n INTEGER,stamp REAL);
+            CREATE TABLE IF NOT EXISTS episode_posts(id TEXT PRIMARY KEY,stamp REAL);
             CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, payload TEXT, due REAL, tries INTEGER);
             CREATE TABLE IF NOT EXISTS props(key TEXT PRIMARY KEY,value TEXT);
         """)
@@ -99,6 +100,25 @@ class Ledger:
             return db.execute(
                 "SELECT count(*) FROM work WHERE batch=? AND state='queued'", (batch,)
             ).fetchone()[0]
+
+    def recent_episodes(self):
+        with self.tx() as db:
+            return {
+                r[0] for r in db.execute("SELECT id FROM episode_posts WHERE stamp>?", (time.time() - 86400,))
+            }
+
+    def mark_episode(self, uid):
+        with self.tx() as db:
+            now = time.time()
+            db.execute("DELETE FROM episode_posts WHERE stamp<=?", (now - 86400,))
+            db.execute("INSERT OR REPLACE INTO episode_posts VALUES (?,?)", (uid, now))
+
+    def pending_checks(self):
+        with self.tx() as db:
+            return {
+                r["id"]: dict(r)
+                for r in db.execute("SELECT * FROM work WHERE state IN ('verify','uncertain')")
+            }
 
     def ready(self, verify=False, batch=None):
         clause = "state IN ('verify','uncertain')" if verify else "state='queued'"

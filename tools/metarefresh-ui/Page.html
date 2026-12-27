@@ -2,10 +2,10 @@
   <Style/>
   <header>
     <div class="logo"><Glyph name="library"/></div>
-    <div><b>媒体库元数据刷新</b><small v-if="info">{{!info.enabled?'已停用':info.schedule?info.cron:'未定时'}} · 入库事件{{info.enabled&&info.event?'开启':'关闭'}}</small></div>
+    <div><b>媒体库元数据刷新</b><small v-if="info">{{!info.enabled?'已停用':info.schedule?info.cron:'未定时'}} · 入库事件{{info.enabled&&info.event?'开启':'关闭'}}{{info.auto_episode?' · Emby 单集自动替换已启用':''}}</small></div>
     <div class="flex controls">
       <button v-if="show_switch!==false" @click="$emit('switch')"><Glyph name="tune"/>设置</button>
-      <button :disabled="!info?.enabled||posting||!!info.progress" @click="act('audit')">只读检查</button>
+      <button :disabled="!info?.enabled||posting||!!info.progress" title="重新读取检查范围内的条目，同步待复核结果" @click="act('audit')">只读检查</button>
       <button :disabled="busy" aria-label="刷新状态" title="刷新状态" @click="error='';read()"><Glyph name="refresh"/></button>
     </div>
     <button aria-label="关闭" class="close" @click="$emit('close')"><Glyph name="close"/></button>
@@ -32,8 +32,13 @@
           <span>{{info.paused?'已暂停提交':'队列已启用'}} · 入库 {{info.counts.events}} · 等待 {{info.counts.queued||0}} · 待复核 {{(info.counts.verify||0)+(info.counts.uncertain||0)}}</span>
           <button class="push" @click="act(info.paused?'resume':'pause')">{{info.paused?'继续':'暂停'}}</button>
           <button :disabled="!queue&&!info.progress" @click="show('cancel')">取消队列</button>
-          <small>暂停和取消只影响未提交的任务。已提交的请求会继续复核。</small>
+          <small>已提交只表示服务器已接收。复核会重新读取数据，暂停或取消不会停止复核。</small>
         </div>
+        <div v-if="tab===0&&queue" class="flex summary">
+          <span>队列中还有 {{queue}} 项，待复核条目会在核对后更新。</span>
+          <button class="link push" @click="switchTab(3)">查看队列 ›</button>
+        </div>
+        <small v-if="tab===0&&info.rows.some(r=>r.kind==='Episode'&&pickable(r))">「仅补缺失」会保留已有标题。占位标题或补缺后仍无简介的 Emby 单集，可选「替换元数据，保留图片」，确认后会覆盖已有文字。</small>
         <div class="flex tools">
           <input type="search" placeholder="搜索片名或集号" aria-label="搜索" v-model="query" @input="search"/>
           <select v-model="lib" aria-label="媒体库" @change="search"><option value="">全部媒体库</option>
@@ -54,7 +59,9 @@
           <div class="entry"><div class="cover" :class="r.kind">{{labels[r.kind]?.slice(-1)}}</div><b>{{r.label}}</b></div>
           <div class="lib">{{r.library}}<small>{{r.server}}</small></div>
           <div class="tags"><span v-for="gap in r.gaps.split('、').filter(Boolean)" :key="gap" class="tag" :class="{violet:gap==='占位标题'}">{{gap}}</span>{{r.gaps?'':'未检测到缺项'}}</div>
-          <div class="state" :class="{green:r.state==='complete',warn:r.state==='failed'}">{{states[r.state]}}<small>{{r.reason}}</small></div>
+          <div class="state" :class="{green:r.state==='complete',warn:r.state==='failed'}">{{states[r.state]}}<small>{{r.reason}}</small>
+            <small v-if="r.due&&['verify','uncertain'].includes(r.state)">下次复核 {{time(r.due)}}</small>
+          </div>
           <button class="link" @click="show('detail',r)">详情</button>
         </div>
         <div class="empty" v-if="!info.rows.length">{{tab===3?'暂无匹配的队列条目':report.failed?'查库异常，请查看诊断':'当前条件下没有记录'}}</div>
@@ -92,7 +99,7 @@
       <button class="primary" :disabled="!info.enabled||posting||!chosen.length" @click="act('preview',{ids:chosen,mode})">预览补全方案</button>
     </template>
     <template v-else>
-      <small>按设置检查并排队，只补缺失，跳过锁定条目</small>
+      <small>按设置检查并排队，跳过锁定条目</small>
       <button class="primary push" :disabled="!info.enabled||!!info.progress" @click="show('run')">执行一次补缺</button>
     </template>
   </footer>
@@ -103,8 +110,9 @@
       <template v-if="modal==='plan'">
         <h3>{{ticket.mode}} · {{ticket.count}} 项</h3>
         <p>{{ticket.libraries.join('、')}}</p><p>检测结果 · {{ticket.fields.join('、')||'无缺项'}}</p>
-        <p class="notice">服务器按文字或图片类别执行，无法限定到单一字段。{{ticket.risk?'已有内容可能被替换，手动编辑也会受影响。':'保留已有内容，需覆盖的占位标题等将保留待确认。'}}</p>
-        <label v-if="ticket.risk"><input type="checkbox" v-model="accept"/> 我确认覆盖所选条目的{{ticket.mode.slice(2)}}</label>
+        <p class="notice" v-if="ticket.strategy==='emby_episode'">与 Emby 单集手动「替换全部元数据」一致。将重新获取整集元数据，可能覆盖手工编辑的标题、简介等。仅补缺图，保留已有图片、缩略图和片头标记。</p>
+        <p class="notice" v-else>服务器按文字或图片类别执行，无法限定到单一字段。{{ticket.risk?'已有内容可能被替换，手动编辑也会受影响。':'保留已有内容，占位标题等需另行确认替换。'}}</p>
+        <label v-if="ticket.risk"><input type="checkbox" v-model="accept"/> 我确认覆盖所选条目的{{ticket.strategy==='emby_episode'?'全部文字元数据':ticket.mode.slice(2)}}</label>
       </template>
       <template v-if="modal==='detail'">
         <h3>{{item.label}}</h3><p>{{item.server}} · {{item.library}} · {{labels[item.kind]}}</p>

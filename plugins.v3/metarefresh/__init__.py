@@ -66,7 +66,7 @@ class MetaRefresh(_PluginBase, Engine):
     plugin_name = "媒体库元数据刷新"
     plugin_desc = "Emby / Jellyfin 缺项检查、入库补全与延迟复核，支持任务队列和 Plex 手动整库刷新。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/metarefresh.png"
-    plugin_version = "2.0.1"
+    plugin_version = "2.0.2"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "metarefresh_"
@@ -90,6 +90,7 @@ class MetaRefresh(_PluginBase, Engine):
         self._smart_missing_check = True
         self._missing_check_fields: List[str] = list(core.DEFAULT_CHECK_FIELDS)
         self._refresh_placeholder_episode_title = True
+        self._auto_emby_episode = False
         self._cooldown_days = 7
         self._event_refresh_enabled = True
         self._event_refresh_delay = 15
@@ -157,6 +158,7 @@ class MetaRefresh(_PluginBase, Engine):
             self._refresh_placeholder_episode_title = bool(
                 config.get("refresh_placeholder_episode_title", True)
             )
+            self._auto_emby_episode = config.get("auto_emby_episode") is True
             raw_cooldown = config.get("cooldown_days")
             self._cooldown_days = max(0, min(365, 7 if raw_cooldown in (None, "") else int(raw_cooldown)))
             self._event_refresh_enabled = bool(config.get("event_refresh_enabled", True))
@@ -222,6 +224,7 @@ class MetaRefresh(_PluginBase, Engine):
             schedule=self._meta_refresh_enabled,
             cron=self._meta_refresh_cron or f"每 {self._meta_refresh_interval} 小时",
             event=self._event_refresh_enabled,
+            auto_episode=self._auto_emby_episode,
             paused=self.ledger.get("paused", False),
             progress=self._progress or ("任务执行中" if _RUN_LOCK.locked() else ""),
             counts=self.ledger.counts(),
@@ -242,6 +245,13 @@ class MetaRefresh(_PluginBase, Engine):
         rows = self.ledger.selected(ids)
         if len(rows) != len(ids) or any(r["state"] in (*store.ACTIVE, "protected", "complete") for r in rows):
             raise ValueError("含已提交、已锁定或过期条目，请重新选择")
+        if mode == "emby_episode":
+            services = self._services()
+            if any(
+                r["kind"] != "Episode" or getattr(services.get(r["server"]), "type", None) != "emby"
+                for r in rows
+            ):
+                raise ValueError("此方式仅支持 Emby 单集，请单独选择要替换元数据的集数")
         if mode in rules.SAFE and any(
             r["gaps"] and not rules.actionable(r["gaps"].split("、"), mode) for r in rows
         ):
@@ -255,6 +265,7 @@ class MetaRefresh(_PluginBase, Engine):
             mode=rules.MODES[mode],
             libraries=sorted({r["server"] + " · " + r["library"] for r in rows}),
             fields=sorted({x for r in rows for x in r["gaps"].split("、") if x}),
+            strategy=mode,
             risk=mode not in rules.SAFE,
         )
 
@@ -394,6 +405,7 @@ class MetaRefresh(_PluginBase, Engine):
             "smart_missing_check": True,
             "missing_check_fields": list(core.DEFAULT_CHECK_FIELDS),
             "refresh_placeholder_episode_title": True,
+            "auto_emby_episode": False,
             "cooldown_days": 7,
             "event_refresh_enabled": True,
             "event_refresh_delay": 15,

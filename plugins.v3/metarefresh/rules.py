@@ -29,6 +29,7 @@ MODES = {
     "missing": "仅补缺失",
     "text": "仅补文字",
     "images": "仅补图片",
+    "emby_episode": "Emby 单集 · 替换元数据，保留图片",
     "rewrite": "覆盖文字",
     "full": "覆盖文字与图片",
 }
@@ -113,6 +114,8 @@ def protection(item):
 
 
 def actionable(missing, mode):
+    if mode == "emby_episode":
+        return [m for m in missing if m != "低分辨率封面"]
     if mode in ("full", "rewrite"):
         return [m for m in missing if mode == "full" or m not in IMAGES and m != "低分辨率封面"]
     return [
@@ -120,9 +123,18 @@ def actionable(missing, mode):
     ]
 
 
-def refresh_url(item_id, mode):
+def refresh_url(item_id, mode, *, server_type=None, kind=None):
     if not VALID_ID.fullmatch(item_id) or mode not in MODES:
         raise ValueError("invalid target")
+    if mode == "emby_episode":
+        # Match the Emby web client only for leaf episodes. Never recurse into a season or series.
+        if server_type != "emby" or kind != "Episode":
+            raise ValueError("只支持 Emby 单集")
+        return (
+            f"[HOST]Items/{item_id}/Refresh?Recursive=true&ReplaceIntroMarkers=false"
+            "&ImageRefreshMode=FullRefresh&MetadataRefreshMode=FullRefresh"
+            "&ReplaceAllImages=false&ReplaceThumbnailImages=false&ReplaceAllMetadata=true&api_key=[APIKEY]"
+        )
     meta = "None" if mode == "images" else "FullRefresh"
     image = "None" if mode in ("text", "rewrite") else "FullRefresh"
     return (

@@ -117,10 +117,15 @@ def build_form(server_options, names, libraries):
                 ),
                 section(
                     "补全规则",
-                    "自动任务不覆盖现有字段。锁定或锁定状态未知的条目跳过。仅在清单中手动确认后才可覆盖。",
+                    "默认仅补缺失。锁定或锁定状态未知的条目跳过。单集自动替换仅在补全范围为「仅补缺失」时生效。",
                     select("meta_refresh_mode", "自动补全范围", {k: rules.MODES[k] for k in rules.SAFE}),
                     switch("smart_missing_check", "智能缺项预检", "关闭后也会向完整条目发送补缺请求"),
-                    switch("refresh_placeholder_episode_title", "检测单集占位标题", "覆盖文字需单独确认"),
+                    switch("refresh_placeholder_episode_title", "检测单集占位标题"),
+                    switch(
+                        "auto_emby_episode",
+                        "Emby 单集自动替换元数据",
+                        "只处理检测到缺简介或占位标题的单集。会覆盖手工编辑的文字，保留已有图片。每集至少间隔 24 小时。",
+                    ),
                     number(
                         "min_width", "海报最低宽度（像素）", 100, 5000, "启用低分辨率检查会额外读取图片信息"
                     ),
