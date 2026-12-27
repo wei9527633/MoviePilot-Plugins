@@ -25,7 +25,7 @@ _STATE_LOCK = threading.RLock()
 class CustomSiteLogin(_PluginBase):
     plugin_name = '站点自动签到'
     plugin_desc = '色花堂、Chiphell、颠影 MADREEL 多账号自动签到、登录核验、每日转盘与卡片汇总通知。'
-    plugin_version = '2.0.0'
+    plugin_version = '2.0.1'
     plugin_author = 'wei9527633'
     author_url = 'https://github.com/wei9527633/MoviePilot-Plugins'
     plugin_icon = 'https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/customsitelogin.png'

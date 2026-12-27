@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 import time
 from datetime import datetime
-from urllib.parse import urlsplit,parse_qs
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 DEPS=Path('/config/custom-site-login/checkin-deps-v1')
@@ -22,20 +22,42 @@ def quota_exhausted(text):
     return any(word in str(text) for word in ('次数已用完','次数超限','验证码获取次数超限','今日验证码已达上限'))
 
 def route_request(route,checkin,*,read_only,captcha_authorized,actions,server_failure,start_day,deadline,current,monotonic):
-    req=route.request;u=urlsplit(req.url);q=parse_qs(u.query)
-    if u.scheme in ('data','blob'):return route.continue_()
-    protected=q.get('mod')==['captcha'] or q.get('ac')==['sign_v2']
-    if protected:
-        reason=request_window(start_day,deadline,current,monotonic)
-        if reason:
-            server_failure.update(reason=reason);return route.abort()
-    allowed=checkin.allowed_request(req.url,req.method,read_only=read_only,authorised=captcha_authorized,counts=actions)
-    if allowed:
-        if q.get('mod')==['captcha']:
-            actions['captcha_requests' if req.method=='GET' else 'captcha_submissions']+=1
-        if q.get('ac')==['sign_v2']:actions['sign_requests']+=1
+    req = route.request
+    if urlsplit(req.url).scheme in ('data', 'blob'):
         return route.continue_()
-    return route.abort()
+    kind = checkin.request_kind(req.url, req.method)
+    if kind in checkin.REQUEST_STEPS:
+        reason = request_window(start_day, deadline, current, monotonic)
+        if reason:
+            server_failure.update(reason=reason)
+            return route.abort()
+        if server_failure.get('stop'):
+            return route.abort()
+    if not checkin.permitted_kind(kind, read_only, captcha_authorized, actions):
+        if kind in checkin.REQUEST_STEPS and captcha_authorized and not read_only:
+            server_failure.setdefault('reason', checkin.STEP_LABELS[kind] + '请求重复或顺序异常，已拦截')
+        return route.abort()
+    if kind in checkin.REQUEST_STEPS:
+        actions[kind] += 1
+    return route.continue_()
+
+
+def observe_response(response, label, server_failure):
+    if response.status != 200:
+        server_failure['reason'] = f'{label}接口 HTTP {response.status}'
+    try:
+        value = response.json()
+    except Exception:
+        server_failure.setdefault('reason', label + '接口未返回有效 JSON')
+        return
+    if not isinstance(value, dict):
+        server_failure.setdefault('reason', label + '接口返回格式异常')
+        return
+    if quota_exhausted(str(value.get('message') or '')[:160]):
+        server_failure.update(reason='站点验证码配额已用完，停止当日提交', stop=True)
+    elif value.get('data') == 'failure' or value.get('code') not in (0, 200, '0', '200', None):
+        server_failure.setdefault('reason', label + '未成功')
+
 
 def execute(payload):
     sys.path.insert(0,str(DEPS))
@@ -72,7 +94,8 @@ def execute(payload):
         parsed=sehuatang.parse_page(page.content().encode())
         if not parsed['logged_in'] or parsed['uid']!=uid:raise ValueError('balance account not verified')
         return parsed['money']
-    actions={'captcha_requests':0,'captcha_submissions':0,'sign_requests':0};server_failure={}
+    actions = dict.fromkeys(checkin.REQUEST_STEPS, 0)
+    server_failure = {}
     def route(route):
         return route_request(route,checkin,read_only=read_only,captcha_authorized=captcha_authorized,actions=actions,server_failure=server_failure,start_day=start_day,deadline=deadline,current=now(),monotonic=time.monotonic())
     try:
@@ -82,21 +105,15 @@ def execute(payload):
         browser=launch(headless=True,proxy=proxy,args=['--no-sandbox','--disable-dev-shm-usage'],locale='zh-CN',timezone='Asia/Shanghai')
         context=browser.new_context(viewport={'width':1100,'height':900},device_scale_factor=1)
         context.route('**/*',route)
+        sign_response_seen = False
         def response_observed(response):
-            u=urlsplit(response.url);q=parse_qs(u.query)
-            if u.hostname not in ('sehuatang.org','www.sehuatang.org','sehuatang.net','www.sehuatang.net'):return
-            if not (q.get('mod')==['captcha'] or q.get('ac')==['sign_v2']):return
-            if response.status!=200:
-                server_failure['reason']='验证码或签到接口 HTTP '+str(response.status)
-            try:
-                value=response.json();message=str(value.get('message') or '')[:160]
-                if value.get('data')=='failure' or value.get('code') not in (0,200,None):
-                    server_failure['reason']='验证码校验未通过' if q.get('mod')==['captcha'] else '签到接口未成功'
-                    server_failure['code']=value.get('code')
-                if quota_exhausted(message):
-                    server_failure.update(reason='站点验证码配额已用完，停止当日提交',stop=True)
-            except Exception:pass
-        context.on('response',response_observed)
+            nonlocal sign_response_seen
+            kind = checkin.request_kind(response.url, response.request.method)
+            if kind in checkin.REQUEST_STEPS:
+                observe_response(response, checkin.STEP_LABELS[kind], server_failure)
+                if kind == 'sign_requests':
+                    sign_response_seen = True
+        context.on('response', response_observed)
         cookies=[]
         for c in candidate['cookies']:
             if (c.get('domain') or '').lstrip('.').lower() not in ('sehuatang.org','www.sehuatang.org','sehuatang.net','www.sehuatang.net'):continue
@@ -124,25 +141,35 @@ def execute(payload):
             finally:os.close(directory_fd)
             captcha_authorized=True
             stage='captcha';page.locator('#signin-btn').click(timeout=5000);page.wait_for_timeout(1200)
-            for attempt in range(1):
-                check_deadline();snapshot(page)
-                if quota_exhausted(page.locator('body').inner_text()):
-                    server_failure.update(reason='站点验证码配额已用完，停止当日提交',stop=True)
-                    raise RuntimeError('captcha quota')
-                kind=solver.detect_captcha_type(page);stages.append(kind)
-                debug=Path('/config/custom-site-login/captcha-debug');debug.mkdir(mode=0o700,exist_ok=True)
-                try:
-                    p=debug/(str(attempt)+'-'+kind+'.png');page.locator('#captcha-wrap').screenshot(path=str(p));p.chmod(0o600)
-                    meta=page.locator('#captcha-wrap').evaluate('(el) => Array.from(el.querySelectorAll("img, .gc-tile, .gc-drag-block, .gc-drag-slide-bar")).map(e => ({tag:e.tagName,cls:e.className,style:e.getAttribute("style"),naturalWidth:e.naturalWidth,naturalHeight:e.naturalHeight,box:{x:e.getBoundingClientRect().x,y:e.getBoundingClientRect().y,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height}}))')
-                    logging.info('Captcha layout: %s',json.dumps(meta))
-                except Exception:pass
-                methods={'slider':solver.solve_slider_captcha,'drag_tile':solver.solve_slider_captcha,'click':solver.solve_click_captcha,'icon_click':solver.solve_icon_click_captcha,'rotate':solver.solve_rotate_captcha}
-                if kind=='none':break
-                if kind not in methods:raise ValueError('unknown captcha type')
-                # Solver success is only an intermediate signal; final evidence follows.
-                solved=methods[kind](page);page.wait_for_timeout(1500)
-                if solved:break
-            # Money is the confirmation source; do not require any post-click button.
+            check_deadline()
+            snapshot(page)
+            if quota_exhausted(page.locator('body').inner_text()):
+                server_failure.update(reason='站点验证码配额已用完，停止当日提交', stop=True)
+                raise RuntimeError('captcha quota')
+            kind = solver.detect_captcha_type(page)
+            stages.append(kind)
+            if kind == 'none':
+                if actions['captcha_requests']:
+                    server_failure.setdefault('reason', '已请求验证码，未检测到可用的验证弹窗')
+            else:
+                methods = {
+                    'slider': solver.solve_slider_captcha,
+                    'drag_tile': solver.solve_slider_captcha,
+                    'click': solver.solve_click_captcha,
+                    'icon_click': solver.solve_icon_click_captcha,
+                    'rotate': solver.solve_rotate_captcha,
+                }
+                if kind not in methods:
+                    raise ValueError('unknown captcha type')
+                # The page handles verification. Only credit and status confirm sign-in.
+                methods[kind](page)
+                page.wait_for_timeout(1500)
+            # The page submits the sign-in asynchronously after verification.
+            # Do not navigate away while that request is still pending.
+            wait_until = min(deadline, time.monotonic() + 8)
+            while (actions['captcha_submissions'] and not server_failure
+                   and not sign_response_seen and time.monotonic() < wait_until):
+                page.wait_for_timeout(200)
             page.wait_for_timeout(1500)
             after={'uid':uid,'authenticated':True,'state':'unknown','days':None,'reward_total':None}
         else:
