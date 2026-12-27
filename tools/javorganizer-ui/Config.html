@@ -1,0 +1,36 @@
+<div class="jo jo-config">
+  <Style/>
+  <header>
+    <div class="jo-title"><i class="mdi mdi-tune-variant"></i><div>番号刮削助手<small>插件设置 · {{model.enabled?'已开启':'已关闭'}}</small></div></div>
+    <div class="jo-actions">
+      <div class="jo-segment"><button :class="{active:!advanced}" @click="advanced=false">基础</button><button :class="{active:advanced}" @click="advanced=true">高级</button></div>
+      <button aria-label="关闭设置" @click="$emit('close')"><i class="mdi mdi-close"></i></button>
+    </div>
+  </header>
+  <div class="jo-main">
+    <p v-if="loading">正在加载设置…</p>
+    <p v-if="error">{{error}} <button @click="init">重试</button></p>
+    <div v-if="ready" class="jo-layout">
+      <aside class="jo-menu">
+        <button v-for="(g,i) in groups" :key="g[0]" @click="select(i)" :class="{active:group===i}"><i :class="'mdi '+g[1]"></i> {{g[0]}}</button>
+      </aside>
+      <div class="jo-fields" :key="sub">
+        <nav v-if="groups[group][2].length>1"><button v-for="s in groups[group][2]" :class="{active:s===sub}" @click="select(group,s)">{{names[s]}}</button></nav>
+        <div class="jo-tools" v-if="['ingest','scrape_ai','offline'].includes(sub)">
+          <small>使用已保存的设置检测</small>
+          <div class="jo-actions">
+            <button class="jo-link" v-if="sub==='ingest'" :disabled="checking" @click="test(['qb'])">测试 qB</button>
+            <button class="jo-link" v-if="sub!=='scrape_ai'" :disabled="checking" @click="test(['115'])">验证 115 与额度</button>
+            <button class="jo-link" v-if="sub==='scrape_ai'" :disabled="checking" @click="test(['ai'])">测试翻译</button>
+            <button class="jo-link" v-if="sub==='scrape_ai'" :disabled="checking" @click="test(sources)">检测刮削源</button>
+          </div>
+        </div>
+        <div class="jo-note" v-if="results.length||checking"><div v-for="line in results">{{line}}</div>{{checking?'检测中…':''}}</div>
+        <div class="jo-form"><component :is="Fields" :key="String(advanced)"/></div>
+        <button v-if="!advanced&&basic[sub]" class="jo-link" @click="advanced=true">查看本组全部设置</button>
+      </div>
+    </div>
+  </div>
+  <footer><button @click="$emit('switch')">查看数据</button><small>保存后生效</small><button class="jo-primary" :disabled="!ready||uploading" @click="save">保存设置</button></footer>
+  <div v-if="confirming" class="jo-shade"><div class="jo-modal jo-body" role="dialog"><b>保存时还会执行以下操作</b><aside><p v-for="a in actions">{{a}}</p></aside><div class="jo-actions"><button @click="confirming=false">返回</button><button class="jo-primary" @click="save">保存并执行</button></div></div></div>
+</div>

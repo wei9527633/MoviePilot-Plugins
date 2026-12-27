@@ -1,0 +1,131 @@
+  const preview = /*PREVIEW*/
+  const groups=[
+    ['基础设置','mdi-tune-variant',['base','naming']],
+    ['入库管理','mdi-folder-move-outline',['ingest']],
+    ['刮削管理','mdi-translate',['scrape_ai']],
+    ['媒体美化','mdi-image-multiple-outline',['artwork_sub']],
+    ['自动任务','mdi-calendar-clock',['mteam','offline','external']],
+    ['实用工具','mdi-wrench-outline',['tools']]
+  ]
+  const names={base:'常规',naming:'输出命名',ingest:'入库管理',scrape_ai:'刮削与翻译',artwork_sub:'封面与字幕',mteam:'馒头与删种',offline:'115 批量离线',external:'外部联动',tools:'手动工具'}
+  const basic={
+    base:['enabled','target_115_root','dest_on_exists','preserve_suffix','mirror_local_media','use_mp_proxy'],
+    ingest:['target_storage','qb_downloaders','watch_local_dirs','local_transfer_mode','local_watch_enabled','cloud115_watch_dirs','cloud115_enabled','cloud115_mode','cloud115_clean_empty'],
+    scrape_ai:['ai_provider','ai_model','ai_api_key','ai_base_url','plot_translate_mode','dict_pack_enabled'],
+    mteam:['mteam_enabled','mteam_keyword','mteam_interval','mteam_batch_limit','mteam_only_free','qb_auto_delete_enabled','qb_auto_delete_delay'],
+    external:['emby_refresh_enabled','webhook_url','tg_bot_enabled','tg_bot_token','tg_bot_chat_ids'],
+    tools:['manual_rescrape_dir','manual_rescrape_number','manual_rescrape_in_place','manual_rescrape_refresh_artwork','manual_rescrape_on_exists','manual_rescrape_run_once','maintenance_action','maintenance_ids','maintenance_number','maintenance_before','maintenance_run','quota_alert','quota_resume','daily_summary']
+  }
+  const flatten = nodes => (nodes||[]).flatMap(n=>[n,...flatten(n.content)])
+  const Config={
+    props,emits,components:{Style,Picture},render:/*Config*/,
+    setup(p,{emit}){
+      emit('layout',{maxWidth:'69rem'})
+      const model=reactive(JSON.parse(JSON.stringify(p.initialConfig||{})))
+      const tabs=ref({}), group=ref(0), sub=ref('base'), advanced=ref(false), loading=ref(true)
+      const error=ref(''), ready=ref(false), uploading=ref(false), confirming=ref(false)
+      const checks=testTools(p.api)
+      async function init(){
+        loading.value=true;error.value=''
+        try{
+          const result=unwrap(await p.api.get('plugin/form/'+p.pluginId))
+          if(!result?.conf || !result?.model || !Object.keys(model).length)throw Error()
+          const windows=flatten(result.conf).filter(n=>n.component==='VWindowItem')
+          for(const w of windows)tabs.value[w.props.value.replace(/_tab$/,'')]=w.content
+          if(!Object.keys(names).every(k=>tabs.value[k]?.length))throw Error()
+          ready.value=true
+        }catch{error.value='设置加载不完整，已阻止保存。请刷新后重试。'}
+        finally{loading.value=false}
+      }
+      onMounted(init)
+      const sources=computed(()=>Object.keys(model).filter(k=>k.startsWith('src_') && p.initialConfig[k]).map(k=>k.slice(4)))
+      function select(i,key){
+        group.value=i;sub.value=key||groups[i][2][0];checks.results.value=[]
+        document.querySelector('.jo-config .jo-main')?.scrollTo(0,0)
+      }
+      const fields=computed(()=>{
+        const nodes=tabs.value[sub.value]||[]
+        if(advanced.value||!basic[sub.value])return nodes
+        const items=flatten(nodes)
+        return [{component:'VRow',content:basic[sub.value].map(k=>items.find(n=>n.props?.model===k)).filter(Boolean)
+          .map(n=>({component:'VCol',props:{cols:12,md:n.component==='VTextarea'?12:6},content:[n]}))}]
+      })
+      let upload=0
+      function readFile(value){
+        const id=++upload
+        const file=Array.isArray(value)?value[0]:value
+        model.batch_offline_upload_name='';model.batch_offline_upload_b64='';model._bo_upload_tip=''
+        uploading.value=false
+        if(!file)return
+        if(file.size>20*1024*1024){model._bo_upload_tip='文件超过 20 MB';return}
+        uploading.value=true
+        const reader=new FileReader()
+        reader.onload=()=>{
+          if(upload!==id)return
+          model.batch_offline_upload_name=file.name
+          model.batch_offline_upload_b64=String(reader.result).split(',')[1]
+          model._bo_upload_tip='已读取 '+file.name+'，保存后导入'
+          uploading.value=false
+        }
+        reader.onerror=()=>{if(upload===id){uploading.value=false;model._bo_upload_tip='文件读取失败'}}
+        reader.readAsDataURL(file)
+      }
+      function field(node){
+        const attr={...node.props}
+        const type=node.component
+        const children=()=>node.text||node.content?.map(field)
+        const key=attr.model
+        if(key){
+          delete attr.model
+          attr.modelValue=model[key]
+          attr['onUpdate:modelValue']=v=>{model[key]=v}
+        }
+        if(type==='VFileInput'){
+          attr['onUpdate:modelValue']=readFile
+          attr.hint=model._bo_upload_tip||'上传不超过 20 MB 的 txt 或 zip'
+        }
+        if(type==='VCard'&&attr.onClick){
+          const id=attr.onClick.match(/watermark_style = '([^']+)'/)?.[1]
+          attr.onClick=()=>{if(id)model.watermark_style=id}
+          attr.color=model.watermark_style===id?'primary':undefined
+        }
+        if(type==='VImg' && attr.src?.includes('watermark_preview')){
+          const style=attr.src.match(/style=([^&]+)/)?.[1]
+          const params=new URLSearchParams({style,position:model.watermark_position||'top_left',font:model.watermark_font||'pmzd',custom_font:model.watermark_custom_font||'',crack_model:model.watermark_crack_model===false?'0':'1'})
+          return h(Picture,{api:p.api,url:root+'watermark_preview?'+params,alt:style})
+        }
+        if(type==='VAlert' && attr.type==='primary'){
+          delete attr.type
+          attr.color='primary'
+        }
+        if(type==='VAlert'&&attr.text?.startsWith('{{')){
+          const payload=attr.text.match(/const s = (\{.*?\}); const m =/)
+          attr.text=payload?preview(model,JSON.parse(payload[1])):'预览暂不可用'
+        }
+        if(type.startsWith('V')){
+          const component=resolveComponent(type)
+          return h(component,attr,node.content||node.text?{default:children}:undefined)
+        }
+        return h(type,attr,children())
+      }
+      const Fields=()=>fields.value.map(field)
+      const actions=computed(()=>{
+        const runs=flatten(Object.values(tabs.value).flat()).filter(n=>{
+          const k=n.props?.model
+          return k && (/(_run_once|_now)$/.test(k)||k==='maintenance_run'||k==='manual_retry_pending_uploads') && model[k]===true
+        }).map(n=>n.props.label)
+        if(model.batch_offline_upload_b64)runs.push('上传离线文件 '+model.batch_offline_upload_name)
+        if(model.batch_offline_action && model.batch_offline_action!=='none')runs.push('115 离线队列 · '+({start:'启动',import:'导入',pause:'暂停',reset:'重置'}[model.batch_offline_action]||model.batch_offline_action))
+        if(model.quota_resume&&!p.initialConfig.quota_resume)runs.push('允许自动续传之前暂停的额度任务')
+        return runs
+      })
+      function save(){
+        if(!ready.value||uploading.value)return
+        if(actions.value.length&&!confirming.value){confirming.value=true;return}
+        confirming.value=false
+        emit('save',JSON.parse(JSON.stringify(model)))
+      }
+      return {model,groups,sub,names,group,select,advanced,basic,Fields,loading,error,ready,init,uploading,
+        confirming,save,actions,sources,...checks}
+    }
+  }

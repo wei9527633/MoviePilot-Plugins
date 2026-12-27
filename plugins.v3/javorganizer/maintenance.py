@@ -73,8 +73,8 @@ def _missing_translation(meta):
         not meta.title_zh or re.search(r"[ぁ-ヿ]", meta.title_zh) or (meta.plot and not meta.plot_zh)))
 
 
-def _generate(plugin, tmp, path, parsed, parts):
-    meta = plugin._scrape_and_translate(parsed)
+def _generate(plugin, tmp, path, parsed, parts, meta=None):
+    meta = meta or plugin._scrape_and_translate(parsed)
     if not meta or meta.source == "local":
         return []
     files = []
@@ -102,59 +102,68 @@ def _generate(plugin, tmp, path, parsed, parts):
 
 def _publish_translation(plugin, chain, storage, video, meta, parsed):
     """Keep a recoverable original. Stage and verify before making the new NFO visible."""
-    token = uuid.uuid4().hex[:12]
-    name = video.stem + ".nfo"
-    backup = f"{name}.{token}.bak"
     with tempfile.TemporaryDirectory(prefix="javtranslate_") as td:
-        nfo = write_nfo(Path(td), video.stem, meta, parsed)
-        folder, files = _files(chain, storage, video)
-        names = {f.name: f for f in files}
-        if video.name not in names or not plugin._enabled:
-            raise ValueError("视频已变化或任务停止")
-        if storage == "local":
-            dest = video.with_suffix(".nfo")
-            if dest.is_symlink():
-                raise ValueError("跳过符号链接")
-            with tempfile.NamedTemporaryFile(dir=video.parent, delete=False) as staged:
-                staged.write(nfo.read_bytes())
-            try:
-                if dest.exists():
-                    os.link(dest, video.parent / backup)
-                    shutil.copymode(dest, staged.name)
-                    os.replace(staged.name, dest)
-                else:
-                    os.chmod(staged.name, 0o644)
-                    os.link(staged.name, dest)
-            finally:
-                Path(staged.name).unlink(missing_ok=True)
-            return
-        op = plugin._get_cloud_oper(chain, storage)
-        if not op:
-            raise ValueError("存储不可用")
-        temp_name = f"{name}.{token}.tmp"
-        if not chain.upload_file(folder, nfo, temp_name):
-            raise IOError("上传失败")
-        def lookup(filename):
-            return chain.get_item(FileItem(storage=storage, path=str(video.parent / filename)))
-        staged = lookup(temp_name)
-        if not staged or not staged.fileid or int(staged.size or 0) != nfo.stat().st_size:
-            raise IOError("暂存文件未核实")
-        original = names.get(name)
-        if original and not op.rename(original, backup):
-            raise IOError("备份失败")
+        _publish_file(plugin, chain, storage, video, write_nfo(Path(td), video.stem, meta, parsed))
+
+
+def _publish_file(plugin, chain, storage, video, generated, mirror=False, expected_size=None):
+    token = uuid.uuid4().hex[:12]
+    name = generated.name
+    if name not in (video.stem + ".nfo", video.stem + "-poster.jpg"):
+        raise ValueError("附件名不匹配")
+    backup = f"{name}.{token}.bak"
+    folder, files = _files(chain, storage, video)
+    names = {f.name: f for f in files}
+    if (video.name not in names and not (mirror and storage == "local" and name in names)) or not plugin._enabled:
+        raise ValueError("视频已变化或任务停止")
+    if expected_size is not None and int(names[video.name].size or 0) != expected_size:
+        raise ValueError("视频大小已变化")
+    if generated.is_symlink() or not generated.stat().st_size:
+        raise ValueError("附件无效")
+    if storage == "local":
+        dest = video.parent / name
+        if dest.is_symlink():
+            raise ValueError("跳过符号链接")
+        with tempfile.NamedTemporaryFile(dir=video.parent, delete=False) as staged:
+            staged.write(generated.read_bytes())
         try:
-            op.rename(staged, name)
-            confirmed = lookup(name)
-            if not confirmed or confirmed.fileid != staged.fileid:
-                raise IOError("新 NFO 未核实")
-        except Exception:
-            # Never overwrite an unexpected replacement.
-            listing = chain.list_files(folder, recursion=False)
-            if original and listing is not None and not any(f.name == name for f in listing):
-                saved = lookup(backup)
-                if saved and saved.fileid == original.fileid:
-                    op.rename(saved, name)
-            raise
+            if dest.exists():
+                os.link(dest, video.parent / backup)
+                shutil.copymode(dest, staged.name)
+                os.replace(staged.name, dest)
+            else:
+                os.chmod(staged.name, 0o644)
+                os.link(staged.name, dest)
+        finally:
+            Path(staged.name).unlink(missing_ok=True)
+        return
+    op = plugin._get_cloud_oper(chain, storage)
+    if not op:
+        raise ValueError("存储不可用")
+    temp_name = f"{name}.{token}.tmp"
+    if not chain.upload_file(folder, generated, temp_name):
+        raise IOError("上传失败")
+    def lookup(filename):
+        return chain.get_item(FileItem(storage=storage, path=str(video.parent / filename)))
+    staged = lookup(temp_name)
+    if not staged or not staged.fileid or int(staged.size or 0) != generated.stat().st_size:
+        raise IOError("暂存文件未核实")
+    original = names.get(name)
+    if original and not op.rename(original, backup):
+        raise IOError("备份失败")
+    try:
+        op.rename(staged, name)
+        confirmed = lookup(name)
+        if not confirmed or confirmed.fileid != staged.fileid:
+            raise IOError("新附件未核实")
+    except Exception:
+        # Never overwrite an unexpected replacement.
+        listing = chain.list_files(folder, recursion=False)
+        if original and listing is not None and not any(f.name == name for f in listing):
+            saved = lookup(backup)
+            if saved and saved.fileid == original.fileid:
+                op.rename(saved, name)
+        raise
 
 
 def audit(plugin, lock, action, ids, limit, before):
@@ -186,6 +195,30 @@ def audit(plugin, lock, action, ids, limit, before):
             if not parsed or parsed.number != row["number"]:
                 rec["error"] = "历史番号与文件名不符，需复核"
                 continue
+            if action in ("rescrape", "poster"):
+                if action == "poster" and rec["poster"] and not any(f.name == path.stem + "-poster.jpg" for f in entries):
+                    rec["error"] = "原海报不是标准 JPG 文件，已保留原件"
+                    continue
+                fresh = (plugin._scraper.scrape(parsed, force_refresh=True) if action == "poster"
+                         else plugin._scrape_and_translate(parsed, force_refresh=True))
+                if not fresh or fresh.source == "local" or fresh.number.upper() != parsed.number.upper():
+                    rec["error"] = "没有取得匹配的在线资料，保留原附件"
+                    continue
+                with tempfile.TemporaryDirectory(prefix="javrefresh_") as td:
+                    part = "poster" if action == "poster" else "nfo"
+                    files = _generate(plugin, Path(td), path, parsed, {part}, meta=fresh)
+                    if not files:
+                        rec["error"] = "没有取得新版附件，保留原文件"
+                        continue
+                    with lock:
+                        _publish_file(plugin, chain, storage, path, files[0], expected_size=rec["size"])
+                        rec["written"].append(files[0].name)
+                        rec[part] = True
+                        if storage != "local" and path.is_relative_to("/媒体库") and plugin._config.get("mirror_local_media", True):
+                            mirror = path.parent / files[0].name
+                            if mirror.is_file() and not mirror.is_symlink() and path.parent.resolve() == path.parent:
+                                _publish_file(plugin, None, "local", path, files[0], mirror=True)
+                continue
             if action == "translate":
                 if not meta or not plugin._translator.is_ai_ready():
                     rec["error"] = "缺少元数据缓存或翻译服务未就绪"
@@ -199,12 +232,15 @@ def audit(plugin, lock, action, ids, limit, before):
                     with lock:
                         _publish_translation(plugin, chain, storage, path, meta, parsed)
                     plugin._scraper.save_cache(meta)
+                    rec["nfo"] = True
                     rec["translation"] = not _missing_translation(meta)
                     rec["written"].extend(["翻译缓存", "NFO"])
                 else:
                     rec["error"] = "补翻失败，保留原译文"
                 continue
             missing = {key for key in ("nfo", "poster", "subtitle") if not rec[key]}
+            if action == "subtitle":
+                missing &= {"subtitle"}
             if not missing:
                 continue
             with tempfile.TemporaryDirectory(prefix="javrepair_") as td:
@@ -233,7 +269,7 @@ def audit(plugin, lock, action, ids, limit, before):
                     rec.update(inspect_files(path, after, parsed.number))
         except Exception as e:
             rec["error"] = type(e).__name__
-    return {"items": report, "before": rows[-1]["id"] if len(rows) == limit else 0}
+    return {"items": report, "before": rows[-1]["id"] if not ids and len(rows) == limit else 0}
 
 
 def preview(plugin, lock, paths):

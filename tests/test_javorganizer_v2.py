@@ -1,4 +1,4 @@
-"""2.0 regression tests. No real downloader, network or library access."""
+"""2.x regression tests. No real downloader, network or library access."""
 import json
 import sys
 import tempfile
@@ -297,6 +297,93 @@ class TestOrganizerV2(unittest.TestCase):
         targets = self.p._scan_u115_manual_targets(sc, first, first.path, 0)
         self.assertEqual(targets[0][3], [])
         self.assertFalse(targets[0][4])
+
+    def test_console_pages_and_attachment_snapshots(self):
+        import threading
+        from javorganizer import console
+        p = self.p
+        self.assertEqual(("vue", "ui"), p.get_render_mode())
+        for api in p.get_api():
+            if api["path"] in ("/feed", "/overview", "/poster", "/check"):
+                self.assertEqual("bear", api["auth"])
+        for i in range(15):
+            p._watcher.report(str(i), f"/TEST-{100+i}.mp4", "no_meta")
+        p._watcher.report("review", "/conflict.mp4", "conflict")
+        self.assertEqual(4, len(p.api_feed(page=2)["items"]))
+        self.assertEqual(1, p.api_feed(state="review")["total"])
+        self.assertEqual(1, p.api_feed(query="test-103")["total"])
+        self.assertEqual(0, p.api_feed(query="%")["total"])
+        v = self.video("TEST-101.mp4", receipt=False)
+        p._add_history("本地整理","TEST-101","",str(v),str(v),[],"","成功",storage="local")
+        result = maintenance.audit(p, threading.Lock(), "audit", [], 12, 0)
+        console.remember(p, result)
+        row = p.api_feed("history", state="missing")["items"][0]
+        self.assertTrue(row["check"]["video"])
+        self.assertFalse(row["check"]["poster"])
+        self.assertEqual(1, p.api_feed("history", state="today")["total"])
+        self.assertFalse(p.api_maintenance(action="poster", ids="1,2")["success"])
+        self.assertFalse(p.api_maintenance(action="rescrape")["success"])
+
+    def test_only_subtitles_and_refresh_backups(self):
+        import threading
+        p = self.p
+        v = self.video("TEST-101.mp4", receipt=False)
+        p._add_history("本地整理","TEST-101","",str(v),str(v),[],"","成功",storage="local")
+        lock = threading.Lock()
+        p._scrape_and_translate = MagicMock(return_value=JavMetadata(number="TEST-101", title="样例", source="jav321"))
+        def sub(out_dir, stem, **kw):
+            f = out_dir / (stem + ".zh.srt")
+            f.write_text("test")
+            return NS(local_path=f)
+        p._sub_finder = MagicMock()
+        p._sub_finder.find_and_prepare.side_effect = sub
+        def audit(action):
+            return maintenance.audit(p, lock, action, [1], 1, 0)["items"][0]
+        self.assertEqual(["TEST-101.zh.srt"], audit("subtitle")["written"])
+        self.assertFalse(v.with_suffix(".nfo").exists())
+        self.assertEqual([], audit("subtitle")["written"])
+        v.with_suffix(".nfo").write_text("old")
+        self.assertEqual(["TEST-101.nfo"], audit("rescrape")["written"])
+        self.assertEqual("old", next(self.library.glob("*.nfo.*.bak")).read_text())
+        p._scrape_and_translate.assert_called_with(unittest.mock.ANY, force_refresh=True)
+        def art(tmp, stem, *args, **kwargs):
+            poster = tmp / (stem+"-poster.jpg")
+            poster.write_bytes(b"new")
+            return {"poster": poster}
+        poster = self.library / "TEST-101-poster.jpg"
+        poster.write_bytes(b"original")
+        p._scraper.scrape = MagicMock(return_value=p._scrape_and_translate.return_value)
+        with patch("javorganizer.maintenance.generate_artwork_files", side_effect=art):
+            self.assertEqual([poster.name], audit("poster")["written"])
+        self.assertEqual(b"original", next(self.library.glob("*.jpg.*.bak")).read_bytes())
+        self.assertEqual(b"new", poster.read_bytes())
+        self.assertEqual(b"data", v.read_bytes())
+
+    def test_poster_limited_to_recorded_sibling(self):
+        from PIL import Image
+        import io
+        p = self.p
+        v = self.video("TEST-101.mp4", receipt=False)
+        p._add_history("本地整理","TEST-101","",str(v),str(v),[],"","成功",storage="local")
+        other = self.root / "other.jpg"
+        Image.new("RGB",(900,1350)).save(other)
+        poster = self.library / "TEST-101-poster.jpg"
+        poster.symlink_to(other)
+        self.assertEqual(204, p.api_poster(1).status_code)
+        poster.unlink()
+        other.rename(poster)
+        self.assertEqual(204, p.api_poster(99).status_code)
+        self.assertEqual((320,480), Image.open(io.BytesIO(p.api_poster(1).body)).size)
+
+    def test_probe_is_bounded_and_read_only(self):
+        self.assertIn("连接正常", self.p.api_check("qb")["result"])
+        self.qb.delete_torrents.assert_not_called()
+        with patch("javorganizer.console.requests.get") as get:
+            self.assertIn("未启用", self.p.api_check("https://invalid.example")["result"])
+            get.assert_not_called()
+            get.return_value.__enter__.return_value.status_code = 200
+            self.assertIn("HTTP 200", self.p.api_check("jav321")["result"])
+            self.assertFalse(get.call_args.kwargs["allow_redirects"])
 
     def test_upgrade_migrates_no_meta_once(self):
         w = self.p._watcher

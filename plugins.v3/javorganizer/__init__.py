@@ -37,7 +37,7 @@ except Exception:  # pragma: no cover
 
     NotificationType = None  # type: ignore
 
-from . import maintenance
+from . import console, maintenance
 from .artwork import (
     WATERMARK_FONTS,
     WATERMARK_STYLES,
@@ -106,7 +106,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "番号刮削助手"
     plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer.png"
-    plugin_version = "2.0.0"
+    plugin_version = "2.1.0"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -499,8 +499,34 @@ class JavOrganizer(_PluginBase):
     def get_command() -> List[Dict[str, Any]]:
         return []
 
+    @staticmethod
+    def get_render_mode():
+        if (Path(__file__).parent / "ui" / "remoteEntry.js").is_file():
+            return "vue", "ui"
+        return "vuetify", None
+
+    def api_overview(self):
+        return console.overview(self, _MAINT_LOCK.locked())
+
+    def api_feed(self, section: str = "issues", query: str = "", state: str = "",
+                 page: int = 1, limit: int = 12):
+        return console.feed(self, section, query, state, page, limit)
+
+    def api_poster(self, history_id: int):
+        return console.thumbnail(self, history_id)
+
+    def api_check(self, service: str):
+        return {"result": console.diagnose(self, service)}
+
     def get_api(self) -> List[Dict[str, Any]]:
         return [
+            *[{"path": "/" + key, "endpoint": endpoint, "methods": [method], "auth": "bear",
+               "summary": title, "description": title} for key, endpoint, method, title in (
+                ("overview", self.api_overview, "GET", "运行概览与任务进度"),
+                ("feed", self.api_feed, "GET", "分页查找待处理项与入库记录"),
+                ("poster", self.api_poster, "GET", "读取历史记录的本地海报缩略图"),
+                ("check", self.api_check, "POST", "按已保存配置检测服务"),
+            )],
             {
                 "path": "/maintenance",
                 "endpoint": self.api_maintenance,
@@ -789,7 +815,7 @@ class JavOrganizer(_PluginBase):
                         limit: int = 20, before: int = 0):
         if action == "status":
             return maintenance.dashboard(self)
-        if not self._enabled or action not in ("preview", "audit", "repair", "translate", "retry", "review"):
+        if not self._enabled or action not in ("preview", "audit", "repair", "translate", "retry", "review", "rescrape", "subtitle", "poster"):
             return {"success": False, "message": "插件未启用或操作无效"}
         store = self._mteam_store
         def save(data):
@@ -800,8 +826,10 @@ class JavOrganizer(_PluginBase):
         try:
             before = max(0, int(before))
             selected = list(dict.fromkeys(int(x) for x in re.split(r"[,，\s]+", ids.strip()) if x))
-            if len(selected) > 50 or (not selected and action in ("retry", "review", "repair", "translate")):
+            if len(selected) > 50 or (not selected and action not in ("preview", "audit")):
                 raise ValueError("请选择 1 至 50 个编号")
+            if action in ("rescrape", "poster") and len(selected) != 1:
+                raise ValueError("每次只能重刮或更换一部影片")
             if action == "preview" and not paths.strip():
                 raise ValueError("请先填写手动整理路径")
             number = number.strip().upper()
@@ -830,8 +858,12 @@ class JavOrganizer(_PluginBase):
                 elif action == "preview":
                     save(maintenance.preview(self, _U115_LOCK, paths))
                 else:
-                    save(maintenance.audit(self, _U115_LOCK, action, selected,
-                                           len(selected) or max(1, min(50, limit)), before if not selected else 0))
+                    result = maintenance.audit(self, _U115_LOCK, action, selected,
+                                               len(selected) or max(1, min(50, limit)), before if not selected else 0)
+                    console.remember(self, result)
+                    if selected and len(result["items"]) < len(selected):
+                        result["message"] = "部分历史记录已失效或有更新版本，请使用最新入库记录"
+                    save(result)
             except Exception as exc:
                 save({"error": f"维护任务未完成 ({type(exc).__name__})"})
             finally:
@@ -863,6 +895,8 @@ class JavOrganizer(_PluginBase):
             )
             if "storage" not in {r[1] for r in conn.execute("PRAGMA table_info(organize_history)")}:
                 conn.execute("ALTER TABLE organize_history ADD COLUMN storage TEXT DEFAULT ''")
+            conn.execute("""CREATE TABLE IF NOT EXISTS library_checks (
+                history_id INTEGER PRIMARY KEY, payload TEXT NOT NULL, missing INTEGER NOT NULL, checked_at INTEGER NOT NULL)""")
             conn.execute("CREATE INDEX IF NOT EXISTS history_dest ON organize_history(dest_path,status)")
             conn.commit()
 
