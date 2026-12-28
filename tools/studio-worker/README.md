@@ -1,4 +1,16 @@
-# 精翻字幕助手 2.0 的配套服务
+# 精翻字幕助手 2.1 的配套服务
+
+## 使用配套 Mac 安装盘
+
+适用于另行获得精翻字幕引擎 2.1 安装盘的用户。插件仓库只包含插件和升级源码。推荐使用官方 MoviePilot v3.3.10 容器、Apple 芯片 Mac 和同一可信局域网。在 MoviePilot 连接 Emby 并授权 115 开放平台。支持 Emby 的 STRM 影片及其在 115 的对应目录。
+
+1. 在 Mac 上将引擎拷贝到应用程序，打开后选择群晖可达的地址。首次安全检查可能需要几分钟。保持 Mac 唤醒。
+2. 管理员打开插件设置，点击「准备网盘组件」。需要联网访问 Python 软件源。插件通过 uv 在专用目录安装依赖，已有可用环境会继续使用。
+3. 引擎就绪后复制配对码，十分钟内在「制作引擎」中粘贴并配对。使用 HTTPS 访问 MoviePilot 或通过可信内网连接。配对仅需一次，Mac 地址变化时重新配对。勿将 18081 端口开放到公网。
+4. 检查「片库交付」的三个根目录。默认关闭回传。启用前请配置 MoviePilot 片库挂载、OneStrm 快速扫描 Webhook 和同步范围。选择 Emby 账号、开启监听并保存。首次扫描仅登记旧收藏。
+5. 旧版协议 2 的配对文件和地址保持有效，已有用户无需重新配对。
+
+## 手动维护已有 Studio 服务
 
 本目录用于升级已经具备 Studio 3.0.0 本机运行环境的 Apple Silicon Mac。仅有源码不能独立推理。模型权重、推理库、个人字典、账号授权和配对密钥均需另行准备。插件与 Worker 一起升级，旧版客户端和旧 Worker 使用不同协议。
 
@@ -22,7 +34,7 @@
   root=/config/embysubrefiner-v2
   mkdir -p "$root/private"
   uv venv --python "$(command -v python)" "$root/runtime"
-  uv pip install --python "$root/runtime/bin/python" p115client==0.0.9.8.6 p115oss==0.1.2 requests==2.34.2 pillow==13.0.0
+  uv pip install --python "$root/runtime/bin/python" p115client==0.0.9.8.6 p115oss==0.1.2 requests==2.34.2 pillow==13.0.0 python-concurrenttools==0.2.2 python-download==0.0.4.1
   ```
 - 将配对文件放到 `private/worker.key`。需要回传时在 `private/onestrm.url` 保存现有快速扫描 Webhook 地址，含 token、不预填目录。两个文件仅供运行用户读取。Emby 与 115 开放平台使用 MoviePilot 的授权。可将本机 Studio 的 `terms.json`、`dict_pack.db` 放在 `dictionary/`。
 - 在插件设置选择 Emby 服务和账号、原声语言、Worker 地址与目录映射。首次扫描只登记已有收藏。制作旧片时可从当前收藏手动入队。任务配置保存在入队时，变更交付范围会暂停旧任务。

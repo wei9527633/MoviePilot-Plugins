@@ -9,7 +9,7 @@ export async function get(id){
 }
 function create(Vue){
  const {ref,reactive,computed,onMounted,onUnmounted,h,watch}=Vue
- const Style=()=>h('style',null,".sf2{--ink:rgb(var(--v-theme-on-surface,30,43,63));--bg:rgb(var(--v-theme-surface,255,255,255));--fade:rgba(var(--v-theme-on-surface,30,43,63),.65);--line:rgba(var(--v-theme-on-surface,30,43,63),.13);--soft:rgba(39,163,143,.09);--accent:#158d80;display:flex;flex-direction:column;max-height:88vh;max-height:88dvh;overflow:hidden;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.55;container-type:inline-size;text-align:left}\n.sf2 *{box-sizing:border-box;min-width:0}\n.sf2 :is(header,.sf-brand,.sf-btns,.sf-line,article,nav,footer,.sf-signals,.sf-live,.sf-steps){display:flex;align-items:center;gap:12px}\n.sf2 header,.sf2 footer{padding:16px 24px;border-bottom:1px solid var(--line);justify-content:space-between;flex:none}\n.sf2 .sf-brand{font-weight:700;font-size:19px;letter-spacing:.4px}\n.sf2 .sf-brand i{display:block;background:var(--accent);width:4px;height:29px;box-shadow:-7px 5px #52b7a2,7px -5px #65c7b7;border-radius:8px;margin:0 9px;flex:none}\n.sf2 .sf-brand small{display:block;margin-top:1px;font-weight:500;font-size:11px}\n.sf2 :is(small,p,details){font-size:13px;color:var(--fade);overflow-wrap:anywhere}\n.sf2 p{margin:4px 0}.sf2 summary{cursor:pointer}\n.sf2 main{overflow:auto;padding:12px 24px 20px;overscroll-behavior:contain;background:var(--bg)}\n.sf2 button,.sf2 input:not([type=checkbox]),.sf2 select{border:1px solid var(--line);border-radius:9px;color:var(--ink);font:inherit;background:var(--bg);padding:8px 12px;line-height:1.4}\n.sf2 button{cursor:pointer;font-size:13px;font-weight:600;white-space:nowrap;transition:background .15s}\n.sf2 button:hover:not(:disabled){background:var(--soft);color:var(--ink);border-color:var(--accent)}\n.sf2 :focus-visible{outline:2px solid #38b5a9;outline-offset:2px}\n.sf2 button:disabled{opacity:.5;cursor:default}\n.sf2 button.prime{background:#097b70;color:white;border-color:transparent}\n.sf2 button.quit{font:24px/1 system-ui;border:none;padding:4px 8px}\n.sf2 .sf-btns{gap:7px;flex-wrap:wrap;flex:none}\n.sf2 .sf-signals{padding:4px 0 14px;gap:18px;font-size:13px;flex-wrap:wrap}\n.sf2 .sf-signals small{margin-left:auto}\n.sf2 .sf-signals span:before{display:inline-block;content:\"\";width:8px;height:8px;border-radius:50%;background:#e39b46;margin-right:7px}\n.sf2 .sf-signals span.on:before{background:#22b092}\n.sf2 .sf-live{background:linear-gradient(105deg,#122739,#124852);color:#fff;padding:20px 22px;border-radius:17px;gap:22px;min-height:130px}\n.sf2 .sf-live :is(p,small){color:#c4d9df}.sf2 .sf-live b{font-size:18px;letter-spacing:.35px}.sf2 .sf-live strong{font-size:25px;color:#72e6c7}\n.sf2 .sf-live svg{width:195px;margin-left:auto;color:#68d9c3;opacity:.86;flex:none}\n.sf2 .sf-info{flex:1;overflow-wrap:anywhere}\n.sf2 .sf-line{justify-content:space-between}\n.sf2 .sf-steps{justify-content:space-between;color:#afc8d2;font-size:12px}.sf2 .hot{color:#75edd3}\n.sf2 progress{display:block;appearance:none;width:100%;height:6px;border-radius:8px;border:none;overflow:hidden;margin:12px 0;accent-color:#36c6ab}\n.sf2 progress::-webkit-progress-bar{background:#789fab38}.sf2 progress::-webkit-progress-value{background:#35c4a1}\n.sf2 .sf-cover{width:112px;aspect-ratio:16/10;border-radius:10px;overflow:hidden;display:grid;place-items:center;background:linear-gradient(145deg,#203241,#28615d);color:#fff;flex:none;font-size:11px;font-weight:bold}\n.sf2 .sf-cover img{height:100%;width:100%;object-fit:cover;object-position:50% 32%;display:block}\n.sf2 .sf-live .sf-cover{width:200px}\n.sf2 nav{gap:5px;border-bottom:1px solid var(--line);padding:16px 0 12px;flex-wrap:wrap}\n.sf2 nav button{border-color:transparent}\n.sf2 nav button.picked,.sf2 em,.sf2 .sf-tip{background:var(--soft);color:var(--ink)}\n.sf2 nav button.picked{box-shadow:inset 0 -2px var(--accent)}\n.sf2 nav input{margin-left:auto;width:190px}\n.sf2 article{padding:14px 0;gap:17px;border-bottom:1px solid var(--line)}\n.sf2 article .sf-line{justify-content:flex-start;flex-wrap:wrap;gap:4px 10px}\n.sf2 article b{font-size:15px}\n.sf2 em{border-radius:5px;font-size:11px;font-style:normal;padding:2px 7px;display:inline-block}\n.sf2 .warn,.sf2 .sf-alert{background:rgba(234,155,52,.16);color:var(--ink)}\n.sf2 .sf-tip,.sf2 .sf-alert{padding:10px 14px;border-radius:9px;margin:8px 0}\n.sf2 .sf-none{padding:44px;text-align:center;color:var(--fade)}\n.sf2 footer{border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end;gap:18px;font-size:13px}\n.sf2 .sf-cue,.sf2 .sf-form{display:grid;grid-template-columns:1fr 1fr;gap:20px;padding:18px 0}\n.sf2 .sf-cue{grid-template-columns:165px 1fr;gap:8px;border-bottom:1px solid var(--line)}\n.sf2 .sf-cue input,.sf2 .sf-form :is(input:not([type=checkbox]),select){width:100%;margin-top:6px}\n.sf2 .sf-form .wide{grid-column:1/-1}\n.sf2 .sf-form label{font-weight:500;align-self:center}\n.sf2 .sf-form input[type=checkbox]{width:18px;height:18px;vertical-align:middle;appearance:auto;accent-color:var(--accent);margin-right:8px}\n.sf2 .sf-form select{appearance:auto}\n.sf2 .sf-form .sf-btns label{border:1px solid var(--line);border-radius:9px;padding:7px 10px}\n@container(max-width:640px){\n.sf2 header,.sf2 main,.sf2 footer{padding:12px}\n.sf2 .sf-brand{font-size:16px}.sf2 .sf-brand i{display:none}.sf2 .sf-btns{gap:4px}\n.sf2 button{padding:7px 9px}.sf2 .sf-live{padding:14px;gap:12px;flex-wrap:wrap}.sf2 .sf-live .sf-cover{width:96px}.sf2 .sf-live svg{display:none}\n.sf2 .sf-live .sf-info{min-width:190px}.sf2 .sf-steps{gap:3px;font-size:11px}.sf2 .sf-line{gap:4px}\n.sf2 .sf-live b{font-size:15px}.sf2 .sf-live strong{font-size:18px}.sf2 .sf-signals{gap:6px 12px}\n.sf2 .sf-signals small{margin:0}.sf2 nav{gap:3px}.sf2 nav input{width:100%;margin-top:6px}\n.sf2 article{gap:10px;flex-wrap:wrap}.sf2 article .sf-info{min-width:125px}.sf2 .sf-cover{width:79px}.sf2 article .sf-btns{margin-left:auto}\n.sf2 .sf-form,.sf2 .sf-cue{grid-template-columns:1fr;gap:11px}\n}\n")
+ const Style=()=>h('style',null,".sf2{--ink:rgb(var(--v-theme-on-surface,30,43,63));--bg:rgb(var(--v-theme-surface,255,255,255));--fade:rgba(var(--v-theme-on-surface,30,43,63),.65);--line:rgba(var(--v-theme-on-surface,30,43,63),.13);--soft:rgba(39,163,143,.09);--accent:#158d80;display:flex;flex-direction:column;max-height:88vh;max-height:88dvh;overflow:hidden;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.55;container-type:inline-size;text-align:left}\n.sf2 *{box-sizing:border-box;min-width:0}\n.sf2 :is(header,.sf-brand,.sf-btns,.sf-line,article,nav,footer,.sf-signals,.sf-live,.sf-steps){display:flex;align-items:center;gap:12px}\n.sf2 header,.sf2 footer{padding:16px 24px;border-bottom:1px solid var(--line);justify-content:space-between;flex:none}\n.sf2 .sf-brand{font-weight:700;font-size:19px;letter-spacing:.4px}\n.sf2 .sf-brand i{display:block;background:var(--accent);width:4px;height:29px;box-shadow:-7px 5px #52b7a2,7px -5px #65c7b7;border-radius:8px;margin:0 9px;flex:none}\n.sf2 .sf-brand small{display:block;margin-top:1px;font-weight:500;font-size:11px}\n.sf2 :is(small,p,details){font-size:13px;color:var(--fade);overflow-wrap:anywhere}\n.sf2 p{margin:4px 0}.sf2 summary{cursor:pointer}\n.sf2 main{overflow:auto;padding:12px 24px 20px;overscroll-behavior:contain;background:var(--bg)}\n.sf2 button,.sf2 input:not([type=checkbox]),.sf2 select{border:1px solid var(--line);border-radius:9px;color:var(--ink);font:inherit;background:var(--bg);padding:8px 12px;line-height:1.4}\n.sf2 button{cursor:pointer;font-size:13px;font-weight:600;white-space:nowrap;transition:background .15s}\n.sf2 button:hover:not(:disabled){background:var(--soft);color:var(--ink);border-color:var(--accent)}\n.sf2 :focus-visible{outline:2px solid #38b5a9;outline-offset:2px}\n.sf2 button:disabled{opacity:.5;cursor:default}\n.sf2 button.prime{background:#097b70;color:white;border-color:transparent}\n.sf2 button.quit{font:24px/1 system-ui;border:none;padding:4px 8px}\n.sf2 .sf-btns{gap:7px;flex-wrap:wrap;flex:none}\n.sf2 .sf-signals{padding:4px 0 14px;gap:18px;font-size:13px;flex-wrap:wrap}\n.sf2 .sf-signals small{margin-left:auto}\n.sf2 .sf-signals span:before{display:inline-block;content:\"\";width:8px;height:8px;border-radius:50%;background:#e39b46;margin-right:7px}\n.sf2 .sf-signals span.on:before{background:#22b092}\n.sf2 .sf-live{background:linear-gradient(105deg,#122739,#124852);color:#fff;padding:20px 22px;border-radius:17px;gap:22px;min-height:130px}\n.sf2 .sf-live :is(p,small){color:#c4d9df}.sf2 .sf-live b{font-size:18px;letter-spacing:.35px}.sf2 .sf-live strong{font-size:25px;color:#72e6c7}\n.sf2 .sf-live svg{width:195px;margin-left:auto;color:#68d9c3;opacity:.86;flex:none}\n.sf2 .sf-info{flex:1;overflow-wrap:anywhere}\n.sf2 .sf-line{justify-content:space-between}\n.sf2 .sf-steps{justify-content:space-between;color:#afc8d2;font-size:12px}.sf2 .hot{color:#75edd3}\n.sf2 progress{display:block;appearance:none;width:100%;height:6px;border-radius:8px;border:none;overflow:hidden;margin:12px 0;accent-color:#36c6ab}\n.sf2 progress::-webkit-progress-bar{background:#789fab38}.sf2 progress::-webkit-progress-value{background:#35c4a1}\n.sf2 .sf-cover{width:112px;aspect-ratio:16/10;border-radius:10px;overflow:hidden;display:grid;place-items:center;background:linear-gradient(145deg,#203241,#28615d);color:#fff;flex:none;font-size:11px;font-weight:bold}\n.sf2 .sf-cover img{height:100%;width:100%;object-fit:cover;object-position:50% 32%;display:block}\n.sf2 .sf-live .sf-cover{width:200px}\n.sf2 nav{gap:5px;border-bottom:1px solid var(--line);padding:16px 0 12px;flex-wrap:wrap}\n.sf2 nav button{border-color:transparent}\n.sf2 nav button.picked,.sf2 em,.sf2 .sf-tip{background:var(--soft);color:var(--ink)}\n.sf2 nav button.picked{box-shadow:inset 0 -2px var(--accent)}\n.sf2 nav input{margin-left:auto;width:190px}\n.sf2 article{padding:14px 0;gap:17px;border-bottom:1px solid var(--line)}\n.sf2 article .sf-line{justify-content:flex-start;flex-wrap:wrap;gap:4px 10px}\n.sf2 article b{font-size:15px}\n.sf2 em{border-radius:5px;font-size:11px;font-style:normal;padding:2px 7px;display:inline-block}\n.sf2 .warn,.sf2 .sf-alert{background:rgba(234,155,52,.16);color:var(--ink)}\n.sf2 .sf-tip,.sf2 .sf-alert{padding:10px 14px;border-radius:9px;margin:8px 0}\n.sf2 .sf-none{padding:44px;text-align:center;color:var(--fade)}\n.sf2 footer{border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end;gap:18px;font-size:13px}\n.sf2 .sf-cue,.sf2 .sf-form{display:grid;grid-template-columns:1fr 1fr;gap:20px;padding:18px 0}\n.sf2 .sf-cue{grid-template-columns:165px 1fr;gap:8px;border-bottom:1px solid var(--line)}\n.sf2 .sf-cue input,.sf2 .sf-form :is(input:not([type=checkbox]),select){width:100%;margin-top:6px}\n.sf2 .sf-form .wide{grid-column:1/-1}\n.sf2 .sf-form label{font-weight:500;align-self:center}\n.sf2 .sf-form input[type=checkbox]{width:18px;height:18px;vertical-align:middle;appearance:auto;accent-color:var(--accent);margin-right:8px}\n.sf2 .sf-form select{appearance:auto}\n.sf2 .sf-form .sf-btns label{border:1px solid var(--line);border-radius:9px;padding:7px 10px}\n@container(max-width:640px){\n.sf2 header,.sf2 main,.sf2 footer{padding:12px}\n.sf2 .sf-brand{font-size:16px}.sf2 .sf-brand i{display:none}.sf2 .sf-btns{gap:4px}\n.sf2 button{padding:7px 9px}.sf2 .sf-live{padding:14px;gap:12px;flex-wrap:wrap}.sf2 .sf-live .sf-cover{width:96px}.sf2 .sf-live svg{display:none}\n.sf2 .sf-live .sf-info{min-width:190px}.sf2 .sf-steps{gap:3px;font-size:11px}.sf2 .sf-line{gap:4px}\n.sf2 .sf-live b{font-size:15px}.sf2 .sf-live strong{font-size:18px}.sf2 .sf-signals{gap:6px 12px}\n.sf2 .sf-signals small{margin:0}.sf2 nav{gap:3px}.sf2 nav input{width:100%;margin-top:6px}\n.sf2 article{gap:10px;flex-wrap:wrap}.sf2 article .sf-info{min-width:125px}.sf2 .sf-cover{width:79px}.sf2 article .sf-btns{margin-left:auto}\n.sf2 .sf-form,.sf2 .sf-cue{grid-template-columns:1fr;gap:11px}\n}\n\n.sf2 .sf-setup,.sf2 .sf-connect{display:flex;gap:12px;justify-content:space-between;align-items:center;flex-wrap:wrap}\n.sf2 .sf-setup small{display:block;font-size:12px;margin-top:4px}\n.sf2 .sf-connect{align-items:flex-end}\n.sf2 .sf-connect label{flex:1 1 215px;min-width:0}\n.sf2 .sf-form>*{min-width:0}\n.sf2 footer span{min-width:0;overflow-wrap:anywhere}\n.sf2 footer button{flex:none}\n")
  const props=['api','pluginId','initialConfig','show_switch'],emits=['layout','switch','close','save']
  const root='plugin/EmbySubRefiner/'
  const unwrap=x=>x?.success===true && 'data' in x?x.data:x
@@ -48,7 +48,7 @@ return function render(_ctx, _cache) {
         _createElementVNode("i"),
         _createElementVNode("span", null, [
           _createTextVNode(_toDisplayString(_ctx.sheet?'双语校对':'精翻字幕助手'), 1 /* TEXT */),
-          _createElementVNode("small", null, _toDisplayString(_ctx.sheet?_ctx.sheet.title:'MoviePilot　/　2.0'), 1 /* TEXT */)
+          _createElementVNode("small", null, _toDisplayString(_ctx.sheet?_ctx.sheet.title:'MoviePilot　/　2.1'), 1 /* TEXT */)
         ])
       ]),
       _createElementVNode("div", { class: "sf-btns" }, [
@@ -439,7 +439,7 @@ return function render(_ctx, _cache) {
         _createElementVNode("i"),
         _createElementVNode("span", null, [
           _createTextVNode("精翻设置"),
-          _createElementVNode("small", null, "精翻字幕助手　/　2.0")
+          _createElementVNode("small", null, "精翻字幕助手　/　2.1")
         ])
       ]),
       _createElementVNode("div", { class: "sf-btns" }, [
@@ -464,6 +464,30 @@ return function render(_ctx, _cache) {
             onClick: $event => (_ctx.tab=i)
           }, _toDisplayString(title), 11 /* TEXT, CLASS, PROPS */, ["onClick"])
         }), 64 /* STABLE_FRAGMENT */))
+      ]),
+      _createElementVNode("div", {
+        class: "sf-tip sf-setup",
+        role: "status"
+      }, [
+        _createElementVNode("div", null, [
+          _createElementVNode("b", null, _toDisplayString(_ctx.runtimeLabel), 1 /* TEXT */),
+          (_ctx.env.runtime && _ctx.env.runtime!=='working')
+            ? (_openBlock(), _createElementBlock("small", { key: 0 }, "115 " + _toDisplayString(_ctx.env.cloud?'已授权':'待授权') + "　·　FFmpeg " + _toDisplayString(_ctx.env.ffmpeg?'就绪':'未找到'), 1 /* TEXT */))
+            : _createCommentVNode("v-if", true)
+        ]),
+        (_ctx.env.runtime!=='ready' && _ctx.env.runtime!=='working')
+          ? (_openBlock(), _createElementBlock("button", {
+              key: 0,
+              onClick: $event => (_ctx.configure('prepare')),
+              disabled: _ctx.connecting
+            }, _toDisplayString(_ctx.env.runtime==='failed'?'重试安装':'准备网盘组件'), 9 /* TEXT, PROPS */, ["onClick", "disabled"]))
+          : (_ctx.env.runtime==='ready')
+            ? (_openBlock(), _createElementBlock("button", {
+                key: 1,
+                disabled: _ctx.connecting,
+                onClick: $event => (_ctx.configure('check'))
+              }, "重新检查", 8 /* PROPS */, ["disabled", "onClick"]))
+            : _createCommentVNode("v-if", true)
       ]),
       (_ctx.tab===0)
         ? (_openBlock(), _createElementBlock("div", {
@@ -555,6 +579,31 @@ return function render(_ctx, _cache) {
             key: 1,
             class: "sf-form"
           }, [
+            _createElementVNode("div", { class: "wide sf-connect" }, [
+              _createElementVNode("label", null, [
+                _createTextVNode("Mac 配对码"),
+                _withDirectives(_createElementVNode("input", {
+                  "onUpdate:modelValue": $event => ((_ctx.ticket) = $event),
+                  type: "password",
+                  autocomplete: "new-password",
+                  maxlength: "220",
+                  placeholder: "在精翻字幕引擎中复制，10 分钟内有效"
+                }, null, 8 /* PROPS */, ["onUpdate:modelValue"]), [
+                  [
+                    _vModelText,
+                    _ctx.ticket,
+                    void 0,
+                    { trim: true }
+                  ]
+                ])
+              ]),
+              _createElementVNode("button", {
+                class: "prime",
+                onClick: $event => (_ctx.configure('pair')),
+                disabled: _ctx.connecting||!_ctx.ticket
+              }, "配对 Mac", 8 /* PROPS */, ["onClick", "disabled"])
+            ]),
+            _createElementVNode("p", { class: "wide" }, "配对后自动填写地址，记得保存设置。已有 Worker 可沿用原地址，无需重新配对。"),
             _createElementVNode("label", null, [
               _createTextVNode("Mac Worker 地址"),
               _withDirectives(_createElementVNode("input", {
@@ -742,6 +791,34 @@ return function render(_ctx, _cache) {
               ]),
               _createTextVNode("更新图片角标和 NFO")
             ]),
+            (_ctx.model.upload)
+              ? (_openBlock(), _createElementBlock("div", {
+                  key: 0,
+                  class: "wide sf-connect"
+                }, [
+                  _createElementVNode("label", null, [
+                    _createTextVNode("OneStrm 快速扫描地址"),
+                    _withDirectives(_createElementVNode("input", {
+                      type: "password",
+                      autocomplete: "new-password",
+                      maxlength: "2048",
+                      "onUpdate:modelValue": $event => ((_ctx.hook) = $event),
+                      placeholder: _ctx.env.hook?'已保存，留空保持不变':'填写含 token 的地址，不含扫描目录'
+                    }, null, 8 /* PROPS */, ["onUpdate:modelValue", "placeholder"]), [
+                      [
+                        _vModelText,
+                        _ctx.hook,
+                        void 0,
+                        { trim: true }
+                      ]
+                    ])
+                  ]),
+                  _createElementVNode("button", {
+                    onClick: $event => (_ctx.configure('hook')),
+                    disabled: _ctx.connecting||!_ctx.hook
+                  }, "保存地址", 8 /* PROPS */, ["onClick", "disabled"])
+                ]))
+              : _createCommentVNode("v-if", true),
             _createElementVNode("label", null, [
               _createTextVNode("上传间隔（秒）"),
               _withDirectives(_createElementVNode("input", {
@@ -807,7 +884,7 @@ return function render(_ctx, _cache) {
         : _createCommentVNode("v-if", true),
       _createElementVNode("button", {
         class: "prime",
-        disabled: _ctx.loading,
+        disabled: _ctx.loading||_ctx.connecting,
         onClick: _ctx.save
       }, "保存设置", 8 /* PROPS */, ["disabled", "onClick"])
     ])
@@ -815,6 +892,36 @@ return function render(_ctx, _cache) {
 }})(),setup(p,{emit}){
   emit('layout',{maxWidth:'57rem'})
   const model=reactive({...p.initialConfig}),servers=ref([]),users=ref([]),error=ref(''),loading=ref(false),tab=ref(0)
+  const env=ref({runtime:'working'}),ticket=ref(''),hook=ref(''),connecting=ref(false)
+  const runtimeLabel=computed(()=>({
+   working:'正在检查或安装网盘组件…',ready:'网盘组件已就绪',missing:'首次使用请准备网盘组件',
+   failed:'安装失败，请检查软件源、磁盘和 Python 版本',no_uv:'缺少 uv，请更新官方 MoviePilot 容器'
+  })[env.value.runtime]||'未能检测环境')
+  let timer,closed=false
+  onUnmounted(()=>{closed=true;clearTimeout(timer)})
+  async function configure(action){
+   if(connecting.value)return
+   const value=action==='pair'?ticket.value:action==='hook'?hook.value:''
+   if(value&&(action==='pair'?model.worker_url:env.value.hook)&&!confirm('立即更新已保存的连接？'))return
+   connecting.value=true
+   clearTimeout(timer)
+   error.value=''
+   try{
+    const r=unwrap(await p.api.post(root+'setup',{action,value},{feedback:'silent'}))
+    if(!r||r.success===false)throw Error()
+    if(r.error){error.value=r.error;return}
+    if(action==='pair'&&r.paired){model.worker_url=r.paired;ticket.value=''}
+    if(action==='hook'&&r.hook)hook.value=''
+    env.value={...env.value,...r}
+    if(!model.worker_url&&r.paired)model.worker_url=r.paired
+    if(r.message)error.value=r.message
+    if(r.runtime==='ready')await load(false)
+   }catch{error.value='请使用管理员账号检查插件连接。';if(!value)env.value.runtime='unknown'}
+   finally{
+    connecting.value=false
+    if(!closed&&env.value.runtime==='working')timer=setTimeout(()=>configure('check'),2500)
+   }
+  }
   async function load(reset){
    loading.value=true;error.value=''
    if(reset)model.users=[]
@@ -830,15 +937,18 @@ return function render(_ctx, _cache) {
     const r=unwrap(await p.api.get('plugin/form/'+p.pluginId))
     Object.assign(model,{...r.model,...p.initialConfig})
     if(!Array.isArray(model.users))model.users=[]
-    await load(false)
+    await configure('check')
    }catch{error.value='未读到设置，请重试。'}
   })
   function save(){
+    if(ticket.value||hook.value){error.value='请先配对 Mac 或保存地址，也可清空未提交的输入框。';return}
+    if(model.enabled&&env.value.runtime!=='ready'){error.value='请先准备网盘组件。';return}
+    if(model.upload&&!env.value.hook){error.value='请在片库交付中保存 OneStrm 快速扫描地址。';return}
     if(model.enabled&&(!model.worker_url||!model.users?.length||model.users.some(id=>!users.value.some(u=>u.id===id)))){error.value='请填写引擎地址并选择可用的 Emby 账号。';return}
     if(model.cleanupOld&&model.upload&&model.moveTo&&!confirm('确认在新字幕校验后清除本次旧字幕，并在全部文件核验后清理群晖旧目录？'))return
     emit('save',JSON.parse(JSON.stringify(model)))
   }
-  return {model,servers,users,error,loading,load,tab,save}
+  return {model,servers,users,error,loading,load,tab,save,env,runtimeLabel,ticket,hook,connecting,configure}
  }}
  return {Page,Config}
 }

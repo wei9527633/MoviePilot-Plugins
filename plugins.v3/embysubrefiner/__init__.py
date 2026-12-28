@@ -13,7 +13,7 @@ class EmbySubRefiner(_PluginBase):
     plugin_name = "精翻字幕助手"
     plugin_desc = "收藏影片自动制作中文字幕，支持双语校对、115 直连与 OneStrm 交付。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/embysubrefiner-v2.png"
-    plugin_version = "2.0.2"
+    plugin_version = "2.1.0"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "embysubrefiner_"
@@ -350,17 +350,64 @@ class EmbySubRefiner(_PluginBase):
             st.atomic(folder / "draft.srt", text)
         return dict(message="草稿已保存，片库字幕保持原样")
 
+    def setup(self, body: dict):
+        from . import companion
+        from .connectors import onestrm
+
+        op = body.get("action")
+        try:
+            if op in ("check", "prepare"):
+                result = companion.status(st.HOME, op == "prepare")
+                if result["runtime"] != "working":
+                    result["cloud"] = False
+                    with contextlib.suppress(Exception):
+                        result["cloud"] = bool(self.token())
+                return result
+            if op not in ("hook", "pair") or not isinstance(body.get("value"), str):
+                return dict(error="请输入有效内容。")
+            with st.exclusive(st.HOME / "pipeline.lock") as ok:
+                if not ok or any(j["step"] in st.STEPS for j in self.store.all()):
+                    return dict(error="请先完成或取消队列中的任务，再更换连接。")
+                value = body["value"].strip()
+                if op == "pair":
+                    url = companion.pair(st.HOME, value)
+                    self.last_worker = 0
+                    return dict(
+                        paired=url, message="配对成功，请保存设置以使用该 Mac。"
+                    )
+                try:
+                    onestrm.endpoint(value)
+                    if len(value) > 2048 or any(ord(c) < 32 for c in value):
+                        raise ValueError()
+                except Exception:
+                    return dict(
+                        error="请输入含 token 的 OneStrm 快速扫描地址，不要填写目录。"
+                    )
+                companion.secret(st.HOME, "onestrm.url", value)
+                return dict(hook=True, message="已保存 OneStrm 地址。")
+        except companion.SetupError as exc:
+            return dict(error=str(exc))
+        except Exception:
+            return dict(error="连接失败，请检查局域网、防火墙及插件数据目录权限。")
+
     def get_api(self):
+        from fastapi import Depends
+        from app.api.dependencies.auth import get_current_active_superuser
+
         return [
             dict(
                 path="/" + name,
                 endpoint=func,
                 methods=[method],
                 auth="bear",
+                dependencies=[Depends(get_current_active_superuser)]
+                if name == "setup"
+                else [],
                 summary=title,
                 description=title,
             )
             for name, func, method, title in (
+                ("setup", self.setup, "POST", "配对 Mac 与初始化网盘组件"),
                 ("overview", self.overview, "GET", "进度、队列与历史"),
                 ("accounts", self.accounts, "GET", "Emby 账号"),
                 ("picture", self.picture, "GET", "任务缩略图"),

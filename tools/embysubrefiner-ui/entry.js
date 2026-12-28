@@ -109,6 +109,36 @@ function create(Vue){
  const Config={props,emits,components:{Style},render:/*Config*/,setup(p,{emit}){
   emit('layout',{maxWidth:'57rem'})
   const model=reactive({...p.initialConfig}),servers=ref([]),users=ref([]),error=ref(''),loading=ref(false),tab=ref(0)
+  const env=ref({runtime:'working'}),ticket=ref(''),hook=ref(''),connecting=ref(false)
+  const runtimeLabel=computed(()=>({
+   working:'正在检查或安装网盘组件…',ready:'网盘组件已就绪',missing:'首次使用请准备网盘组件',
+   failed:'安装失败，请检查软件源、磁盘和 Python 版本',no_uv:'缺少 uv，请更新官方 MoviePilot 容器'
+  })[env.value.runtime]||'未能检测环境')
+  let timer,closed=false
+  onUnmounted(()=>{closed=true;clearTimeout(timer)})
+  async function configure(action){
+   if(connecting.value)return
+   const value=action==='pair'?ticket.value:action==='hook'?hook.value:''
+   if(value&&(action==='pair'?model.worker_url:env.value.hook)&&!confirm('立即更新已保存的连接？'))return
+   connecting.value=true
+   clearTimeout(timer)
+   error.value=''
+   try{
+    const r=unwrap(await p.api.post(root+'setup',{action,value},{feedback:'silent'}))
+    if(!r||r.success===false)throw Error()
+    if(r.error){error.value=r.error;return}
+    if(action==='pair'&&r.paired){model.worker_url=r.paired;ticket.value=''}
+    if(action==='hook'&&r.hook)hook.value=''
+    env.value={...env.value,...r}
+    if(!model.worker_url&&r.paired)model.worker_url=r.paired
+    if(r.message)error.value=r.message
+    if(r.runtime==='ready')await load(false)
+   }catch{error.value='请使用管理员账号检查插件连接。';if(!value)env.value.runtime='unknown'}
+   finally{
+    connecting.value=false
+    if(!closed&&env.value.runtime==='working')timer=setTimeout(()=>configure('check'),2500)
+   }
+  }
   async function load(reset){
    loading.value=true;error.value=''
    if(reset)model.users=[]
@@ -124,15 +154,18 @@ function create(Vue){
     const r=unwrap(await p.api.get('plugin/form/'+p.pluginId))
     Object.assign(model,{...r.model,...p.initialConfig})
     if(!Array.isArray(model.users))model.users=[]
-    await load(false)
+    await configure('check')
    }catch{error.value='未读到设置，请重试。'}
   })
   function save(){
+    if(ticket.value||hook.value){error.value='请先配对 Mac 或保存地址，也可清空未提交的输入框。';return}
+    if(model.enabled&&env.value.runtime!=='ready'){error.value='请先准备网盘组件。';return}
+    if(model.upload&&!env.value.hook){error.value='请在片库交付中保存 OneStrm 快速扫描地址。';return}
     if(model.enabled&&(!model.worker_url||!model.users?.length||model.users.some(id=>!users.value.some(u=>u.id===id)))){error.value='请填写引擎地址并选择可用的 Emby 账号。';return}
     if(model.cleanupOld&&model.upload&&model.moveTo&&!confirm('确认在新字幕校验后清除本次旧字幕，并在全部文件核验后清理群晖旧目录？'))return
     emit('save',JSON.parse(JSON.stringify(model)))
   }
-  return {model,servers,users,error,loading,load,tab,save}
+  return {model,servers,users,error,loading,load,tab,save,env,runtimeLabel,ticket,hook,connecting,configure}
  }}
  return {Page,Config}
 }

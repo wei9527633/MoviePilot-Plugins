@@ -62,3 +62,11 @@
 .sf2 article{gap:10px;flex-wrap:wrap}.sf2 article .sf-info{min-width:125px}.sf2 .sf-cover{width:79px}.sf2 article .sf-btns{margin-left:auto}
 .sf2 .sf-form,.sf2 .sf-cue{grid-template-columns:1fr;gap:11px}
 }
+
+.sf2 .sf-setup,.sf2 .sf-connect{display:flex;gap:12px;justify-content:space-between;align-items:center;flex-wrap:wrap}
+.sf2 .sf-setup small{display:block;font-size:12px;margin-top:4px}
+.sf2 .sf-connect{align-items:flex-end}
+.sf2 .sf-connect label{flex:1 1 215px;min-width:0}
+.sf2 .sf-form>*{min-width:0}
+.sf2 footer span{min-width:0;overflow-wrap:anywhere}
+.sf2 footer button{flex:none}

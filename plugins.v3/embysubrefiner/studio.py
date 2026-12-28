@@ -381,18 +381,31 @@ class Client:
                 private = u.hostname == "localhost" or u.hostname.endswith(".local")
             require(private, "请使用局域网 Worker 地址或 HTTPS")
         headers = kw.pop("headers", {})
-        if path != "health":
-            headers["Authorization"] = (
-                "Bearer " + (self.root / "private/worker.key").read_text().strip()
+        private = self.root / "private"
+        config = private / "mac.json"
+        paired = json.loads(config.read_text()) if config.is_file() else {}
+        if paired.get("url") == base:
+            from . import companion
+
+            try:
+                r = companion.send(paired, path, method, headers=headers, **kw)
+            except companion.SetupError as exc:
+                raise Hold(str(exc)) from None
+        else:
+            require(u.port != 18081 or not paired, "配对地址已变更，请重新配对 Mac")
+            if path != "health":
+                require((private / "worker.key").is_file(), "请在制作引擎中配对 Mac")
+                headers["Authorization"] = (
+                    "Bearer " + (private / "worker.key").read_text().strip()
+                )
+            r = self.session.request(
+                method,
+                base + "/" + path,
+                headers=headers,
+                timeout=(4, 45),
+                allow_redirects=False,
+                **kw,
             )
-        r = self.session.request(
-            method,
-            base + "/" + path,
-            headers=headers,
-            timeout=(4, 45),
-            allow_redirects=False,
-            **kw,
-        )
         if r.status_code == 413:
             raise Hold("音轨超过传输上限")
         if r.status_code in (401, 403):
@@ -420,6 +433,10 @@ class Client:
             q["cloud"] = self.token()
             require(q["cloud"], "请在 MoviePilot 更新 115 授权")
         if op in ("deliver", "notifyScan"):
+            require(
+                (self.root / "private/onestrm.url").is_file(),
+                "请先在片库交付中保存 OneStrm 地址",
+            )
             q["hook"] = (self.root / "private/onestrm.url").read_text().strip()
         if op == "fetch":
             q["ffmpeg"] = shutil.which("ffmpeg") or ""
