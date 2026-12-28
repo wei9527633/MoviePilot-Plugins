@@ -10,6 +10,7 @@
 .csl .csl-label {color:var(--muted);padding-block:9px;font-size:12px}
 .csl .csl-label span:last-child {text-align:end;padding-right:9px}
 .csl .csl-avatar {height:42px;width:42px;flex:none;display:grid;place-items:center;border-radius:12px;color:var(--jade);background:var(--tint);font-size:16px;font-weight:650}
+.csl .csl-avatar.xianbao {background:#208cf51c;color:color-mix(in srgb,#208cf5 72%,var(--ink))}
 .csl .csl-avatar.dian115 {background:#8964ea20;color:color-mix(in srgb,#9e77eb 75%,var(--ink))}
 .csl .csl-avatar.sehuatang {background:#f38d4320;color:var(--warn)}
 .csl .csl-badge {display:inline-block;border-radius:7px;padding:3px 8px;background:color-mix(in srgb,currentColor 10%,transparent);font-weight:550}

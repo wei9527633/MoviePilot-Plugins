@@ -5,7 +5,7 @@ from datetime import timedelta
 
 from . import core, daily, dian115, retry, review, ui
 
-SITES = {'sehuatang': '98 堂', 'chiphell': 'Chiphell', 'dian115': '颠影'}
+SITES = {'sehuatang': '98 堂', 'chiphell': 'Chiphell', 'dian115': '颠影', 'xianbao': '线报酷'}
 SOURCES = {'内置 CookieCloud', '独立 CookieCloud', 'MP 默认 CookieCloud 来源',
            'Chiphell 上次验证通过的 CookieCloud 凭据'}
 ERRORS = {'identity': 'UID 不符或未绑定', 'quota': '今日限额已用完', 'credentials': '登录凭据不可用',
@@ -26,6 +26,8 @@ def source(row):
 def describe(site, row):
     if not row:
         return '今日待执行'
+    if site == 'xianbao':
+        return core.xianbao.describe(row)
     if not row.get('logged_in') or row.get('checkin_status') == 'failed':
         kind = daily.failure_kind(row)
         if kind in ERRORS:
@@ -104,6 +106,14 @@ def account(plugin, site, aid, uid, name, now):
         group, step = 'issue', '请更新登录凭据'
     else:
         group, step = 'issue', '自动次数已用完' if status == 'exhausted' else '请核验站点状态'
+    if site == 'xianbao' and not done and not task.get('running'):
+        submitted = (plugin.get_data('xianbao_submit_v1') or {}).get(str(uid or '')) == day
+        if submitted:
+            blocked, group, step = True, 'issue', '今日已提交，仅可只读核验'
+        elif row.get('error_type') == 'MissingCredential':
+            group, step = 'issue', '请登录 new.xianbao.fun 后同步 Cookie'
+        elif row.get('logged_in'):
+            group, step = 'auto', '等待定时签到或手动补签'
     if not plugin.get_state():
         group, step = 'idle', '插件已停用'
     if site == 'sehuatang' and not plugin._checkin_enabled:

@@ -10,7 +10,7 @@
         try{
           const result=unwrap(await p.api.get('plugin/form/'+p.pluginId))
           const items=result?.conf?.[0]?.content
-          if(items?.length!==6||!result?.model||!Object.keys(p.initialConfig||{}).length)throw Error()
+          if(items?.length!==sections.length||!result?.model||!Object.keys(p.initialConfig||{}).length)throw Error()
           Object.assign(model,JSON.parse(JSON.stringify({...result.model,...p.initialConfig})))
           panels.value=items
           ready.value=true

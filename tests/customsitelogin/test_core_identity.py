@@ -13,7 +13,7 @@ requests = types.ModuleType('requests')
 requests.Session = object
 sys.modules.setdefault('requests', requests)
 package = types.ModuleType(PACKAGE)
-package.__path__ = []
+package.__path__ = [str(ROOT / 'plugins.v3' / 'customsitelogin')]
 sys.modules[PACKAGE] = package
 
 

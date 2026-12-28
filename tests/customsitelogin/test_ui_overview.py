@@ -16,6 +16,8 @@ core = types.ModuleType(PACKAGE + '.core')
 core.SITES = {
     'sehuatang': {'name': '色花堂', 'currency': '金钱', 'balance_field': 'money',
                   'cron': '43 9,21 * * *', 'proxy': True},
+    'xianbao': {'name': '线报酷', 'currency': '积分', 'balance_field': 'points',
+                'cron': '27 9,21 * * *', 'proxy': False},
     'chiphell': {'name': 'Chiphell', 'currency': '邪恶指数', 'balance_field': 'evil',
                  'cron': '37 9,21 * * *', 'proxy': False},
     'dian115': {'name': '颠影 MADREEL', 'currency': '积分', 'balance_field': 'points',
@@ -116,8 +118,8 @@ class OverviewTests(unittest.TestCase):
         form, defaults = ui.form(PluginStub())
         panels = [item for item in components(form, 'VExpansionPanels')
                   if 'grid-template-columns' in item.get('props', {}).get('style', '')]
-        # 3 个站点均采用统一的账号卡片网格
-        self.assertEqual(len(panels), 3)
+        # 4 个站点均采用统一的账号卡片网格
+        self.assertEqual(len(panels), 4)
         self.assertEqual(len(panels[0]['content']), 2)
         titles = components(panels[0], 'VExpansionPanelTitle')
         self.assertTrue(all(title['props'].get('hide-actions') for title in titles))
@@ -153,7 +155,7 @@ class OverviewTests(unittest.TestCase):
         form, defaults = ui.form(stub)
         panels = [item for item in components(form, 'VExpansionPanels')
                   if 'grid-template-columns' in item.get('props', {}).get('style', '')]
-        self.assertEqual(len(panels), 3)
+        self.assertEqual(len(panels), 4)
         # 颠影网格含主账号 + 额外账号共 2 张卡片
         self.assertEqual(len(panels[2]['content']), 2)
         self.assertIn('已绑定账号：颠影小号（UID 888001）', rendered_text(panels[2]))

@@ -45,13 +45,17 @@ def run_one(plugin, site, aid, *, verify=False, manual=False, notify=False):
                                              manual=manual, verify_only=verify, notify=notify)
     if site == 'dian115':
         return plugin._run_dian115(verify_only=verify, notify=notify, account_id=aid)
-    return plugin.run_site(site, verify_only=verify or manual, notify=notify and not verify)
+    return plugin.run_site(site, verify_only=verify or (manual and site == 'chiphell'), notify=notify and not verify)
 
 
 def reconcile(plugin, site, aid, uid, now):
     row, done = current(plugin, site, aid, uid, now)
     if done:
         return row, True
+    if site == 'xianbao':
+        # The adapter always verifies the account before any submission.
+        run_one(plugin, site, aid)
+        return current(plugin, site, aid, plugin._uids.get(site), now)
     if site == 'chiphell':
         # Visiting a forum can award the login credit. Respect its reward window.
         run_one(plugin, site, aid)
@@ -107,6 +111,8 @@ def evening(plugin):
             row, ok = (reconcile if plugin._evening else current)(plugin, site, aid, uid, now)
             if site == 'sehuatang':
                 block = notification.format_sehuatang_block('色花堂 · ' + name, row)
+            elif site == 'xianbao':
+                block = core.xianbao.block(row)
             elif site == 'dian115':
                 block = notification.format_dian115_block(uid, row, label=('颠影 · ' if aid else '') + name)
             else:

@@ -23,11 +23,11 @@
         <div class="form"><component :is="Fields" :key="group"/></div>
         <div v-if="group===0">
           <small>执行计划 · 北京时间</small>
-          <button class="csl-plan" v-for="(k,i) in ['sehuatang','chiphell','dian115']" :key="k" @click="group=i+1">
+          <button class="csl-plan" v-for="(k,i) in ['sehuatang','chiphell','dian115','xianbao']" :key="k" @click="group=i+1">
             {{sections[i+1]}}<small>{{model.enabled_sites?.includes(k)?model[k+'_cron']:'未启用'}}</small>编辑
           </button>
         </div>
-        <template v-if="group===5">
+        <template v-if="group===6">
           <button @click="showCloud=!showCloud">{{showCloud?'收起':'检查已保存的凭据'}}</button>
           <Snapshot v-if="showCloud" :api="api"/>
         </template>

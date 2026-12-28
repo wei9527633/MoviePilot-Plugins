@@ -71,9 +71,9 @@
   },
   "CustomSiteLogin": {
     "name": "站点自动签到",
-    "description": "色花堂、Chiphell、颠影多账号签到，按账号核验与补签，提供近 30 天日历、本月收益和晚间查漏汇总。",
+    "description": "线报酷、色花堂、Chiphell、颠影签到，按账号核验与补签，提供近 30 天日历、本月收益和晚间查漏汇总。",
     "labels": "站点,签到,CookieCloud,多账号",
-    "version": "3.2.0",
+    "version": "3.3.0",
     "icon": "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/customsitelogin-v2.png",
     "author": "wei9527633",
     "level": 2,
@@ -81,6 +81,7 @@
     "v3": true,
     "system_version": ">=3.0.0,<4",
     "history": {
+      "v3.3.0": "新增线报酷（new.xianbao.fun）每日签到，支持双来源 CookieCloud、手动 Cookie、UID 核对、只读核验和积分统计。按北京时间隔离每日提交，回执不明时避免重复签到。",
       "v3.2.0": "新版签到看板与日历勾选图标。按站点、账号或 UID 查找，查看完成率和待处理事项。设置支持搜索和展开定位。",
       "v3.1.0": "新增内置和独立 CookieCloud 双来源，按上传时间、有效期和账号 UID 核对凭据。新版签到面板支持状态筛选、账号日历、凭据检查与分组设置。",
       "v3.0.0": "新增账号日历、月度收益与成功率、单账号核验和补签。色花堂按站点状态和累计计数确认签到与奖励，支持直连、中断复核、分级重试和异常通知去重。颠影缺少凭据时暂停高频重试。新增 22:30 查漏与汇总，余额截图默认保留 30 天，设为 0 可关闭清理。",

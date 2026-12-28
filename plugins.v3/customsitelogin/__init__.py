@@ -24,8 +24,8 @@ _STATE_LOCK = threading.RLock()
 
 class CustomSiteLogin(_PluginBase):
     plugin_name = '站点自动签到'
-    plugin_desc = '色花堂、Chiphell、颠影多账号签到，按账号核验与补签，提供近 30 天日历、本月收益和晚间查漏汇总。'
-    plugin_version = '3.2.0'
+    plugin_desc = '线报酷、色花堂、Chiphell、颠影签到，按账号核验与补签，提供近 30 天日历、本月收益和晚间查漏汇总。'
+    plugin_version = '3.3.0'
     plugin_author = 'wei9527633'
     author_url = 'https://github.com/wei9527633/MoviePilot-Plugins'
     plugin_icon = 'https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/customsitelogin-v2.png'
@@ -54,7 +54,7 @@ class CustomSiteLogin(_PluginBase):
                 if k.startswith('dian115_extra_delete_') and config.pop(k, False)
             ]
             site_credentials = {}
-            for site_id in ('chiphell', 'dian115'):
+            for site_id in core.CLOUD_SITES:
                 site_credentials[site_id] = {
                     'uid': str(config.pop(site_id + '_manual_uid', '') or '').strip(),
                     'cookie': str(config.pop(site_id + '_manual_cookie', '') or '').strip(),
@@ -190,11 +190,11 @@ class CustomSiteLogin(_PluginBase):
                 raise ValueError('颠影签到模式必须为普通或幸运')
             self._source_modes = {
                 key: config.get(key + '_source_mode', 'mp')
-                for key in ('chiphell', 'dian115')
+                for key in core.CLOUD_SITES
             }
             if any(value not in ('mp', 'manual') for value in self._source_modes.values()):
                 raise ValueError('登录来源必须为 MP CookieCloud 或手动 Cookie')
-            chosen = config.get('enabled_sites', list(core.SITES))
+            chosen = config.get('enabled_sites', [s for s in core.SITES if s != 'xianbao'])
             self._sites = [key for key in core.SITES if key in chosen]
             self._crons = {key: config.get(key + '_cron') or site['cron'] for key, site in core.SITES.items()}
             self._proxies = {key: bool(config.get(key + '_proxy', site['proxy'])) for key, site in core.SITES.items()}
@@ -309,14 +309,14 @@ class CustomSiteLogin(_PluginBase):
         return uid if valid_uid else None, sources
 
     def _collect_cloud(self, now):
-        sites = [site for site in ('chiphell', 'dian115') if self._source_modes.get(site) == 'mp']
+        sites = [site for site in core.CLOUD_SITES if self._source_modes.get(site) == 'mp']
         if not sites:
             return {}, []
         return cloud.collect(get_runtime_setting, self._decrypt, now, sites,
                              dual=getattr(self, '_dual_cloud', True))
 
     def _load_site_candidates(self, site_id, specs, now):
-        if site_id in ('chiphell', 'dian115') and self._source_modes.get(site_id) == 'mp':
+        if site_id in core.CLOUD_SITES and self._source_modes.get(site_id) == 'mp':
             rows, reports = self._collect_cloud(now)
             candidates = rows[site_id]
             errors = []
@@ -324,6 +324,7 @@ class CustomSiteLogin(_PluginBase):
                 detail = entry['sites'].get(site_id, {})
                 if not detail.get('available'):
                     reason = ('cloud_download_empty' if entry.get('error') else
+                              'MissingCredential' if site_id == 'xianbao' else
                               'dian_missing_portal_token' if site_id == 'dian115' else 'chiphell_auth_missing')
                     errors.append({'source': entry['label'], 'reason': reason})
             return candidates, errors
@@ -539,7 +540,7 @@ class CustomSiteLogin(_PluginBase):
         self._write_private(data)
 
     def _apply_site_credential(self, site_id, uid, cookie, mode):
-        if site_id not in ('chiphell', 'dian115'):
+        if site_id not in core.CLOUD_SITES:
             raise ValueError('不支持的手动登录站点')
         if mode not in ('mp', 'manual'):
             raise ValueError('登录来源必须为 MP CookieCloud 或手动 Cookie')
@@ -575,7 +576,7 @@ class CustomSiteLogin(_PluginBase):
     def _bind_discovered_uid(self, site_id, uid):
         """Persist an identity proven by the authenticated site response."""
         uid = str(uid or '').strip()
-        if site_id not in ('chiphell', 'dian115') or not uid.isdigit() or uid == '0':
+        if site_id not in core.CLOUD_SITES or not uid.isdigit() or uid == '0':
             raise ValueError('site did not return a valid UID')
         current = self._uids.get(site_id)
         if current:
@@ -910,6 +911,8 @@ class CustomSiteLogin(_PluginBase):
     def run_site(self, site_id: str, verify_only=False, notify=True):
         if site_id not in core.SITES:
             return {'success': False, 'message': '未知站点'}
+        if site_id == 'xianbao':
+            return self._run_xianbao(verify_only, notify)
         if site_id == 'dian115':
             return self._run_dian115(verify_only=verify_only, notify=notify)
         if site_id == 'sehuatang' and verify_only:
@@ -1005,6 +1008,77 @@ class CustomSiteLogin(_PluginBase):
             return {'success': False, 'message': '检查未完成：' + type(exc).__name__}
         finally:
             lock.release()
+
+    def _run_xianbao(self, verify_only=False, notify=True):
+        site = 'xianbao'
+        with _STATE_LOCK:
+            if not self._enabled or site not in self._sites:
+                return {'success': False, 'message': '线报酷未启用'}
+            generation = self._generation
+            now = self._now()
+            day = now.date().isoformat()
+            expected = self._uids.get(site)
+        if not _LOCKS[site].acquire(blocking=False):
+            return {'success': False, 'message': '线报酷任务正在执行'}
+
+        def stopped():
+            return not self._enabled or self._generation != generation or self._now().date() != now.date()
+
+        def authorize(uid, submit):
+            with _STATE_LOCK:
+                if stopped() or self._uids.get(site) != expected:
+                    return 'cancelled'
+                self._bind_discovered_uid(site, uid)
+                # Persist before the mutating GET. A lost response must not trigger a second write.
+                sent = self.get_data('xianbao_submit_v1') or {}
+                if sent.get(uid) == day:
+                    return 'pending'
+                if not submit:
+                    return 'verify'
+                current = {k: v for k, v in sent.items() if v == day}
+                current[uid] = day
+                self.save_data('xianbao_submit_v1', current)
+                if (self.get_data('xianbao_submit_v1') or {}).get(uid) != day:
+                    return 'cancelled'
+                return 'submit'
+
+        try:
+            previous = self.get_data('xianbao_success_v1')
+            if not verify_only and expected and core.done_today(previous, now, expected):
+                return {'success': True, 'data': dict(site_id=site, skipped=True, reason='already_done')}
+            try:
+                uid, specs = self._source_specs(site)
+                candidates, _ = self._load_site_candidates(site, specs, now)
+                proxy = get_runtime_setting('PROXY_HOST') if self._proxies[site] else None
+                if self._proxies[site] and not proxy:
+                    raise RuntimeError('proxy unavailable')
+                result = core.xianbao.run(candidates, uid, verify=verify_only, proxy=proxy,
+                                           authorize=authorize, stopped=stopped)
+            except Exception as exc:
+                logger.warning('线报酷核验未完成 · ' + type(exc).__name__)
+                result = dict(logged_in=False, reward_confirmed=False,
+                              error_type='MissingCredential' if isinstance(exc, ValueError) else 'PageUnavailable')
+            with _STATE_LOCK:
+                if stopped() or result is None:
+                    return {'success': False, 'message': '日期或配置已变化，任务已停止'}
+                result.update(site_id=site, day=day, checked_at=self._now().isoformat(), read_only=verify_only)
+                if result.get('logged_in') and core.done_today(previous, now, result.get('uid')):
+                    result.update(reward_confirmed=True, checkin_status='already', error_type='')
+                result = core.normalise(result)
+                self._record(site, result, now)
+                success = bool(result['reward_confirmed'])
+                if self._notify and notify and not verify_only and (expected or result.get('logged_in')):
+                    key = 'xianbao_notified_v1'
+                    marker = dict(day=day, uid=self._uids.get(site), success=success)
+                    if self.get_data(key) != marker:
+                        try:
+                            if self._send_checkin_chat('线报酷签到 · ' + day, core.xianbao.block(result)):
+                                self.save_data(key, marker)
+                        except Exception as exc:
+                            logger.warning('线报酷通知未发送 · ' + type(exc).__name__)
+                return dict(success=success or bool(verify_only and result['logged_in']), data=result)
+        finally:
+            _LOCKS[site].release()
 
     def _run_dian115(self, verify_only=False, notify=True, *, account_id=None, scheduled_retry=False):
         with _STATE_LOCK:
@@ -1734,6 +1808,10 @@ class CustomSiteLogin(_PluginBase):
                         pending_saves.append(('sehuatang_checkin_notified_v1', {
                             'day': today, 'uid': uid, 'status': 'submitted', 'at': now_str,
                         }))
+            elif site_id == 'xianbao':
+                row, _ = review.current(self, site_id, '', self._uids.get(site_id), now)
+                if row:
+                    blocks.append(core.xianbao.block(row))
             elif site_id == 'chiphell':
                 r_data = resp.get('data') or {}
                 if r_data.get('skipped'):
@@ -1967,6 +2045,8 @@ class CustomSiteLogin(_PluginBase):
 
     @staticmethod
     def _result_text(row):
+        if row and row.get('site_id') == 'xianbao':
+            return core.xianbao.describe(row)
         if row and row.get('site_id') == 'dian115':
             if row.get('reward_confirmed'):
                 return '签到与所选任务已确认'
@@ -2007,7 +2087,7 @@ class CustomSiteLogin(_PluginBase):
                         if not isinstance(data, dict) or not isinstance(data.get('cookie_data'), dict):
                             raise ValueError('invalid upload')
                         site_cookies = {}
-                        for site_id in ('chiphell', 'dian115'):
+                        for site_id in core.CLOUD_SITES:
                             domains = core.SITES[site_id]['domains']
                             cookies = core.snapshot_cookies(data, self._now(), domains)
                             site_cookies[site_id] = {
@@ -2106,6 +2186,8 @@ class CustomSiteLogin(_PluginBase):
 
     @staticmethod
     def _details(row):
+        if row and row.get('site_id') == 'xianbao':
+            return core.xianbao.describe(row)
         labels = {'uid_required': '多个来源的登录身份不同，请先绑定 UID', 'confirmed': '奖励已确认', 'unconfirmed': '已登录，奖励未确认', 'account_not_verified': '站点未确认登录，Cookie 可能已失效',
                   'profile_not_verified': '个人资料页未返回可核对的登录 UID，请检查 Cookie 是否有效',
                   'uid_mismatch': '站点返回的 UID 与绑定账号不符',

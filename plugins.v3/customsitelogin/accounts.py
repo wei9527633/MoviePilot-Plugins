@@ -178,7 +178,7 @@ def parse_site_cookie(value, site_id='sehuatang'):
             raise ValueError('invalid manual cookie')
         domains = {
             'sehuatang': '.sehuatang.org', 'chiphell': '.chiphell.com',
-            'dian115': 'm.dian115.com',
+            'dian115': 'm.dian115.com', 'xianbao': 'new.xianbao.fun',
         }
         if site_id not in domains:
             raise ValueError('unknown manual cookie site')
@@ -187,7 +187,10 @@ def parse_site_cookie(value, site_id='sehuatang'):
             'path': '/', 'secure': True, 'httpOnly': False,
         })
     names = {item['name'] for item in cookies}
-    if site_id == 'chiphell':
+    if site_id == 'xianbao':
+        from .xianbao import session_key
+        complete = bool(session_key(cookies))
+    elif site_id == 'chiphell':
         from .chiphell import has_auth_cookie
         complete = has_auth_cookie(cookies)
     else:

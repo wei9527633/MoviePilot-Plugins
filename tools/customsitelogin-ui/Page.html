@@ -49,7 +49,7 @@
       <div v-if="rows.length" class="csl-row csl-label"><span>站点与账号</span><span>今日结果</span><span>下一步</span><span>账号操作</span></div>
       <div v-for="r in rows" :key="r.key" class="csl-row">
         <div class="flex">
-          <span class="csl-avatar" :class="r.site">{{{sehuatang:'98',chiphell:'CH',dian115:'颠'}[r.site]}}</span>
+          <span class="csl-avatar" :class="r.site">{{{sehuatang:'98',chiphell:'CH',dian115:'颠',xianbao:'酷'}[r.site]}}</span>
           <div><b>{{data.sites[r.site]}} · {{r.name}}</b><small>{{r.uid?'UID '+r.uid:'待绑定 UID'}}</small></div>
         </div>
         <div>

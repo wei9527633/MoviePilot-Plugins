@@ -51,6 +51,9 @@ def table(headers, rows, *, label):
 
 def state_of(row, today=None):
     if not row or (today and row.get('day') != today):return 'pending','今日待执行' if today else '尚未执行'
+    if row.get('site_id') == 'xianbao':
+        return ('success' if row.get('reward_confirmed') else 'unconfirmed' if row.get('logged_in') else 'failed',
+                core.xianbao.describe(row))
     if not row.get('logged_in'):
         if row.get('dian_error') == 'NoCookieCloudSession':
             return 'failed','未找到可用 Cookie'
@@ -109,7 +112,7 @@ def source_cards(sources):
         site_cookies = source.get('site_cookies') or {}
         if site_cookies:
             labels = []
-            for site_id, name in (('chiphell', 'Chiphell'), ('dian115', '颠影')):
+            for site_id, name in (('chiphell', 'Chiphell'), ('dian115', '颠影'), ('xianbao', '线报酷')):
                 status = site_cookies.get(site_id) or {}
                 labels.append('{}：{}（{} 条）'.format(
                     name, ('找到登录 Cookie，待站点核验' if status.get('complete')
@@ -207,17 +210,18 @@ def form(plugin):
             node('VExpansionPanelTitle', text='定时与代理'),
             node('VExpansionPanelText', content=[node('VRow', content=[
                 col(field(site_id + '_cron', 'Cron 表达式（北京时间）',
-                          hint='默认 ' + spec['cron'] + '（每天 ' + {'sehuatang':'09:43 / 21:43','chiphell':'09:37 / 21:37','dian115':'09:17 / 21:17'}[site_id] + '）'), md=6),
+                          hint='默认 ' + spec['cron'] + '（每天 ' + {'sehuatang':'09:43 / 21:43','chiphell':'09:37 / 21:37','dian115':'09:17 / 21:17','xianbao':'09:27 / 21:27'}[site_id] + '）'), md=6),
                 col(switch(site_id + '_proxy', '使用 MP 系统代理',
                            '色花堂建议开启代理' if site_id == 'sehuatang' else '关闭则直连本站'), md=6),
             ])]),
         ], value=site_id)], style='margin-top:8px;')
 
-    defaults = {'enabled': False, 'enabled_sites': list(core.SITES), 'notify': False,
+    defaults = {'enabled': False, 'enabled_sites': [s for s in core.SITES if s != 'xianbao'], 'notify': False,
                 'mac_key': '', 'mac_password': '', 'sehuatang_checkin': False, 'dian115_wheel': False,
                 'dian115_run_once': False, 'dian115_signin_mode': 'normal',
                 'sehuatang_manual_id': '', 'sehuatang_manual_name': '',
                 'sehuatang_manual_uid': '', 'sehuatang_manual_cookie': '',
+                'xianbao_source_mode': 'mp', 'xianbao_manual_uid': '', 'xianbao_manual_cookie': '',
                 'chiphell_source_mode': 'mp', 'chiphell_manual_uid': '',
                 'chiphell_manual_cookie': '', 'dian115_source_mode': 'mp',
                 'dian115_manual_uid': '', 'dian115_manual_cookie': '',
@@ -397,9 +401,15 @@ def form(plugin):
         ], style='margin-top:2px;margin-bottom:4px;'),
         schedule('dian115'),
     ])
+    xian = section('5 · 线报酷', 'new.xianbao.fun · 每日签到一次，按站点回执统计积分。', [
+        note('先登录线报酷并同步 CookieCloud，再在「基础与计划」启用线报酷。首次核验自动绑定 UID。若识别出不同账号，请填写目标 UID。'),
+        node('VExpansionPanels', content=[site_credential_panel('xianbao', '填写 new.xianbao.fun 的完整 Cookie，保存后不回显')],
+             multiple=True, style=grid_style),
+        schedule('xianbao'),
+    ])
     channel_options = plugin.notification_channel_options()
     defaults.update(dual_cloud=True, evening_review=True, daily_summary=True, proof_keep_days=30)
-    notifications = section('5 · 通知与每日查漏', '通过 MoviePilot 渠道推送卡片式汇总通知。', [
+    notifications = section('6 · 通知与每日查漏', '通过 MoviePilot 渠道推送卡片式汇总通知。', [
         node('VRow', content=[
             col(switch('notify', '推送执行结果', '多账号结果合并为卡片消息'), md=6),
             col(node('VSelect', model='notification_channels', label='通知渠道（留空走默认规则）',
@@ -413,7 +423,7 @@ def form(plugin):
             col(switch('daily_summary', '22:30 每日汇总', '需开启结果通知，汇总所有已启用账号'), md=6),
         ]),
     ])
-    maintenance = section('6 · 凭据与存储', '仅适用于选择 CookieCloud 的主账号。手动 Cookie 独立保存。', [
+    maintenance = section('7 · 凭据与存储', '仅适用于选择 CookieCloud 的主账号。手动 Cookie 独立保存。', [
         switch('dual_cloud', '自动读取两个 CookieCloud 来源',
                '内置服务开启时，同时读取已配置的独立服务。按上传时间从新到旧核对登录和 UID，关闭后沿用 MoviePilot 默认来源。'),
         node('VRow', content=[
@@ -423,7 +433,7 @@ def form(plugin):
     ])
     defaults['notification_channels'] = list(
         getattr(plugin, '_notification_channel_ids', []))
-    return [node('VContainer', content=[basic, sehuatang, chiphell, dian, notifications, maintenance],
+    return [node('VContainer', content=[basic, sehuatang, chiphell, dian, xian, notifications, maintenance],
                  fluid=True, style='padding:4px 2px;max-width:100%;')], defaults
 
 
@@ -476,7 +486,7 @@ def account_calendar(plugin, view, site, account, now):
                 text = '核验登录'
             controls.append(button(text, base_params(view, account_id=aid, action=action),
                                    icon=icon, variant='tonal' if action == 'run_account' else 'text'))
-    hint = {'sehuatang': '登录与签到奖励', 'chiphell': '登录奖励', 'dian115': '签到积分，不含转盘'}[site]
+    hint = {'sehuatang': '登录与签到奖励', 'chiphell': '登录奖励', 'dian115': '签到积分，不含转盘', 'xianbao': '按签到回执记录积分'}[site]
     return node('VCard', content=[node('VCardText', content=[
         node('div', content=[node('strong', text=account.get('name') or '主账号'), *controls],
              style='display:flex;gap:6px;align-items:center;flex-wrap:wrap;'),
@@ -754,7 +764,7 @@ def page(plugin):
                     label='已确认 +'+str(confirmed[-1]['checkin_reward_amount']) if confirmed else '已签到，金额待核验' if signed else '今日未签到' if events and events[-1].get('checkin_status')=='unsigned' else '签到失败' if events else '尚无签到记录'
                     rendered_row.insert(-1,badge(label,'success' if confirmed else 'unconfirmed' if signed else 'failed' if events else 'pending'))
             children += [table(headers,rendered,label='每日积分变化'),pager(view,p,last,total),
-                node('p',text=('变化按相邻有效观测日计算；签到和转盘完成状态以站点返回为准。本次积分变化可能包含其他操作，不等同于转盘净收益。' if item['id']=='dian115' else '变化按相邻有效观测日计算；缺测日期不记作 0。余额变化可能包含其他操作，登录 +1 单独以站点奖励记录核验。'),style=MUTED)]
+                node('p',text=('变化按相邻有效观测日计算；签到和转盘完成状态以站点返回为准。本次积分变化可能包含其他操作，不等同于转盘净收益。' if item['id']=='dian115' else '签到奖励按回执记录，未返回积分时留空。' if item['id']=='xianbao' else '变化按相邻有效观测日计算；缺测日期不记作 0。余额变化可能包含其他操作，登录 +1 单独以站点奖励记录核验。'),style=MUTED)]
         else:
             def when(row):
                 try:return core.stamp(row.get('checked_at'))
@@ -772,7 +782,7 @@ def page(plugin):
             if selected:
                 normal=core.normalise(selected);st,label=state_of(selected)
                 details=[node('div',content=[node('h3',text='执行详情',style='font-size:16px;margin:0;'),button('收起',base_params(view,record_id=''))],style='display:flex;justify-content:space-between;align-items:center;'),
-                         node('div',text=normal.get('checked_at',''),style=MUTED),badge(label,st),node('p',text='奖励核验：'+(('签到与所选任务已确认' if item['id']=='dian115' else '已确认 +1，'+(normal.get('reward_time') or '')) if selected.get('reward_confirmed') else '尚未取得当天奖励的完整证据'),style='font-size:13px;line-height:1.7;'),
+                         node('div',text=normal.get('checked_at',''),style=MUTED),badge(label,st),node('p',text='奖励核验：'+(('已签到' if item['id']=='xianbao' else '签到与所选任务已确认' if item['id']=='dian115' else '已确认 +1，'+(normal.get('reward_time') or '')) if selected.get('reward_confirmed') else '尚未取得当天奖励的完整证据'),style='font-size:13px;line-height:1.7;'),
                          node('p',text='执行路径：'+plugin._details(selected),style='font-size:13px;line-height:1.8;overflow-wrap:anywhere;')]
                 if item['id'] == 'chiphell' and not selected.get('reward_confirmed'):
                     reason = core.SITES['chiphell']['adapter'].REWARD_REASONS.get(selected.get('reward_reason'))

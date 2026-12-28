@@ -32,8 +32,8 @@ function create(Vue) {
   const emits = ['layout','close','save','switch']
   const unwrap = x => x && typeof x.success === 'boolean' && 'data' in x && x.success ? x.data : x
   const root = 'plugin/CustomSiteLogin/'
-  const sections=['基础与计划','98 堂','Chiphell','颠影','通知与每日查漏','凭据与存储']
-  const siteIndex={sehuatang:1,chiphell:2,dian115:3}
+  const sections=['基础与计划','98 堂','Chiphell','颠影','线报酷','通知与每日查漏','凭据与存储']
+  const siteIndex={sehuatang:1,chiphell:2,dian115:3,xianbao:4}
   let nextSection=0
   const Snapshot={
     props:['api'],render:/*Snapshot*/,

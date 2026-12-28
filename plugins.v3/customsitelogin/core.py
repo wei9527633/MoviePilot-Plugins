@@ -4,9 +4,13 @@ import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import requests
-from . import chiphell, sehuatang, dian115
+from . import chiphell, sehuatang, dian115, xianbao
 TZ = ZoneInfo('Asia/Shanghai')
+CLOUD_SITES = ('chiphell', 'dian115', 'xianbao')
 SITES = {
+    'xianbao': {'name': '线报酷', 'adapter': xianbao, 'domains': xianbao.DOMAINS,
+                'balance_field': 'points', 'currency': '积分', 'cron': '27 9,21 * * *', 'proxy': False,
+                'legacy': None},
     'dian115': {'name': '颠影 MADREEL', 'adapter': dian115, 'domains': dian115.DOMAINS,
                 'balance_field': 'points', 'currency': '积分', 'cron': '17 9,21 * * *', 'proxy': True,
                 'legacy': None},
@@ -25,9 +29,7 @@ def stamp(value):
     return parsed.replace(tzinfo=TZ) if parsed.tzinfo is None else parsed.astimezone(TZ)
 
 
-def snapshot_cookies(data, now, domains):
-    """Return unexpired cookies for exact target domains from one decrypted upload."""
-    cookies = {}
+def _valid_cookies(data, now, domains):
     for items in (data.get('cookie_data') or {}).values():
         if not isinstance(items, list):
             continue
@@ -50,11 +52,20 @@ def snapshot_cookies(data, now, domains):
                 domain = domain.lstrip('.')
             elif c.get('hostOnly') is False:
                 domain = '.' + domain.lstrip('.')
-            cookies[(c['name'], domain, c.get('path') or '/')] = dict(c, domain=domain)
-    return list(cookies.values())
+            yield dict(c, domain=domain)
+
+
+def snapshot_cookies(data, now, domains, *, keep_duplicates=False):
+    """Return unexpired cookies for exact target domains from one decrypted upload."""
+    items = _valid_cookies(data, now, domains)
+    if keep_duplicates:
+        return list(items)
+    return list({(c['name'], c['domain'], c.get('path') or '/'): c for c in items}.values())
 
 
 def cookies_complete(cookies, domains):
+    if domains == xianbao.DOMAINS:
+        return bool(xianbao.session_key(cookies))
     if domains == SITES['chiphell']['domains']:
         return chiphell.has_auth_cookie(cookies)
     if domains == dian115.DOMAINS:
@@ -338,7 +349,7 @@ def daily_history(history, site_id, expected_uid):
                'total': total, 'balance': balance, 'total_change': total_change,
                'balance_change': balance_change, 'previous_observed_day': old.get('day') if is_number(balance) else None,
                'previous_total_observed_day': old_total.get('day') if is_number(total) else None,
-               'reward_status': ('已确认签到与转盘' if site_id == 'dian115' else '已确认 +1') if confirmed else '未确认',
+               'reward_status': ('已签到' if site_id == 'xianbao' else '已确认签到与转盘' if site_id == 'dian115' else '已确认 +1') if confirmed else '未确认',
                'reward_time': confirmed[-1].get('reward_time') if confirmed else None,
                'attempts_count': len(entries), 'checked_at': latest.get('checked_at'),
                'observed_at': observed.get('checked_at'), 'latest': latest}

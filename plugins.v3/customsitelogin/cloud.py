@@ -39,7 +39,14 @@ def _download(host, key):
 
 def _describe(data, now, site):
     domains = core.SITES[site]['domains']
-    cookies = core.snapshot_cookies(data, now, domains)
+    cookies = core.snapshot_cookies(data, now, domains, keep_duplicates=site == 'xianbao')
+    if site == 'xianbao':
+        raw = [c for c in cookies if core.xianbao.eligible(c)]
+        if not core.xianbao.session_key(raw):
+            if len({(c['name'], c['value']) for c in raw}) > len({c['name'] for c in raw}):
+                return [], '同一快照有多个登录身份', ''
+            return [], '没有可用的线报酷凭据', ''
+        return raw, '已找到 Cookie，待核验 UID', ''
     valid = core.cookies_complete(cookies, domains)
     if not valid:
         past = core.snapshot_cookies(data, datetime.fromtimestamp(0, core.TZ), domains)
@@ -129,7 +136,9 @@ def ordered(site, candidates):
     """Newest eligible upload wins. Identical sessions are never tried twice."""
     result, seen = [], set()
     for item in sorted(candidates, key=lambda c: core.stamp(c['updated_at']), reverse=True):
-        if site == 'dian115':
+        if site == 'xianbao':
+            identity = core.xianbao.session_key(item['cookies'])
+        elif site == 'dian115':
             identity = frozenset(c['value'] for c in item['cookies'] if dian115.is_portal_token(c))
         else:
             identity = frozenset((c['name'], c['value']) for c in item['cookies'] if c['name'].endswith('_auth'))
