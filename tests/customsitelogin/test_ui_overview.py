@@ -13,6 +13,7 @@ package = types.ModuleType(PACKAGE)
 package.__path__ = []
 sys.modules[PACKAGE] = package
 core = types.ModuleType(PACKAGE + '.core')
+core.xianbao = types.SimpleNamespace(HOSTS=('new.xianbao.fun', 'news.xianbao.fun'))
 core.SITES = {
     'sehuatang': {'name': '色花堂', 'currency': '金钱', 'balance_field': 'money',
                   'cron': '43 9,21 * * *', 'proxy': True},

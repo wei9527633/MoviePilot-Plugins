@@ -42,11 +42,14 @@ def _describe(data, now, site):
     cookies = core.snapshot_cookies(data, now, domains, keep_duplicates=site == 'xianbao')
     if site == 'xianbao':
         raw = [c for c in cookies if core.xianbao.eligible(c)]
-        if not core.xianbao.session_key(raw):
-            if len({(c['name'], c['value']) for c in raw}) > len({c['name'] for c in raw}):
-                return [], '同一快照有多个登录身份', ''
-            return [], '没有可用的线报酷凭据', ''
-        return raw, '已找到 Cookie，待核验 UID', ''
+        hosts = [host for host, _ in core.xianbao.sessions(raw)]
+        if hosts:
+            return raw, ' / '.join(hosts) + ' · 待核验 UID', ''
+        for host in core.xianbao.HOSTS:
+            pairs = {(c['name'], c['value']) for c in raw if core.xianbao.eligible(c, host)}
+            if len(pairs) > len({name for name, _ in pairs}):
+                return [], host + ' 有冲突的登录凭据', ''
+        return [], '没有可用的线报酷凭据', ''
     valid = core.cookies_complete(cookies, domains)
     if not valid:
         past = core.snapshot_cookies(data, datetime.fromtimestamp(0, core.TZ), domains)
@@ -137,7 +140,7 @@ def ordered(site, candidates):
     result, seen = [], set()
     for item in sorted(candidates, key=lambda c: core.stamp(c['updated_at']), reverse=True):
         if site == 'xianbao':
-            identity = core.xianbao.session_key(item['cookies'])
+            identity = tuple(core.xianbao.sessions(item['cookies']))
         elif site == 'dian115':
             identity = frozenset(c['value'] for c in item['cookies'] if dian115.is_portal_token(c))
         else:

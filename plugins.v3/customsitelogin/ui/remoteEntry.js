@@ -227,7 +227,7 @@ return function render(_ctx, _cache) {
         ])),
         _createElementVNode("div", null, [
           _createTextVNode("站点自动签到"),
-          _createElementVNode("small", null, "MoviePilot　/　3.3.0")
+          _createElementVNode("small", null, "MoviePilot　/　3.3.1")
         ])
       ]),
       _createElementVNode("div", { class: "bar" }, [

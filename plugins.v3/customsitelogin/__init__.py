@@ -25,7 +25,7 @@ _STATE_LOCK = threading.RLock()
 class CustomSiteLogin(_PluginBase):
     plugin_name = '站点自动签到'
     plugin_desc = '线报酷、色花堂、Chiphell、颠影签到，按账号核验与补签，提供近 30 天日历、本月收益和晚间查漏汇总。'
-    plugin_version = '3.3.0'
+    plugin_version = '3.3.1'
     plugin_author = 'wei9527633'
     author_url = 'https://github.com/wei9527633/MoviePilot-Plugins'
     plugin_icon = 'https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/customsitelogin-v2.png'
@@ -120,7 +120,8 @@ class CustomSiteLogin(_PluginBase):
                     try:
                         mode = config.get(site_id + '_source_mode', 'mp')
                         saved_uid = self._apply_site_credential(
-                            site_id, credential['uid'], credential['cookie'], mode)
+                            site_id, credential['uid'], credential['cookie'], mode,
+                            cookie_host=config.get('xianbao_cookie_host') if site_id == 'xianbao' else None)
                         self.save_data(site_id + '_manual_update_status_v1', {
                             'success': True,
                             'message': core.SITES[site_id]['name'] +
@@ -299,9 +300,10 @@ class CustomSiteLogin(_PluginBase):
             if not valid_uid and not (site_id == 'chiphell' and profile_probe):
                 raise ValueError('manual source requires an account UID')
             cookie = str(site_private.get('manual_cookie') or '').strip()
-            accounts.parse_site_cookie(cookie, site_id)
+            host = site_private.get('cookie_host') if site_id == 'xianbao' else None
+            accounts.parse_site_cookie(cookie, site_id, cookie_host=host)
             sources = [{'label': core.SITES[site_id]['name'] + ' 手动 Cookie',
-                        'manual_cookie': cookie}]
+                        'manual_cookie': cookie, 'cookie_host': host}]
         else:
             if (self._uids.get(site_id) or uid not in ('', '0')) and not valid_uid:
                 raise ValueError('saved identity changed')
@@ -539,7 +541,7 @@ class CustomSiteLogin(_PluginBase):
         accounts.load_sehuatang_accounts(data)
         self._write_private(data)
 
-    def _apply_site_credential(self, site_id, uid, cookie, mode):
+    def _apply_site_credential(self, site_id, uid, cookie, mode, *, cookie_host=None):
         if site_id not in core.CLOUD_SITES:
             raise ValueError('不支持的手动登录站点')
         if mode not in ('mp', 'manual'):
@@ -561,7 +563,9 @@ class CustomSiteLogin(_PluginBase):
         if mode == 'manual':
             if site_id == 'chiphell' and not cookie:
                 cookie = str(site.get('manual_cookie') or '')
-            accounts.parse_site_cookie(cookie, site_id)
+            parsed = accounts.parse_site_cookie(cookie, site_id, cookie_host=cookie_host)
+            if site_id == 'xianbao':
+                site['cookie_host'] = parsed[0]['domain']
         if uid:
             if site_id == 'dian115' and any(str(item.get('uid')) == uid for item in site.get('extra_accounts') or []):
                 raise ValueError('主账号和额外账号不能绑定同一 UID')

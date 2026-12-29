@@ -18,9 +18,11 @@ def number(n):
 
 def source(row):
     label = row.get('source_label')
-    if label in SOURCES:
-        return label
-    return '手动 Cookie' if label and row.get('logged_in') else ''
+    text = label if label in SOURCES else '手动 Cookie' if label and row.get('logged_in') else ''
+    host = row.get('site_host')
+    if text and row.get('site_id') == 'xianbao' and host in core.xianbao.HOSTS:
+        return text + ' · ' + host
+    return text
 
 
 def describe(site, row):
@@ -111,7 +113,7 @@ def account(plugin, site, aid, uid, name, now):
         if submitted:
             blocked, group, step = True, 'issue', '今日已提交，仅可只读核验'
         elif row.get('error_type') == 'MissingCredential':
-            group, step = 'issue', '请登录 new.xianbao.fun 后同步 Cookie'
+            group, step = 'issue', '请登录 new.xianbao.fun 或 news.xianbao.fun 后同步 Cookie'
         elif row.get('logged_in'):
             group, step = 'auto', '等待定时签到或手动补签'
     if not plugin.get_state():

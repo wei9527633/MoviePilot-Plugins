@@ -5,8 +5,9 @@ from contextlib import ExitStack
 
 import requests
 
-ORIGIN = 'https://new.xianbao.fun'
-DOMAINS = ('new.xianbao.fun', 'xianbao.fun')
+HOSTS = ('new.xianbao.fun', 'news.xianbao.fun')
+DOMAINS = (*HOSTS, 'xianbao.fun')
+ORIGIN = 'https://' + HOSTS[0]
 META = '/zb_users/theme/xianbao_theme/script/meta.php?type=index&pagination=1'
 CENTER = '/Ucenter'
 SIGN = '/zb_users/plugin/mochu_us/cmd.php?act=qiandao'
@@ -23,19 +24,21 @@ MESSAGES = {
 }
 
 
-def eligible(cookie):
+def eligible(cookie, host=None):
     domain = str(cookie.get('domain') or '').lower()
-    return (domain in ('new.xianbao.fun', '.new.xianbao.fun', '.xianbao.fun')
+    hosts = HOSTS if host is None else (host,)
+    return ((domain in hosts or (domain.startswith('.') and domain[1:] in hosts)
+             or (domain == '.xianbao.fun' and cookie.get('hostOnly') is not True))
             and (cookie.get('path') or '/') == '/'
             and bool(re.fullmatch(r'[!#$%&\'*+.^_`|~0-9A-Za-z-]+', str(cookie.get('name') or '')))
             and bool(cookie.get('value')) and not re.search(r'[\r\n;]', cookie['value']))
 
 
-def session_key(cookies):
+def session_key(cookies, host=HOSTS[0]):
     """Use whole snapshots, never merge cookie values from different sessions."""
     values = {}
     for item in cookies:
-        if not eligible(item):
+        if not eligible(item, host):
             continue
         name, value = item['name'], item['value']
         if name in values and values[name] != value:
@@ -45,6 +48,15 @@ def session_key(cookies):
                for k in values):
         return frozenset()
     return frozenset(values.items())
+
+
+def sessions(cookies):
+    """Build one browser-scoped cookie set per host. Prefer the directly visited host."""
+    direct = {c['domain'].lstrip('.') for c in cookies if eligible(c)}
+    for host in sorted(HOSTS, key=lambda h: h not in direct):
+        key = session_key(cookies, host)
+        if key:
+            yield host, key
 
 
 def identity(text):
@@ -77,14 +89,17 @@ def receipt(payload):
     return ('Rejected' if str(payload.get('code')) == '1' else None), None
 
 
-def user_center(session):
+def user_center(session, origin):
     """Read only account controls, not arbitrary posts or sign-in help text."""
     try:
         from bs4 import BeautifulSoup
-        response = session.get(ORIGIN + CENTER, timeout=(5, 8), allow_redirects=False)
+        response = session.get(origin + CENTER, timeout=(5, 8), allow_redirects=False)
         if response.status_code != 200:
-            return 'unknown'
-        soup = BeautifulSoup(response.content.decode('utf-8', 'replace'), 'html.parser')
+            return 'PageUnavailable'
+        text = response.content.decode('utf-8', 'replace')
+        if '访问确认' in text[:1500] or '正在确认浏览器环境' in text:
+            return 'Challenge'
+        soup = BeautifulSoup(text, 'html.parser')
         for el in soup.select('.Sign, button, [role=button], a[onclick], [data-sign]'):
             for label in (el.get_text(strip=True), el.get('title'), el.get('aria-label')):
                 if re.fullmatch(r'(?:今天|今日)?已(?:经)?签到(?:过|了)?[！!]?', label or ''):
@@ -92,71 +107,93 @@ def user_center(session):
         if soup.select_one('.Sign'):
             return 'unsigned'
     except Exception:
-        pass
+        return 'PageUnavailable'
     return 'unknown'
 
 
-def run(candidates, expected, *, verify, proxy, authorize, stopped, session_factory=requests.Session):
-    """Identify each candidate before binding. Never fall back after a submission."""
-    row = dict(logged_in=False, reward_confirmed=False, read_only=verify, error_type='MissingCredential')
-    with ExitStack() as stack:
-        found = {}
-        mismatch = False
-        for candidate in candidates:
+def _identify(session, origin):
+    try:
+        response = session.get(origin + META, timeout=(5, 10), allow_redirects=False)
+        if response.status_code == 200:
+            return identity(response.content.decode('utf-8', 'replace'))
+    except requests.RequestException:
+        pass
+    return None, 'PageUnavailable'
+
+
+def _connections(stack, candidates, proxy, stopped, session_factory):
+    seen = set()
+    for candidate in candidates:
+        for host, cookies in sessions(candidate['cookies']):
             if stopped():
-                return None
-            cookies = session_key(candidate['cookies'])
-            if not cookies:
+                return
+            if (host, cookies) in seen:
                 continue
+            seen.add((host, cookies))
             session = stack.enter_context(session_factory())
             session.trust_env = False
             if proxy:
                 session.proxies.update(http=proxy, https=proxy)
-            session.headers.update({'Referer': ORIGIN + '/', 'Cache-Control': 'no-cache',
+            session.headers.update({'Referer': 'https://' + host + '/', 'Cache-Control': 'no-cache',
                                     'Accept-Language': 'zh-CN,zh;q=0.9',
                                     'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36'})
             for name, value in cookies:
-                session.cookies.set(name, value, domain=DOMAINS[0], path='/', secure=True)
-            try:
-                response = session.get(ORIGIN + META, timeout=(5, 10), allow_redirects=False)
-                if response.status_code != 200:
-                    row['error_type'] = 'PageUnavailable'
+                session.cookies.set(name, value, domain=host, path='/', secure=True)
+            yield session, host, candidate
+
+
+def run(candidates, expected, *, verify, proxy, authorize, stopped, session_factory=requests.Session):
+    """Resolve the account across both hosts before the single daily write."""
+    row = dict(logged_in=False, reward_confirmed=False, read_only=verify, error_type='MissingCredential')
+    with ExitStack() as stack:
+        connections = _connections(stack, candidates, proxy, stopped, session_factory)
+
+        def matching():
+            account = expected
+            for session, host, candidate in connections:
+                origin = 'https://' + host
+                uid, error = _identify(session, origin)
+                if not uid:
+                    row['error_type'] = error
                     continue
-                uid, error = identity(response.content.decode('utf-8', 'replace'))
-            except Exception:
-                row['error_type'] = 'PageUnavailable'
-                continue
-            if not uid:
-                row['error_type'] = error
-                continue
-            if expected and expected != uid:
-                mismatch = True
-                continue
-            found.setdefault(uid, (session, candidate))
-            if expected:
-                break
-        if len(found) != 1:
-            if found or mismatch:
-                row['error_type'] = 'uid_required' if found else 'uid_mismatch'
+                if expected and expected != uid:
+                    row['error_type'] = 'uid_mismatch'
+                    continue
+                if account and account != uid:
+                    row['error_type'] = 'uid_required'
+                    return
+                account = uid
+                yield session, host, candidate, uid
+
+        # A pinned UID can stop at the first working host. Otherwise rule out
+        # different users across both uploads and both hosts before binding.
+        matches = matching() if expected else list(matching())
+        if row['error_type'] == 'uid_required':
             return row
-        uid, (session, candidate) = next(iter(found.items()))
+        for session, host, candidate, uid in matches:
+            if stopped():
+                return None
+            origin = 'https://' + host
+            state = user_center(session, origin)
+            if state in ('Challenge', 'PageUnavailable'):
+                row['error_type'] = state
+                continue
+            if state != 'signed' and not verify:
+                if stopped():
+                    return None
+                actual, error = _identify(session, origin)
+                if actual != uid:
+                    if actual:
+                        return dict(row, error_type='uid_mismatch')
+                    row['error_type'] = error
+                    continue
+            break
+        else:
+            return None if stopped() else row
         if stopped():
             return None
         row.update(uid=uid, logged_in=True, error_type='', source_label=candidate['label'],
-                   source_update=candidate['updated_at'])
-        state = user_center(session)
-        row['checkin_site_state'] = state
-        # Recheck before any write if the account page rotated a session cookie.
-        if state != 'signed' and not verify:
-            try:
-                current = session.get(ORIGIN + META, timeout=(5, 10), allow_redirects=False)
-                actual, error = identity(current.content.decode('utf-8', 'replace'))
-                if current.status_code != 200 or actual != uid:
-                    return dict(logged_in=False, reward_confirmed=False, error_type=error or 'uid_mismatch')
-            except Exception:
-                return dict(logged_in=False, reward_confirmed=False, error_type='PageUnavailable')
-        if stopped():
-            return None
+                   source_update=candidate['updated_at'], site_host=host, checkin_site_state=state)
         decision = authorize(uid, not verify and state != 'signed')
         if decision == 'cancelled':
             return None
@@ -167,7 +204,7 @@ def run(candidates, expected, *, verify, proxy, authorize, stopped, session_fact
         elif not verify and decision == 'submit':
             row.update(checkin_sign_requests=1, error_type='Uncertain')
             try:
-                response = session.get(ORIGIN + SIGN, timeout=(5, 12), allow_redirects=False,
+                response = session.get(origin + SIGN, timeout=(5, 12), allow_redirects=False,
                                        headers={'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json'})
                 status, amount = receipt(response.json()) if response.status_code == 200 else (None, None)
             except Exception:
@@ -177,7 +214,7 @@ def run(candidates, expected, *, verify, proxy, authorize, stopped, session_fact
                            reward_amount=amount, error_type='')
             elif status:
                 row['error_type'] = status
-            elif not stopped() and user_center(session) == 'signed':
+            elif not stopped() and user_center(session, origin) == 'signed':
                 row.update(reward_confirmed=True, checkin_site_state='signed', checkin_status='already',
                            error_type='')
         return row

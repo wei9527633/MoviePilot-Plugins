@@ -65,7 +65,7 @@ def snapshot_cookies(data, now, domains, *, keep_duplicates=False):
 
 def cookies_complete(cookies, domains):
     if domains == xianbao.DOMAINS:
-        return bool(xianbao.session_key(cookies))
+        return any(xianbao.sessions(cookies))
     if domains == SITES['chiphell']['domains']:
         return chiphell.has_auth_cookie(cookies)
     if domains == dian115.DOMAINS:

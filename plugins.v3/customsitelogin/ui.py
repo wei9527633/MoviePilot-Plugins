@@ -221,6 +221,7 @@ def form(plugin):
                 'dian115_run_once': False, 'dian115_signin_mode': 'normal',
                 'sehuatang_manual_id': '', 'sehuatang_manual_name': '',
                 'sehuatang_manual_uid': '', 'sehuatang_manual_cookie': '',
+                'xianbao_cookie_host': core.xianbao.HOSTS[0],
                 'xianbao_source_mode': 'mp', 'xianbao_manual_uid': '', 'xianbao_manual_cookie': '',
                 'chiphell_source_mode': 'mp', 'chiphell_manual_uid': '',
                 'chiphell_manual_cookie': '', 'dian115_source_mode': 'mp',
@@ -297,6 +298,10 @@ def form(plugin):
                             {'title':'手动输入 Cookie','value':'manual'}],
                      variant='outlined', density='comfortable',
                      **{'hide-details':True}, style='margin-bottom:12px;'),
+                *([node('VSelect', model='xianbao_cookie_host', label='手动 Cookie 来源域名',
+                        items=list(core.xianbao.HOSTS), variant='outlined', density='comfortable',
+                        hint='仅在填写新 Cookie 时生效。CookieCloud 自动按域名选择。', **{'persistent-hint': True},
+                        style='margin-bottom:12px;')] if site_id == 'xianbao' else []),
                 node('VRow', content=[
                     col(field(site_id + '_manual_uid', '数字 UID（可留空自动识别）', autocomplete='off',
                               hint='手动模式须填 UID。自动模式首次遇到多个会话须先指定 UID' if not chiphell else '留空可在站点页点击读取 UID'), md=6),
@@ -401,9 +406,9 @@ def form(plugin):
         ], style='margin-top:2px;margin-bottom:4px;'),
         schedule('dian115'),
     ])
-    xian = section('5 · 线报酷', 'new.xianbao.fun · 每日签到一次，按站点回执统计积分。', [
-        note('先登录线报酷并同步 CookieCloud，再在「基础与计划」启用线报酷。首次核验自动绑定 UID。若识别出不同账号，请填写目标 UID。'),
-        node('VExpansionPanels', content=[site_credential_panel('xianbao', '填写 new.xianbao.fun 的完整 Cookie，保存后不回显')],
+    xian = section('5 · 线报酷', 'new.xianbao.fun / news.xianbao.fun · 两个域名共用每日签到记录。', [
+        note('任选一个域名登录并同步 CookieCloud，在「基础与计划」启用线报酷。插件只使用适用于该域名的 Cookie。首次核验自动绑定 UID，若两个域名登录了不同账号，请指定目标 UID。'),
+        node('VExpansionPanels', content=[site_credential_panel('xianbao', '请选择复制 Cookie 时使用的域名，保存后不回显')],
              multiple=True, style=grid_style),
         schedule('xianbao'),
     ])

@@ -162,10 +162,16 @@ def resolve_sources(account, *, mp_key, mp_password, legacy_sources=None):
     return result
 
 
-def parse_site_cookie(value, site_id='sehuatang'):
+def parse_site_cookie(value, site_id='sehuatang', *, cookie_host=None):
     """Parse a site Cookie header without logging or returning the raw text."""
     if not isinstance(value, str) or not value.strip() or len(value) > 16384:
         raise ValueError('invalid manual cookie')
+    if site_id == 'xianbao':
+        from . import xianbao
+        if cookie_host is None:
+            cookie_host = xianbao.HOSTS[0]
+        if cookie_host not in xianbao.HOSTS:
+            raise ValueError('线报酷 Cookie 来源域名无效')
     cookies = []
     for part in value.split(';'):
         part = part.strip()
@@ -178,7 +184,7 @@ def parse_site_cookie(value, site_id='sehuatang'):
             raise ValueError('invalid manual cookie')
         domains = {
             'sehuatang': '.sehuatang.org', 'chiphell': '.chiphell.com',
-            'dian115': 'm.dian115.com', 'xianbao': 'new.xianbao.fun',
+            'dian115': 'm.dian115.com', 'xianbao': cookie_host,
         }
         if site_id not in domains:
             raise ValueError('unknown manual cookie site')
@@ -188,8 +194,7 @@ def parse_site_cookie(value, site_id='sehuatang'):
         })
     names = {item['name'] for item in cookies}
     if site_id == 'xianbao':
-        from .xianbao import session_key
-        complete = bool(session_key(cookies))
+        complete = bool(xianbao.session_key(cookies, cookie_host))
     elif site_id == 'chiphell':
         from .chiphell import has_auth_cookie
         complete = has_auth_cookie(cookies)
@@ -209,7 +214,7 @@ def parse_manual_cookie(value):
 def manual_candidate(spec, now, site_id='sehuatang'):
     return {
         'label': spec['label'], 'updated_at': now.isoformat(),
-        'cookies': parse_site_cookie(spec['manual_cookie'], site_id),
+        'cookies': parse_site_cookie(spec['manual_cookie'], site_id, cookie_host=spec.get('cookie_host')),
     }
 
 
@@ -224,7 +229,7 @@ def cookiecloud_candidates(downloaded, domains, site_id, now):
         if domain not in allowed or not isinstance(header, str):
             continue
         try:
-            cookies = parse_site_cookie(header, site_id)
+            cookies = parse_site_cookie(header, site_id, cookie_host=domain)
         except ValueError:
             continue
         result.append({

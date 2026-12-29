@@ -22,7 +22,8 @@ def candidate(value='private-test', age=0):
 
 
 class Session:
-    def __init__(self, *ids, reply=None, center=''):
+    def __init__(self, *ids, reply=None, center='', host='new.xianbao.fun'):
+        self.origin = 'https://' + host
         self.ids = list(ids)
         self.reply = reply
         self.center = center
@@ -36,11 +37,13 @@ class Session:
         pass
 
     def get(self, url, **options):
-        assert url.startswith(xb.ORIGIN + '/') and options['allow_redirects'] is False
-        path = url[len(xb.ORIGIN):]
+        assert url.startswith(self.origin + '/') and options['allow_redirects'] is False
+        path = url[len(self.origin):]
         self.visits.append(path)
         if path == xb.META:
             uid = self.ids.pop(0)
+            if uid is None:
+                return Mock(status_code=503, content=b'')
             return Mock(status_code=200, content=f'window.__xb_uid={uid};'.encode())
         if path == xb.CENTER:
             return Mock(status_code=200, content=self.center.encode())
@@ -69,8 +72,10 @@ class XianbaoTests(unittest.TestCase):
         p._panel_tasks = {}
         p._checkin_enabled = False
 
-    def invoke(self, *sessions, verify=False):
-        self.p._load_site_candidates = lambda *a: ([candidate(str(i)) for i in range(len(sessions))], [])
+    def invoke(self, *sessions, verify=False, choices=None):
+        if choices is None:
+            choices = [candidate(str(i)) for i in range(len(sessions))]
+        self.p._load_site_candidates = lambda *a: (choices, [])
         factory = Mock(side_effect=sessions)
         original = xb.run
         with patch.object(xb, 'run', side_effect=lambda *a, **kw: original(*a, session_factory=factory, **kw)):
@@ -179,3 +184,101 @@ class XianbaoTests(unittest.TestCase):
         self.assertEqual(self.invoke()['data']['error_type'], 'MissingCredential')
         self.p._sites = []
         self.assertFalse(self.p.run_site('xianbao')['success'])
+
+
+    def dual(self):
+        return [dict(candidate(), cookies=[cookie('a'), cookie('b', domain='news.xianbao.fun')])]
+
+    def pin(self):
+        self.p._apply_site_credential('xianbao', '42', '', 'mp')
+        self.p._uids = {'xianbao': '42'}
+
+    def test_cloud_scope_and_domain_specific_dedup(self):
+        news = cookie(domain='news.xianbao.fun', hostOnly=True)
+        raw, status, _ = cloud._describe({'cookie_data': {'group': [cookie('a'), news]}}, NOW, 'xianbao')
+        self.assertIn('news.xianbao.fun', status)
+        self.assertEqual(list(xb.sessions(raw)), [
+            ('new.xianbao.fun', frozenset({('session', 'a')})),
+            ('news.xianbao.fun', frozenset({('session', 'private-test')}))])
+        self.assertTrue(core.cookies_complete([news], xb.DOMAINS))
+        first, second = candidate(), dict(candidate(age=1), cookies=[news])
+        self.assertEqual(cloud.ordered('xianbao', [second, first, first]), [first, second])
+        self.assertFalse(list(xb.sessions([cookie(domain='news.xianbao.fun.invalid')])))
+        self.assertFalse(list(xb.sessions([cookie(domain='.xianbao.fun', hostOnly=True)])))
+        self.assertEqual([h for h, _ in xb.sessions([cookie('a'), cookie('b'), news])], ['news.xianbao.fun'])
+
+    def test_news_only_uses_news_for_every_request(self):
+        news = Session('42', '42', host='news.xianbao.fun', reply=dict(code=0, msg='签到成功'))
+        choice = dict(candidate(), cookies=[cookie('b', domain='.news.xianbao.fun')])
+        result = self.invoke(news, choices=[choice])
+        self.assertTrue(result['success'])
+        self.assertEqual(news.visits, [xb.META, xb.CENTER, xb.META, xb.SIGN])
+        self.assertEqual(news.headers['Referer'], news.origin + '/')
+        news.cookies.set.assert_called_once_with('session', 'b', domain='news.xianbao.fun', path='/', secure=True)
+        self.assertIn('news.xianbao.fun', self.p.dashboard()['rows'][0]['source'])
+        self.assertTrue(self.invoke()['data']['skipped'])
+
+    def test_uid_conflict_across_hosts_blocks_initial_binding(self):
+        a, b = Session('11'), Session('42', host='news.xianbao.fun')
+        result = self.invoke(a, b, choices=self.dual())
+        self.assertEqual(result['data']['error_type'], 'uid_required')
+        self.assertNotIn(xb.SIGN, a.visits+b.visits)
+        self.assertFalse(self.p._uids)
+
+    def test_bound_uid_isolated_host_and_shared_cookie(self):
+        self.pin()
+        a, b = Session('11'), Session('42', host='news.xianbao.fun')
+        choice = self.dual()
+        choice[0]['cookies'].append(cookie('both', name='shared', domain='.xianbao.fun'))
+        result = self.invoke(a, b, choices=choice, verify=True)
+        self.assertTrue(result['success'])
+        self.assertEqual(a.visits, [xb.META])
+        self.assertEqual(b.visits, [xb.META, xb.CENTER])
+        for session, token in ((a, 'a'), (b, 'b')):
+            self.assertEqual({call.args for call in session.cookies.set.call_args_list},
+                             {('session', token), ('shared', 'both')})
+        self.assertNotIn('xianbao_submit_v1', self.data)
+
+    def test_fallback_when_first_host_down_or_center_blocked(self):
+        self.pin()
+        for a in (Session(None), Session('42', center='<title>访问确认</title>')):
+            b = Session('42', host='news.xianbao.fun')
+            result = self.invoke(a, b, choices=self.dual(), verify=True)
+            self.assertEqual(result['data']['site_host'], 'news.xianbao.fun')
+            self.assertNotIn(xb.SIGN, a.visits+b.visits)
+
+    def test_fallback_only_before_submit(self):
+        self.pin()
+        a = Session('42', None)
+        b = Session('42', '42', host='news.xianbao.fun')
+        result = self.invoke(a, b, choices=self.dual())
+        self.assertEqual(result['data']['error_type'], 'Uncertain')
+        self.assertEqual(a.visits + b.visits, [xb.META, xb.CENTER, xb.META]*2 + [xb.SIGN, xb.CENTER])
+        retry = Session('42', '42')
+        self.invoke(retry, choices=self.dual())
+        self.assertNotIn(xb.SIGN, retry.visits)
+
+    def test_timeout_does_not_switch_to_second_host(self):
+        self.pin()
+        a, b = Session('42', '42'), Session('42', '42', host='news.xianbao.fun')
+        self.assertFalse(self.invoke(a, b, choices=self.dual())['success'])
+        self.assertEqual(b.visits, [])
+        self.assertEqual(a.visits.count(xb.SIGN), 1)
+
+    def test_manual_host_persisted_and_validated(self):
+        self.p._source_modes['xianbao'] = 'manual'
+        self.p._uids['xianbao'] = '42'
+        save = self.p._apply_site_credential
+        save('xianbao', '42', 'session=private-test', 'manual', cookie_host='news.xianbao.fun')
+        with self.assertRaises(ValueError):
+            save('xianbao', '42', 'session=a', 'manual', cookie_host='other.xianbao.fun')
+        _, specs = self.p._source_specs('xianbao')
+        rows, _ = self.p._load_site_candidates('xianbao', specs, NOW)
+        self.assertEqual([host for host, _ in xb.sessions(rows[0]['cookies'])], ['news.xianbao.fun'])
+        private = self.p._private_path()
+        data = json.loads(private.read_text())
+        del data['sites']['xianbao']['cookie_host']
+        private.write_text(json.dumps(data))
+        _, specs = self.p._source_specs('xianbao')
+        rows, _ = self.p._load_site_candidates('xianbao', specs, NOW)
+        self.assertEqual([host for host, _ in xb.sessions(rows[0]['cookies'])], ['new.xianbao.fun'])
