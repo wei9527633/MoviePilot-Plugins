@@ -1,7 +1,7 @@
 <div class="sf2">
  <Style/>
  <header>
-  <div class="sf-brand"><i></i><span>{{sheet?'双语校对':'精翻字幕助手'}}<small>{{sheet?sheet.title:'MoviePilot　/　2.1'}}</small></span></div>
+  <div class="sf-brand"><i></i><span>{{sheet?'双语校对':'精翻字幕助手'}}<small>{{sheet?sheet.title:'MoviePilot　/　'+(data.version||'2.1.1')}}</small></span></div>
   <div class="sf-btns">
    <button v-if="sheet" @click="back">返回任务</button>
    <template v-else>
@@ -15,7 +15,7 @@
  <p v-if="error||data.problem" class="sf-alert" role="alert">{{error||data.problem}}</p>
  <p v-if="notice" class="sf-tip" role="status">{{notice}}</p>
  <template v-if="!sheet">
-  <div class="sf-signals"><span :class="{on:data.enabled}">{{data.enabled?'监听中 · '+data.accounts+' 个账号':'监听关闭'}}</span><span :class="{on:data.online}">{{data.online?(data.busy?'Mac 正在制作':'Mac 已连接'):'等待 Mac'}}</span><small>上次检查　{{time(data.last)}}</small></div>
+  <div class="sf-signals"><span :class="{on:data.enabled}">{{data.enabled?'监听中 · '+data.accounts+' 个账号':'监听关闭'}}</span><span :class="{on:data.online}">{{data.online?(data.busy?'Mac 正在制作':'Mac 已连接')+(data.engineVersion?' · '+data.engineVersion:''):'等待 Mac'}}</span><small>上次检查　{{time(data.last)}}</small></div>
   <div class="sf-live" v-if="active">
     <Cover :uid="active.id" :api="api" :title="active.title"/>
     <div class="sf-info">

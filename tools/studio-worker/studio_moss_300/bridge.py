@@ -1,4 +1,5 @@
 """Worker adapter. Keep the model process separate from the translation server."""
+from . import semantics
 from .rescue import HANGUL, UNCLEAR, MODEL, suspect
 import unicodedata
 import json
@@ -102,7 +103,7 @@ def context_sensitive(text):
     import re
     return bool(re.search(r'[?？]|先生|あなた|君|俺|僕|私|ちょっと|いや|いい|そう|やめ|大丈夫|ダメ|だめ|ない|何|待って|ほら|あいつ',text))
 
-def review_translation(rows, translate, cancel, progress):
+def review_translation(rows, translate, cancel, progress, *, retry=None):
     """Use a small adjacent-dialogue retranslation only on strong mismatches."""
     import re
     def invalid(s):
@@ -132,7 +133,40 @@ def review_translation(rows, translate, cancel, progress):
             continue
         if invalid(t) or ('我' in alt and '你' not in alt and not object_error(r['jp'],alt)):
             r['zh']=alt
+    # Review fluent mismatches separately. Never borrow a future line or
+    # replace part of a group if the isolated result cannot be verified.
+    changed = 0
+    for a, b, reason in semantics.issues(rows):
+        if cancel.is_set():
+            raise RuntimeError("cancelled")
+        remaining = deadline - time.monotonic()
+        if count >= 24 or remaining < 1:
+            break
+        group = rows[a:b]
+        if any(r["jp"] == UNCLEAR or invalid(r["zh"]) for r in group):
+            continue
+        count += 1
+        progress("语义核对 · 第 %d 条" % (a+1))
+        src = [r["jp"] for r in group]
+        try:
+            alt = retry(src, remaining) if retry else translate(src, [], [])
+        except (OSError, ValueError, RuntimeError):
+            if cancel.is_set():
+                raise RuntimeError("cancelled")
+            continue
+        if cancel.is_set():
+            raise RuntimeError("cancelled")
+        if (not isinstance(alt, (list, tuple)) or len(alt) != len(group)
+                or any(not isinstance(t, str) or invalid(t) or "听不清" in t or "\n" in t
+                       or len(t) > max(24, 3*len(j)) for j,t in zip(src, alt))):
+            continue
+        alt = [t.strip() for t in alt]
+        if semantics.supports(reason, group, alt):
+            for r,t in zip(group, alt):
+                r["zh"] = t
+            changed += len(group)
     for r in rows:
         if invalid(r['zh']):
             r['zh']='［听不清］'
     validate_translation(rows)
+    return changed

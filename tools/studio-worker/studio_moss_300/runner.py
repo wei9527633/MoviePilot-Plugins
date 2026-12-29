@@ -99,7 +99,14 @@ def transcribe(audio,work,normalize,auto_review):
     cues, removed, merged = compact(cues)
     if auto_review:
         from fragments import check
-        cues, stats["joined_fragments"] = check(cues, wav, work, emit)
+        import japanese
+        cues, stats["joined_fragments"] = check(cues, wav, work, emit, stats)
+        convert = japanese.dictionary()
+        if convert:
+            try:
+                cues, stats["name_spellings"] = japanese.spelling(cues, convert)
+            except (OSError, ValueError, TypeError, KeyError, IndexError):
+                emit("片内姓名核对未完成，已保留原文", 48)
     if not cues:
         raise ValueError("no speech detected")
     stats.update(vocalizations=len(removed), repeats=len(merged))

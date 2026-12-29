@@ -161,7 +161,7 @@ def listen(wav, ranges, model, notify):
     return results
 
 
-def check(rows, wav, work, notify):
+def check(rows, wav, work, notify, stats=None):
     """Optional refinement runs in a separate process so a failed model cannot lose ASR."""
     import json
     import os
@@ -169,11 +169,35 @@ def check(rows, wav, work, notify):
     import subprocess
     import sys
     import tempfile
+    if __package__:
+        from . import japanese
+    else:
+        import japanese
+    convert = japanese.dictionary()
+    aliases = {}
+    if convert:
+        try:
+            aliases = japanese.film_names(rows, convert)
+        except (OSError, ValueError, TypeError, KeyError, IndexError):
+            convert = None
+    words = japanese.proposals(rows, aliases) if convert else []
     spans = proposals(rows)
-    if not spans:
+    # Share the existing 45s Qwen budget. Never merge a word under review
+    # into a neighbouring cue, even if it also looks like a fragment.
+    reserved = {k for i in words for k in (i-1,i)}
+    ranges = []
+    anchors = {}
+    for i in words:
+        anchors[i] = len(ranges)
+        ranges.append((rows[i-1]["start"], rows[i]["end"]))
+        if japanese.QUERY.fullmatch(rows[i]["text"].strip().rstrip("。!?！？")):
+            ranges.append((rows[i]["start"], rows[i]["end"]))
+    spans = [(i,n) for i,n in spans if reserved.isdisjoint(range(i,i+n))][:LIMIT-len(ranges)]
+    offset = len(ranges)
+    ranges.extend((rows[i]["start"], rows[i+n-1]["end"]) for i,n in spans)
+    if not ranges:
         return rows, 0
-    ranges = [(rows[i]["start"],rows[i+n-1]["end"]) for i,n in spans]
-    notify("复听残句 · 核对断句", 48)
+    notify("复听疑词与残句", 48)
     try:
         with tempfile.TemporaryDirectory(dir=work) as tmp:
             folder = Path(tmp)
@@ -183,8 +207,21 @@ def check(rows, wav, work, notify):
                            env=dict(os.environ, HF_HUB_OFFLINE="1", OMP_NUM_THREADS="4",
                                     WHISPERJAV_DISABLE_UPDATE_CHECK="1"))
             answers = json.loads((folder/"answers.json").read_text(encoding="utf-8"))
-            return apply(rows,spans,answers)
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+            if not isinstance(answers,list) or len(answers) != len(ranges):
+                return rows, 0
+            result = list(rows)
+            changed = 0
+            for i,k in anchors.items():
+                isolated = answers[k+1] if k+1 < offset else ()
+                text = japanese.repair(rows, i, answers[k], convert, isolated, aliases)
+                if text:
+                    result[i] = dict(rows[i], text=text)
+                    changed += 1
+            output = apply(result,spans,answers[offset:])
+            if stats is not None:
+                stats.update(word_checks=len(words), word_changes=changed)
+            return output
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, IndexError):
         notify("残句复听未完成，已保留原断句",48)
         return rows, 0
 
@@ -196,6 +233,6 @@ if __name__ == "__main__":
     sys.path.insert(0,str(Path(__file__).resolve().parent))
     from rescue import MODEL
     def report(i,n):
-        print(json.dumps([f"Qwen3-ASR · 残句复听 {i}/{n}",48]),flush=True)
+        print(json.dumps([f"Qwen3-ASR · 疑词与残句复听 {i}/{n}",48]),flush=True)
     answers = listen(sys.argv[1],json.loads(Path("ranges.json").read_text()),MODEL,report)
     Path("answers.json").write_text(json.dumps(answers,ensure_ascii=False),encoding="utf-8")

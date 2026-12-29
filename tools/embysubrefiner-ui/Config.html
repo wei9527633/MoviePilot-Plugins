@@ -1,6 +1,6 @@
 <div class="sf2">
  <Style/>
- <header><div class="sf-brand"><i></i><span>精翻设置<small>精翻字幕助手　/　2.1</small></span></div><div class="sf-btns"><button v-if="show_switch!==false" @click="$emit('switch')">任务</button><button class="quit" aria-label="关闭" @click="$emit('close')">×</button></div></header>
+ <header><div class="sf-brand"><i></i><span>精翻设置<small>精翻字幕助手　/　2.1.1</small></span></div><div class="sf-btns"><button v-if="show_switch!==false" @click="$emit('switch')">任务</button><button class="quit" aria-label="关闭" @click="$emit('close')">×</button></div></header>
  <main>
   <nav><button v-for="(title,i) in ['收藏监听','制作引擎','片库交付']" :class="{picked:tab===i}" @click="tab=i">{{title}}</button></nav>
   <div class="sf-tip sf-setup" role="status">
@@ -26,7 +26,7 @@
    <label>原声语言<select v-model="model.language"><option value="ja">日语</option><option value="auto">自动检测</option><option value="en">英语</option><option value="ko">韩语</option></select></label>
    <div class="sf-tip wide">{{model.language==='ja'?'MOSS BF16 主听写 · Qwen 局部复听 · Sakura 翻译':'Whisper large-v3-turbo 听写 · Sakura 翻译'}}</div>
    <label v-if="model.language==='ja'"><input v-model="model.normalize" type="checkbox">音量标准化</label>
-   <label v-if="model.language==='ja'"><input v-model="model.review" type="checkbox">复听时对比多个窗口</label>
+   <label v-if="model.language==='ja'"><input v-model="model.review" type="checkbox">多窗口复听与断句核对</label>
    <label>每批翻译行数<input type="number" min="1" max="30" v-model.number="model.batch"></label>
    <label>上下文行数<input type="number" min="0" max="10" v-model.number="model.context"></label>
    <label>翻译重试次数<input type="number" min="1" max="5" v-model.number="model.retries"></label>

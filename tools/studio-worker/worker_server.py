@@ -660,6 +660,8 @@ def sanitize_zh_line(text: str, *, studio_source: str = "") -> str:
         if s_hw != s:
             s = re.sub(r"([，！？；：])\s+", r"\1", s_hw)
 
+    if studio_source:
+        s = re.sub(r"[，、,]+(?=[。！？])", "", s)
     stripped = s.strip()
     if stripped and not re.search(r"[\u4e00-\u9fffA-Za-z0-9]", stripped):
         return ""
@@ -856,6 +858,7 @@ def translate_chat_call(
     proxy_url: str = "",
     temperature: float = 0.25,
     frequency_penalty: float = 0.12,
+    timeout: float = 120.0,
 ) -> str:
     sys_prompt, user_prompt = build_translation_prompts(
         lines=lines,
@@ -887,7 +890,7 @@ def translate_chat_call(
                 payload=payload,
                 api_key=api_key,
                 proxy_url=proxy_url,
-                timeout=120.0,
+                timeout=timeout,
             )
             choices = resp.get("choices") or []
             if not choices:
@@ -908,6 +911,22 @@ def translate_chat_call(
     raise last_exc if last_exc else RuntimeError("LLM request failed")
 
 
+def review_studio_lines(lines, glossary, remaining):
+    """One deterministic call without preview, recursion or automatic retries."""
+    raw = translate_chat_call(
+        normalize_chat_completions_url(DEFAULT_TRANSLATE_URL),
+        DEFAULT_TRANSLATE_MODEL, DEFAULT_TRANSLATE_API_KEY, lines, [],
+        match_batch_glossary(lines, glossary), context_window=0,
+        max_retries=0, temperature=0, timeout=min(15.0, remaining),
+    )
+    out = clean_model_lines(raw)
+    if len(out) != len(lines) or any(
+        needs_retry_translation(j, z) for j, z in zip(lines, out)
+    ):
+        return []
+    return [sanitize_zh_line(z, studio_source=j) for j, z in zip(lines, out)]
+
+
 def translate_batch_aligned(
     endpoint_url: str,
     model_name: str,
@@ -925,7 +944,9 @@ def translate_batch_aligned(
     if not lines:
         return []
     strict_line = studio_names and source_lang == "ja"
-    next_ctx = list(next_src or [])
+    # Sakura can translate the preview in place of the first cues, even with
+    # the right line count. Apply this on recursive splits as well.
+    next_ctx = [] if strict_line else list(next_src or [])
     matched = match_batch_glossary(lines, glossary)
     raw = translate_chat_call(
         endpoint_url,
@@ -2762,8 +2783,9 @@ def infer(folder, meta):
             checkpoint_path=folder / "stage_b.json",
         )
         if moss:
-            studio_moss.review_translation(
-                rows, translate, cancel, lambda msg: progress(msg, 98)
+            review["semantic_changes"] = studio_moss.review_translation(
+                rows, translate, cancel, lambda msg: progress(msg, 98),
+                retry=lambda lines, remaining: review_studio_lines(lines, glossary, remaining),
             )
         else:
             # Preserve source alignment after the original secondary filter.
@@ -2834,6 +2856,7 @@ class Handler(BaseHTTPRequestHandler):
                 dict(
                     ok=True,
                     protocol=2,
+                    engine_version="2.1.1",
                     busy=active is not None,
                     queue_size=0,
                     asr_modes=modes(),

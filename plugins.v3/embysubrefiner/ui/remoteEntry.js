@@ -48,7 +48,7 @@ return function render(_ctx, _cache) {
         _createElementVNode("i"),
         _createElementVNode("span", null, [
           _createTextVNode(_toDisplayString(_ctx.sheet?'双语校对':'精翻字幕助手'), 1 /* TEXT */),
-          _createElementVNode("small", null, _toDisplayString(_ctx.sheet?_ctx.sheet.title:'MoviePilot　/　2.1'), 1 /* TEXT */)
+          _createElementVNode("small", null, _toDisplayString(_ctx.sheet?_ctx.sheet.title:'MoviePilot　/　'+(_ctx.data.version||'2.1.1')), 1 /* TEXT */)
         ])
       ]),
       _createElementVNode("div", { class: "sf-btns" }, [
@@ -100,7 +100,7 @@ return function render(_ctx, _cache) {
               }, _toDisplayString(_ctx.data.enabled?'监听中 · '+_ctx.data.accounts+' 个账号':'监听关闭'), 3 /* TEXT, CLASS */),
               _createElementVNode("span", {
                 class: _normalizeClass({on:_ctx.data.online})
-              }, _toDisplayString(_ctx.data.online?(_ctx.data.busy?'Mac 正在制作':'Mac 已连接'):'等待 Mac'), 3 /* TEXT, CLASS */),
+              }, _toDisplayString(_ctx.data.online?(_ctx.data.busy?'Mac 正在制作':'Mac 已连接')+(_ctx.data.engineVersion?' · '+_ctx.data.engineVersion:''):'等待 Mac'), 3 /* TEXT, CLASS */),
               _createElementVNode("small", null, "上次检查　" + _toDisplayString(_ctx.time(_ctx.data.last)), 1 /* TEXT */)
             ]),
             (_ctx.active)
@@ -439,7 +439,7 @@ return function render(_ctx, _cache) {
         _createElementVNode("i"),
         _createElementVNode("span", null, [
           _createTextVNode("精翻设置"),
-          _createElementVNode("small", null, "精翻字幕助手　/　2.1")
+          _createElementVNode("small", null, "精翻字幕助手　/　2.1.1")
         ])
       ]),
       _createElementVNode("div", { class: "sf-btns" }, [
@@ -651,7 +651,7 @@ return function render(_ctx, _cache) {
                   }, null, 8 /* PROPS */, ["onUpdate:modelValue"]), [
                     [_vModelCheckbox, _ctx.model.review]
                   ]),
-                  _createTextVNode("复听时对比多个窗口")
+                  _createTextVNode("多窗口复听与断句核对")
                 ]))
               : _createCommentVNode("v-if", true),
             _createElementVNode("label", null, [

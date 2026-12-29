@@ -39,7 +39,7 @@ def restore(path, signature, count):
         return None
     # Legacy stage B can contain both a poisoned dictionary and expanded copies
     # in zh_list. Keep stage A (recognition), discard all unbound translations.
-    if not isinstance(saved, dict) or saved.get("studio_replies_v1") != signature:
+    if not isinstance(saved, dict) or saved.get("studio_replies_v2") != signature:
         return None
     values = saved.get("zh_list")
     if not isinstance(values, list) or len(values) != count:
@@ -51,7 +51,10 @@ def translate(rows, batch_size, context_window, translate_fn, progress, cancel, 
     total = len(rows)
     size, window = max(1, int(batch_size)), max(0, int(context_window))
     src = [str(r.get("jp") or "").strip() for r in rows]
-    signature = hashlib.sha256(json.dumps(src, ensure_ascii=False).encode()).hexdigest()
+    # Do not resume a translation made with the old lookahead policy.
+    signature = hashlib.sha256(json.dumps(
+        [src, size, window, [(r.get("start"), r.get("end")) for r in rows]],
+        ensure_ascii=False).encode()).hexdigest()
     saved = restore(path, signature, total)
     hits = 0
     neutral = {}
@@ -70,7 +73,7 @@ def translate(rows, batch_size, context_window, translate_fn, progress, cancel, 
     def save():
         if path is not None:
             try:
-                write(path, {"studio_replies_v1": signature,
+                write(path, {"studio_replies_v2": signature,
                              "zh_list": [r.get("zh") or "" for r in rows]})
             except OSError:
                 logging.getLogger(__name__).warning("Studio translation checkpoint unavailable")
@@ -82,8 +85,15 @@ def translate(rows, batch_size, context_window, translate_fn, progress, cancel, 
         first, last = pending[0], pending[-1]
         if progress:
             progress(first + 1, last + 1, total)
-        prev = [r['zh'] for r in rows[max(0, first-window):first]]
-        batch = translate_fn([src[i] for i in pending], prev, src[last+1:last+1+window])
+        start = first
+        while start > max(0, first-window):
+            left, right = rows[start-1], rows[start]
+            if ("start" in right and "end" in left and right["start"]-left["end"] >= 10
+                    or not left.get("zh") or left["zh"] == "［听不清］"):
+                break
+            start -= 1
+        prev = [r["zh"] for r in rows[start:first]]
+        batch = translate_fn([src[i] for i in pending], prev, [])
         check_cancel()
         if not isinstance(batch, (list, tuple)) or len(batch) != len(pending):
             raise RuntimeError("翻译返回行数不一致，已保留上一批进度。")
