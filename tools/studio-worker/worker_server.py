@@ -2745,7 +2745,6 @@ def infer(folder, meta):
         lang = review.get("language", meta["source_language"])
         if moss:
             rows[0]["studio_moss"] = True
-        ja = build_srt(rows, "jp", 0)
         heard = time.monotonic()
         if cancel.is_set():
             raise RuntimeError("cancelled")
@@ -2787,6 +2786,11 @@ def infer(folder, meta):
                 rows, translate, cancel, lambda msg: progress(msg, 98),
                 retry=lambda lines, remaining: review_studio_lines(lines, glossary, remaining),
             )
+            from studio_moss_300.dialogue import compact_bilingual
+
+            displayed = compact_bilingual(rows)
+            review["display_repeats_removed"] = len(rows) - len(displayed)
+            rows = displayed
         else:
             # Preserve source alignment after the original secondary filter.
             rows = postprocess_zh_segments(rows, min_display_sec=0.85)
@@ -2794,7 +2798,6 @@ def infer(folder, meta):
                 a["end"] = min(a["end"], b["start"])
             if not rows or any(not r.get("jp") for r in rows):
                 raise ValueError("alignment")
-            ja = build_srt(rows, "jp", 0)
         if not rows:
             raise ValueError("empty")
         if cancel.is_set():
@@ -2805,7 +2808,7 @@ def infer(folder, meta):
             progress=100,
             review=review,
             srt_text=build_srt(rows, "zh", 0),
-            jp_srt_text=ja,
+            jp_srt_text=build_srt(rows, "jp", 0),
             segments=len(rows),
             asr_sec=round(heard - start, 1),
             translate_sec=round(time.monotonic() - heard, 1),
@@ -2856,7 +2859,7 @@ class Handler(BaseHTTPRequestHandler):
                 dict(
                     ok=True,
                     protocol=2,
-                    engine_version="2.1.1",
+                    engine_version="2.1.3",
                     busy=active is not None,
                     queue_size=0,
                     asr_modes=modes(),

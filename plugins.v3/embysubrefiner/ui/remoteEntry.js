@@ -48,7 +48,7 @@ return function render(_ctx, _cache) {
         _createElementVNode("i"),
         _createElementVNode("span", null, [
           _createTextVNode(_toDisplayString(_ctx.sheet?'双语校对':'精翻字幕助手'), 1 /* TEXT */),
-          _createElementVNode("small", null, _toDisplayString(_ctx.sheet?_ctx.sheet.title:'MoviePilot　/　'+(_ctx.data.version||'2.1.2')), 1 /* TEXT */)
+          _createElementVNode("small", null, _toDisplayString(_ctx.sheet?_ctx.sheet.title:'MoviePilot　/　'+(_ctx.data.version||'2.1.3')), 1 /* TEXT */)
         ])
       ]),
       _createElementVNode("div", { class: "sf-btns" }, [
@@ -208,7 +208,15 @@ return function render(_ctx, _cache) {
                       : _createCommentVNode("v-if", true)
                   ]),
                   (j.id)
-                    ? (_openBlock(), _createElementBlock("small", { key: 0 }, _toDisplayString(_ctx.time(j.finished||j.created)) + "　" + _toDisplayString(j.count?j.count+' 条字幕':j.stage||'') + "　" + _toDisplayString(j.step==='archived'?'插件 1.x':j.language==='ja'?'MOSS':'Whisper') + "　" + _toDisplayString(j.imported?'已导入':j.heard?'制作 '+_ctx.duration(j.heard+j.translated):''), 1 /* TEXT */))
+                    ? (_openBlock(), _createElementBlock("small", { key: 0 }, [
+                        _createTextVNode(_toDisplayString(_ctx.time(j.finished||j.created)) + "　" + _toDisplayString(j.count?j.count+' 条字幕':j.stage||''), 1 /* TEXT */),
+                        (j.review?.display_repeats_removed>0)
+                          ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
+                              _createTextVNode(" · 精简重复 " + _toDisplayString(j.review.display_repeats_removed) + " 条", 1 /* TEXT */)
+                            ], 64 /* STABLE_FRAGMENT */))
+                          : _createCommentVNode("v-if", true),
+                        _createTextVNode("　" + _toDisplayString(j.step==='archived'?'插件 1.x':j.language==='ja'?'MOSS':'Whisper') + "　" + _toDisplayString(j.imported?'已导入':j.heard?'制作 '+_ctx.duration(j.heard+j.translated):''), 1 /* TEXT */)
+                      ]))
                     : _createCommentVNode("v-if", true),
                   (j.note)
                     ? (_openBlock(), _createElementBlock("p", { key: 1 }, [
@@ -439,7 +447,7 @@ return function render(_ctx, _cache) {
         _createElementVNode("i"),
         _createElementVNode("span", null, [
           _createTextVNode("精翻设置"),
-          _createElementVNode("small", null, "精翻字幕助手　/　2.1.2")
+          _createElementVNode("small", null, "精翻字幕助手　/　2.1.3")
         ])
       ]),
       _createElementVNode("div", { class: "sf-btns" }, [

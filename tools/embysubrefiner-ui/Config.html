@@ -1,6 +1,6 @@
 <div class="sf2">
  <Style/>
- <header><div class="sf-brand"><i></i><span>精翻设置<small>精翻字幕助手　/　2.1.2</small></span></div><div class="sf-btns"><button v-if="show_switch!==false" @click="$emit('switch')">任务</button><button class="quit" aria-label="关闭" @click="$emit('close')">×</button></div></header>
+ <header><div class="sf-brand"><i></i><span>精翻设置<small>精翻字幕助手　/　2.1.3</small></span></div><div class="sf-btns"><button v-if="show_switch!==false" @click="$emit('switch')">任务</button><button class="quit" aria-label="关闭" @click="$emit('close')">×</button></div></header>
  <main>
   <nav><button v-for="(title,i) in ['收藏监听','制作引擎','片库交付']" :class="{picked:tab===i}" @click="tab=i">{{title}}</button></nav>
   <div class="sf-tip sf-setup" role="status">

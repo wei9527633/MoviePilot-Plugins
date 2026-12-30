@@ -182,6 +182,85 @@ class SemanticTests(unittest.TestCase):
             )
 
 
+class DisplayRepeatTests(unittest.TestCase):
+    def compact(self, rows):
+        before = [r.copy() for r in rows]
+        result = dialogue.compact_bilingual(rows)
+        self.assertEqual(rows, before)
+        self.assertTrue(
+            all(
+                result[i - 1]["end"] <= result[i]["start"]
+                for i in range(1, len(result))
+            )
+        )
+        return result
+
+    def test_chant_pauses_and_max_duration(self):
+        rows = cues(*[("応援！", "加油！")] * 15)
+        for row in rows[10:]:
+            row["start"] += 3
+            row["end"] += 3
+        out = self.compact(rows)
+        self.assertEqual([r["start"] for r in out], [0, 23])
+        self.assertTrue(all(r["end"] - r["start"] <= 4 for r in out))
+        self.assertEqual(self.compact(out), out)
+
+    def test_brief_repetitions_and_voice_changes(self):
+        group = cues(*[("応援", "加油")] * 6)
+        group[3]["dual_speaker"] = True
+        self.assertEqual(self.compact(group), group)
+        for i, row in enumerate(group):
+            row.update(speaker=str(i // 3), dual_speaker=False)
+        self.assertEqual(self.compact(group), group)
+        self.assertEqual(self.compact(group[:2]), group[:2])
+
+    def test_distinct_lines_protected(self):
+        for pair in [
+            ("ううん", "不"),
+            ("待って", "等等"),
+            ("いい？", "好吗"),
+            ("はい", "嗯？"),
+            ("やめて", "停下"),
+            ("三", "三"),
+            ("来ない", "没来"),
+            ("先生", "老师"),
+        ]:
+            group = cues(*[pair] * 6)
+            self.assertEqual(self.compact(group), group)
+        group = cues(*([("分かった", "好"), ("了解", "好")] * 4))
+        self.assertEqual(self.compact(group), group)
+        group = cues(*([("はい", "好"), ("はい", "我明白")] * 4))
+        self.assertEqual(self.compact(group), group)
+
+    def test_breaths_vs_replies(self):
+        group = cues(("好き？", "喜欢吗？"), *[("ん", "嗯")] * 5, ("行こう", "走吧"))
+        self.assertEqual(self.compact(group), [group[0], group[1], group[-1]])
+        self.assertEqual(self.compact(group[1:]), [group[-1]])
+        self.assertEqual(self.compact(group[1:-1]), [group[1]])
+        self.assertEqual(len(self.compact(cues(*[("うん", "嗯")] * 5))), 1)
+        self.assertEqual(len(self.compact(cues(*[("えぇ", "哎哎")] * 2))), 1)
+
+    def test_mixed_words_and_large_gap(self):
+        group = cues(*[("ん", "嗯")] * 5, ("おはよう", "早"))
+        group[-2].update(start=21, end=22)
+        group[-1].update(start=25, end=26)
+        self.assertEqual(self.compact(group), group[-2:])
+        group = cues(("うん", "嗯"), ("ほんとに？", "真的？"), ("うん", "嗯"))
+        self.assertEqual(self.compact(group), group)
+
+    def test_within_cue(self):
+        group = cues(
+            ("そう、そう、そう", "对，对，对！"),
+            ("はい", "行，行，行"),
+            ("はい、はい、はい", "行，行，行吗？"),
+            ("やめて、やめて、やめて", "停，停，停"),
+        )
+        out = self.compact(group)
+        self.assertEqual(out[0]["zh"], "对！")
+        self.assertEqual(out[0]["jp"], group[0]["jp"])
+        self.assertEqual(out[1:], group[1:])
+
+
 class AcousticTests(unittest.TestCase):
     @staticmethod
     def audio(*lines):

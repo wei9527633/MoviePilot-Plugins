@@ -110,7 +110,12 @@ def transcribe(audio,work,normalize,auto_review):
     if not cues:
         raise ValueError("no speech detected")
     stats.update(vocalizations=len(removed), repeats=len(merged))
-    rows = [dict(start=x['start'],end=x['end'],jp=x['text'].strip(),zh='［听不清］' if x['text']==UNCLEAR else '') for x in cues]
+    rows = [
+        dict(start=x["start"], end=x["end"], jp=x["text"].strip(),
+             zh="［听不清］" if x["text"] == UNCLEAR else "",
+             speaker=x.get("speaker"), dual_speaker=bool(x.get("dual_speaker")))
+        for x in cues
+    ]
     if any(not x['jp'] or not 0<=x['start']<x['end'] or (i and rows[i-1]['end']>x['start']) for i,x in enumerate(rows)):
         raise ValueError('invalid MOSS timeline')
     (work/'result.json').write_text(json.dumps([rows,stats],ensure_ascii=False),encoding='utf-8')

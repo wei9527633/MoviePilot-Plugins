@@ -1,7 +1,7 @@
 <div class="sf2">
  <Style/>
  <header>
-  <div class="sf-brand"><i></i><span>{{sheet?'双语校对':'精翻字幕助手'}}<small>{{sheet?sheet.title:'MoviePilot　/　'+(data.version||'2.1.2')}}</small></span></div>
+  <div class="sf-brand"><i></i><span>{{sheet?'双语校对':'精翻字幕助手'}}<small>{{sheet?sheet.title:'MoviePilot　/　'+(data.version||'2.1.3')}}</small></span></div>
   <div class="sf-btns">
    <button v-if="sheet" @click="back">返回任务</button>
    <template v-else>
@@ -35,7 +35,7 @@
   <article v-for="j in list.slice((page-1)*8,page*8)" :key="j.id||j.key">
    <Cover v-if="j.id" :uid="j.id" :api="api" :title="j.title"/>
    <div class="sf-info"><div class="sf-line"><b>{{j.title}}</b><em v-if="j.id" :class="{warn:j.hold}">{{j.hold?'待核对':j.cancel&&j.step!=='cancelled'?'正在取消':j.label}}</em></div>
-    <small v-if="j.id">{{time(j.finished||j.created)}}　{{j.count?j.count+' 条字幕':j.stage||''}}　{{j.step==='archived'?'插件 1.x':j.language==='ja'?'MOSS':'Whisper'}}　{{j.imported?'已导入':j.heard?'制作 '+duration(j.heard+j.translated):''}}</small>
+    <small v-if="j.id">{{time(j.finished||j.created)}}　{{j.count?j.count+' 条字幕':j.stage||''}}<template v-if="j.review?.display_repeats_removed>0"> · 精简重复 {{j.review.display_repeats_removed}} 条</template>　{{j.step==='archived'?'插件 1.x':j.language==='ja'?'MOSS':'Whisper'}}　{{j.imported?'已导入':j.heard?'制作 '+duration(j.heard+j.translated):''}}</small>
     <p v-if="j.note">{{j.note}} <span v-if="j.next>now&&!j.hold">· {{time(j.next)}} 复查</span></p>
     <details v-if="j.message"><summary>交付详情</summary>{{j.message}}</details>
     <progress v-if="steps.includes(j.step)" :value="j.progress" max="100"></progress>
