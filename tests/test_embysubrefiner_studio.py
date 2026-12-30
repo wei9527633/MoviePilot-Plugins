@@ -356,6 +356,32 @@ class FavoriteDeliveryTest(unittest.TestCase):
         self.assertIn("迁移核验通过", job["message"])
         self.request.assert_not_called()
 
+    def test_skipped_favorite_check_in_history(self):
+        self.old["MediaSources"] = []
+        job = self.completed()
+        card = dict(job)
+        st.delivery_display(card)
+        self.assertEqual(card["note"], "字幕已同步至 Emby。")
+        self.assertIn(job["message"], card["message"])
+        self.assertIn("交付时未能确认 Emby 收藏条目", card["message"])
+        self.assertIn("已跳过自动取消收藏", card["message"])
+        st.delivery_display(card)
+        self.assertEqual(card["message"].count("已跳过自动取消收藏"), 1)
+        self.assertEqual(self.store.one(self.uid), job)
+        self.request.assert_not_called()
+
+    def test_actionable_status_stays_visible(self):
+        for step, note in [
+            ("verify", "无法确认收藏与原片一致，保留收藏。"),
+            ("done", "字幕已交付。Emby 未确认取消收藏的结果，请在 Emby 中核对。"),
+            ("done", "字幕已交付。无法读取 Emby 收藏状态，未取消收藏。"),
+            ("done", ""),
+        ]:
+            original = {"step": step, "note": note, "message": "交付记录"}
+            card = dict(original)
+            st.delivery_display(card)
+            self.assertEqual(card, original)
+
     def test_disappeared_favorite(self):
         self.items = [self.final]
         job = self.completed()

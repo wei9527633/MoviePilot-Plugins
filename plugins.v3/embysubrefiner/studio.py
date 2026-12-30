@@ -51,6 +51,17 @@ DEFAULT = dict(
 )
 
 
+def delivery_display(record):
+    """Keep historical favorite checks separate from the verified delivery."""
+    if (
+        record.get("step") == "done"
+        and record.get("note") == "字幕已交付。无法确认收藏与原片一致，保留收藏。"
+    ):
+        detail = "交付时未能确认 Emby 收藏条目对应这部影片，已跳过自动取消收藏。"
+        record["note"] = "字幕已同步至 Emby。"
+        record["message"] = " · ".join(filter(None, (record.get("message"), detail)))
+
+
 def options(cfg):
     c = {k: cfg.get(k, v) for k, v in DEFAULT.items()}
     for k, lo, hi in [

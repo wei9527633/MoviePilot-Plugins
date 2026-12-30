@@ -48,7 +48,7 @@ return function render(_ctx, _cache) {
         _createElementVNode("i"),
         _createElementVNode("span", null, [
           _createTextVNode(_toDisplayString(_ctx.sheet?'双语校对':'精翻字幕助手'), 1 /* TEXT */),
-          _createElementVNode("small", null, _toDisplayString(_ctx.sheet?_ctx.sheet.title:'MoviePilot　/　'+(_ctx.data.version||'2.1.1')), 1 /* TEXT */)
+          _createElementVNode("small", null, _toDisplayString(_ctx.sheet?_ctx.sheet.title:'MoviePilot　/　'+(_ctx.data.version||'2.1.2')), 1 /* TEXT */)
         ])
       ]),
       _createElementVNode("div", { class: "sf-btns" }, [
@@ -439,7 +439,7 @@ return function render(_ctx, _cache) {
         _createElementVNode("i"),
         _createElementVNode("span", null, [
           _createTextVNode("精翻设置"),
-          _createElementVNode("small", null, "精翻字幕助手　/　2.1.1")
+          _createElementVNode("small", null, "精翻字幕助手　/　2.1.2")
         ])
       ]),
       _createElementVNode("div", { class: "sf-btns" }, [
