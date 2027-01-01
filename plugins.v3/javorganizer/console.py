@@ -39,6 +39,7 @@ def overview(plugin, busy):
                  cleanup=bool(plugin._config.get("qb_auto_delete_enabled", True)),
                  resume=bool(plugin._config.get("quota_resume")))
     state["provider"] = plugin._translator.provider
+    state["mac_managed"] = bool(getattr(plugin._translator, "mac_url", ""))
     state["sites"] = [k for k in plugin._scraper.enabled_sources if k in SITES]
     state["dict_ready"] = bool(plugin._dict_pack and plugin._dict_pack.enabled and plugin._dict_pack.is_ready())
     with sqlite3.connect(plugin._history_db) as db:

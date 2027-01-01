@@ -11,6 +11,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import urllib.parse
 import zipfile
 from pathlib import Path
@@ -77,6 +79,48 @@ def _hms_to_sec(h: str, m: str, s: str, ms: str, centi: bool = False) -> float:
     return int(h) * 3600 + int(m) * 60 + int(s) + frac
 
 
+_AD = re.compile(r"https?://|www\.|t\.me/|加入.{0,5}[群组]|关注.{0,6}公众号|扫码.{0,6}观看|博彩|成人视频下载", re.I)
+_NOISE = re.compile(r"[啊哦嗯唔诶哎哈呀呃噢呼哼欸]+")
+_TAG = re.compile(r"<[^>\n]{1,100}>|\{[^}\n]{1,200}\}")
+
+
+def _content_metrics(text, starts, ends):
+    from collections import Counter
+    if _ASS_DIALOGUE_RE.search(text):
+        lines = [line.split(",", 9)[-1] for line in text.splitlines()
+                 if _ASS_DIALOGUE_RE.match(line)]
+    else:
+        lines = []
+        current = None
+        for line in text.splitlines():
+            if _SRT_TIME_RE.search(line):
+                current = len(lines)
+                lines.append("")
+            elif current is not None:
+                if not line.strip():
+                    current = None
+                elif not line.strip().isdigit():
+                    lines[current] += line.strip()
+    lines = [_TAG.sub("", x.replace("\\N", " ")) for x in lines]
+    keys = [re.sub(r"[^\w一-鿿]", "", x).lower() for x in lines]
+    keys = [x for x in keys if x]
+    n = max(len(keys), 1)
+    top = max(Counter(keys).values(), default=0) / n
+    repeats = sum(a == b for a, b in zip(keys, keys[1:])) / n
+    filler = sum(bool(_NOISE.fullmatch(x)) for x in keys) / n
+    ads = sum(bool(_AD.search(x)) for x in lines) / n
+    bad = sum(b <= a or (i > 0 and a < starts[i-1] - 5)
+              for i, (a, b) in enumerate(zip(starts, ends))) / max(len(starts), 1)
+    # Measure spread without requiring constant dialogue in quiet scenes.
+    span = max(ends, default=0)
+    bins = len({min(11, int(t * 12 / max(span, 1))) for t in starts})
+    invalid = (n < 10 or top >= .70 or repeats >= .75 or ads >= .25
+               or filler >= .90 or bad >= .25 or len(keys) < len(starts) * .5)
+    score = (min(12, n / 20) + bins - 45 * repeats - 32 * top
+             - 22 * filler - min(30, ads * 250) - 40 * bad)
+    return {"usable": not invalid, "quality": score}
+
+
 def _extract_sub_metrics(text: str, ext: str = ".srt") -> Dict[str, Any]:
     """Parse cue count, start/end timestamps, and Chinese presence."""
     starts: List[float] = []
@@ -89,6 +133,7 @@ def _extract_sub_metrics(text: str, ext: str = ".srt") -> Dict[str, Any]:
         for m in _SRT_TIME_RE.finditer(text):
             starts.append(_hms_to_sec(m.group(1), m.group(2), m.group(3), m.group(4)))
             ends.append(_hms_to_sec(m.group(5), m.group(6), m.group(7), m.group(8)))
+    content = _content_metrics(text, starts, ends)
     cue_count = len(ends)
     first_sec = min(starts) if starts else 0.0
     last_sec = max(ends) if ends else 0.0
@@ -101,7 +146,8 @@ def _extract_sub_metrics(text: str, ext: str = ".srt") -> Dict[str, Any]:
         "bad_chars": bad_chars,
         "is_garbled": is_garbled,
         "is_chinese": _is_chinese_text(text),
-        "is_valid": cue_count >= 15 and not is_garbled,
+        "quality": content["quality"],
+        "is_valid": cue_count >= 15 and not is_garbled and content["usable"],
     }
 
 
@@ -237,7 +283,7 @@ def _score_candidate(
         if ratio < 0.65 or ratio > 1.25:
             return None
 
-    score = float(source_bonus)
+    score = float(source_bonus) + float(metrics.get("quality", 0))
     if metrics.get("is_chinese"):
         score += 30.0
     if cue_count >= 40:
@@ -276,6 +322,55 @@ def _score_candidate(
         score += max(0.0, 40.0 * (1.0 - min(diff_ratio / 0.5, 1.0)))
 
     return score
+
+
+# MoviePilot signs the stream URL. Never fetch a whole video when Range is ignored.
+_CID_LOCK = threading.Lock()
+_cid_next = 0.0
+
+
+def stream_cid(size, stream_url, gate=None):
+    global _cid_next
+    if not size or int(size) < 0xF000:
+        return ""
+    size = int(size)
+    with _CID_LOCK:
+        if _cid_next - time.monotonic() > 3:
+            return ""
+        time.sleep(max(0.0, _cid_next - time.monotonic()))
+        try:
+            if gate:
+                gate.wait(upload=True)
+            _cid_next = time.monotonic() + 2
+            url, headers = stream_url()
+            parsed = urllib.parse.urlsplit(url)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username:
+                return ""
+            h = hashlib.sha1()
+            with requests.Session() as client:
+                client.trust_env = False
+                for start in (0, size // 3, size - 0x5000):
+                    end = start + 0x5000 - 1
+                    if gate:
+                        gate.wait()
+                    meta = dict(headers or {})
+                    meta.update({"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"})
+                    with client.get(url, headers=meta, stream=True, allow_redirects=False, timeout=(4, 8)) as r:
+                        if r.status_code in (403, 429):
+                            _cid_next = time.monotonic() + 1800
+                            if gate:
+                                gate.http(r)
+                        if (r.status_code != 206 or r.headers.get("Content-Range") != f"bytes {start}-{end}/{size}"
+                                or r.headers.get("Content-Encoding", "identity").lower() != "identity"):
+                            return ""
+                        block = r.raw.read(0x5000)
+                        if len(block) != 0x5000:
+                            return ""
+                        h.update(block)
+            return h.hexdigest().upper()
+        except Exception as exc:
+            logger.debug("[JavOrganizer] 115 指纹读取未完成，改用番号 (%s)", type(exc).__name__)
+            return ""
 
 
 def compute_xunlei_cid(file_path: Path) -> str:
@@ -811,6 +906,54 @@ class SubtitleFinder:
         lang = "chs" if _is_chinese_text(text) else "und"
         return self._save_subtitle(out_dir, stem, text, best.suffix.lower(), lang, "local_library")
 
+    def _from_cid(
+        self,
+        cid: str,
+        out_dir: Path,
+        stem: str,
+        number: str,
+        parsed: Optional[ParsedFile] = None,
+        expected_duration_sec: Optional[float] = None,
+        meta: Optional[Any] = None,
+    ) -> Optional[Tuple[float, SubtitleResult]]:
+        if not self.enable_thunder:
+            return None
+
+        if not re.fullmatch("[0-9A-F]{40}", cid):
+            return None
+        url = f"https://api-shoulei-ssl.xunlei.com/oracle/subtitle?cid={cid}"
+        r = requests.get(url, proxies=self.proxies, timeout=10)
+        if r.status_code != 200:
+            return None
+        items = (r.json() or {}).get("data") or []
+        best = None
+        for it in sorted([x for x in items if isinstance(x, dict) and x.get("url")],
+                         key=lambda x: float(x.get("score") or 0), reverse=True)[:3]:
+            try:
+                sr = requests.get(it["url"], proxies=self.proxies, timeout=8)
+                if sr.status_code != 200 or len(sr.content) < 200:
+                    continue
+                text = _decode_bytes_to_utf8(sr.content)
+                ext = "." + (it.get("ext") or "srt").lower().lstrip(".")
+                if ext not in SUB_EXTS:
+                    ext = ".ass" if "[Script Info]" in text else ".srt"
+                metrics = _extract_sub_metrics(text, ext)
+                foreign = not metrics["is_chinese"]
+                if foreign and not (self.translate_foreign_sub and self.translator and ext == ".srt"):
+                    continue
+                sc = _score_candidate(parsed, metrics, number, expected_duration_sec, 35 if not foreign else 0)
+                if sc is not None and (not best or sc > best[0]):
+                    best = (sc, text, ext, foreign)
+            except Exception:
+                continue
+        if best:
+            sc, text, ext, foreign = best
+            if foreign:
+                text = self.translator.translate_srt_blocks(text)
+            return sc, self._save_subtitle(out_dir, stem, to_simplified(text), ext, "chs",
+                                           "thunder_cid_translated" if foreign else "thunder_cid", translated=foreign)
+        return None
+
     def _from_thunder(
         self,
         source_video: Optional[Path],
@@ -823,40 +966,6 @@ class SubtitleFinder:
     ) -> Optional[Tuple[float, SubtitleResult]]:
         if not self.enable_thunder:
             return None
-
-        # 1. Exact CID hash match when local source video is available
-        if source_video and source_video.exists() and source_video.is_file():
-            cid = compute_xunlei_cid(source_video)
-            if cid:
-                cid_url = f"https://api-shoulei-ssl.xunlei.com/oracle/subtitle?cid={cid}"
-                try:
-                    r = requests.get(cid_url, proxies=self.proxies, timeout=12)
-                    if r.status_code == 200:
-                        items = (r.json() or {}).get("data") or []
-                        for it in sorted(
-                            [x for x in items if isinstance(x, dict) and x.get("url")],
-                            key=lambda x: float(x.get("score") or 0),
-                            reverse=True,
-                        )[:3]:
-                            sr = requests.get(it["url"], proxies=self.proxies, timeout=15)
-                            if sr.status_code != 200 or len(sr.content) < 200:
-                                continue
-                            text = _decode_bytes_to_utf8(sr.content)
-                            ext = "." + (it.get("ext") or "srt").lower().lstrip(".")
-                            if ext not in SUB_EXTS:
-                                ext = ".ass" if "[Script Info]" in text else ".srt"
-                            metrics = _extract_sub_metrics(text, ext)
-                            if not metrics.get("is_valid"):
-                                continue
-                            if metrics.get("is_chinese"):
-                                res = self._save_subtitle(out_dir, stem, to_simplified(text), ext, "chs", "thunder_cid")
-                                return 200.0, res
-                            if self.translate_foreign_sub and self.translator and ext == ".srt":
-                                zh_text = self.translator.translate_srt_blocks(text)
-                                res = self._save_subtitle(out_dir, stem, zh_text, ".srt", "chs", "thunder_cid_translated", translated=True)
-                                return 190.0, res
-                except Exception:
-                    pass
 
         # 2. Fallback query by JAV number with strict filtering & duration scoring
         qurl = f"https://api-shoulei-ssl.xunlei.com/oracle/subtitle?name={urllib.parse.quote(number)}"
@@ -898,7 +1007,6 @@ class SubtitleFinder:
                 named_filtered.append(it)
 
             best: Optional[Tuple[float, str, str, bool, str]] = None
-            quick_stop = 65.0 if expected_duration_sec else 55.0
             for it in named_filtered[:4]:
                 try:
                     sr = requests.get(it["url"], proxies=self.proxies, timeout=8)
@@ -917,8 +1025,6 @@ class SubtitleFinder:
                         sc = _score_candidate(parsed, metrics, sname, expected_duration_sec, source_bonus=bonus)
                         if sc is not None and (best is None or sc > best[0]):
                             best = (sc, to_simplified(text), ext, False, "thunder")
-                            if sc >= quick_stop:
-                                break
                     elif self.translate_foreign_sub and self.translator and ext == ".srt":
                         sc = _score_candidate(parsed, metrics, sname, expected_duration_sec, source_bonus=bonus - 10.0)
                         if sc is not None and (best is None or sc > best[0]):
@@ -1062,12 +1168,10 @@ class SubtitleFinder:
                 metrics = _extract_sub_metrics(text, ".srt")
                 # Native Chinese source bonus vs machine-translated
                 src_bonus = 20.0 if is_native_zh else 0.0
-                if zh_link or metrics.get("is_chinese"):
+                if metrics.get("is_chinese"):
                     sc = _score_candidate(parsed, metrics, title_txt, expected_duration_sec, source_bonus=src_bonus + min(row_score, 40.0) * 0.25)
                     if sc is not None and (best is None or sc > best[0]):
                         best = (sc, to_simplified(text), "subtitlecat", False)
-                        if is_native_zh and sc >= 75.0:
-                            break
                 elif self.translate_foreign_sub and self.translator:
                     sc = _score_candidate(parsed, metrics, title_txt, expected_duration_sec, source_bonus=src_bonus - 10.0)
                     if sc is not None and (best is None or sc > best[0]):
@@ -1235,6 +1339,7 @@ class SubtitleFinder:
         skip_online_if_subbed: Optional[bool] = None,
         enable_ffsubsync: Optional[bool] = None,
         meta: Optional[Any] = None,
+        cid_provider=None,
     ) -> Optional[SubtitleResult]:
         if expected_duration_sec is None and source_video:
             expected_duration_sec = probe_video_duration_sec(source_video)
@@ -1266,28 +1371,47 @@ class SubtitleFinder:
         if skip_hard and parsed.has_chinese_sub:
             return None
 
-        # 4. Query online sources and pick the highest-scoring candidate
-        best_online: Optional[Tuple[float, SubtitleResult]] = None
-        for fetcher in (
-            lambda: self._from_thunder(source_video, out_dir, stem, parsed.number, parsed=parsed, expected_duration_sec=expected_duration_sec, meta=meta),
-            lambda: self._from_subtitlecat(out_dir, stem, parsed.number, parsed=parsed, expected_duration_sec=expected_duration_sec),
-            lambda: self._from_opensubtitles(out_dir, stem, parsed.number, parsed=parsed, expected_duration_sec=expected_duration_sec),
-            lambda: self._from_subdl(out_dir, stem, parsed.number, parsed=parsed, expected_duration_sec=expected_duration_sec),
-        ):
-            cand = fetcher()
-            if not cand:
-                continue
-            sc, c_res = cand
-            if best_online is None or sc > best_online[0]:
-                best_online = (sc, c_res)
-            # Short-circuit on CID exact match or confident verified Chinese match
-            if sc >= 150.0 or (expected_duration_sec and sc >= 65.0) or (not expected_duration_sec and sc >= 55.0):
-                break
+        # Keep each provider in a separate workspace until the winner is known.
+        # A later, lower-scoring file must never replace the earlier result.
+        common = dict(stem=stem, number=parsed.number, parsed=parsed,
+                      expected_duration_sec=expected_duration_sec)
+        fetchers = []
+        if self.enable_thunder:
+            def exact(folder):
+                cid = cid_provider() if cid_provider else (
+                    compute_xunlei_cid(source_video) if source_video and source_video.is_file() else "")
+                return self._from_cid(cid, out_dir=folder, **common) if cid else None
 
-        if not best_online:
-            return None
-
-        _, final_res = best_online
+            fetchers.extend([exact, lambda folder: self._from_thunder(source_video, out_dir=folder, meta=meta, **common)])
+        for enabled, fetch in ((self.enable_subtitlecat, self._from_subtitlecat),
+                                (self.enable_opensubtitles, self._from_opensubtitles),
+                                (self.enable_subdl, self._from_subdl)):
+            if enabled:
+                fetchers.append(lambda folder, fetch=fetch: fetch(out_dir=folder, **common))
+        best_online = None
+        with tempfile.TemporaryDirectory(prefix="jav-candidates-") as work:
+            for index, fetch in enumerate(fetchers):
+                folder = Path(work) / str(index)
+                folder.mkdir()
+                try:
+                    cand = fetch(folder)
+                    if not cand:
+                        continue
+                    score, result = cand
+                    path = Path(result.local_path)
+                    text = path.read_text(encoding="utf-8")
+                    metrics = _extract_sub_metrics(text, result.ext)
+                    if not metrics["is_valid"] or not metrics["is_chinese"]:
+                        continue
+                    if best_online is None or score > best_online[0]:
+                        best_online = (score, result, text)
+                except Exception as exc:
+                    logger.debug("[JavOrganizer] 字幕候选不可用 (%s)", type(exc).__name__)
+            if not best_online:
+                return None
+            _, winner, text = best_online
+            final_res = self._save_subtitle(out_dir, stem, text, winner.ext, winner.language,
+                                            winner.source, translated=winner.translated)
         if (
             do_sync
             and source_video

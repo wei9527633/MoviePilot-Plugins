@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ipaddress
+from pathlib import Path
 import threading
 import time
 import json
@@ -404,6 +405,59 @@ def _collapse_repeated_phrases(text: str) -> str:
     return re.sub(r"([^\s，。！？、,.!?]{4,20})(?:[\s，,、]*\1){2,}", r"\1", text)
 
 
+class SakuraUnavailable(RuntimeError):
+    """Transient failure. Do not cache fallback text as a successful translation."""
+
+
+_MAC_QUEUE = threading.Lock()
+
+
+def mac_endpoint(binding: Path, sakura_url: str) -> str:
+    # The trusted Worker destination comes only from the administrator's
+    # private file, never from the editable API URL or a redirect.
+    if not binding.is_file():
+        return ""
+    address = binding.read_text().strip().rstrip("/")
+    u = urllib.parse.urlsplit(address)
+    local = urllib.parse.urlsplit(sakura_url)
+    if (u.scheme != "http" or u.port != 8081 or not u.hostname
+            or str(ipaddress.IPv4Address(u.hostname)) != u.hostname
+            or not ipaddress.ip_address(u.hostname).is_private
+            or address != f"http://{u.hostname}:8081"):
+        raise SakuraUnavailable("Mac 后台绑定无效")
+    if local.hostname != u.hostname or local.port != 8080:
+        return ""
+    return address + "/sakura/translate"
+
+
+def managed_request(session, endpoint, payload):
+    keyfile = Path("/config/embysubrefiner-v2/private/worker.key")
+    if not keyfile.is_file():
+        raise SakuraUnavailable("缺少 Mac 后台配对信息")
+    key = keyfile.read_text().strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", key):
+        raise SakuraUnavailable("Mac 后台配对信息无效")
+    with _MAC_QUEUE:
+        session.trust_env = False
+        for delay in (0, 2, 6):
+            if delay:
+                time.sleep(delay)
+            try:
+                response = session.post(
+                    endpoint, json=payload, timeout=(4, 225), allow_redirects=False,
+                    headers={"Authorization": "Bearer " + key},
+                )
+            except requests.ConnectionError:
+                continue
+            except requests.RequestException:
+                break
+            if response.status_code == 200:
+                return response
+            if response.status_code not in (429, 502, 503, 504):
+                break
+    raise SakuraUnavailable("Mac 翻译暂不可用，已保留原文件，请稍后重试")
+
+
 class Translator:
     """Translates titles, plots, and subtitles to Simplified Chinese."""
 
@@ -420,6 +474,7 @@ class Translator:
         custom_glossary: str = "",
         dict_pack_skip_titles: bool = False,
         ai_override_javdb_title: bool = False,
+        worker_binding: Optional[Path] = None,
     ):
         self.provider = (provider or "gemini").lower().strip()
         self.api_key = (api_key or "").strip()
@@ -430,6 +485,10 @@ class Translator:
         else:
             self.model = (model or "deepseek-chat").strip()
         self.base_url = (base_url or "").strip()
+        self.mac_url = (
+            mac_endpoint(worker_binding, self.base_url)
+            if worker_binding and self.provider == "sakura" else ""
+        )
         self.proxy = self._resolve_proxy(proxy, use_mp_proxy)
         mode = (plot_translate_mode or "follow_ai").lower().strip()
         self.plot_translate_mode = mode if mode in ("follow_ai", "google", "off") else "follow_ai"
@@ -771,7 +830,10 @@ class Translator:
             "frequency_penalty": frequency_penalty,
             "max_tokens": min(2048, max(256, src_len * 3)),
         }
-        r = sess.post(url, json=payload, headers=headers, proxies=proxies, timeout=req_timeout)
+        if self.mac_url:
+            r = managed_request(sess, self.mac_url, payload)
+        else:
+            r = sess.post(url, json=payload, headers=headers, proxies=proxies, timeout=req_timeout)
         if r.status_code != 200:
             self.last_ai_error = f"http_{r.status_code}"
             self._log_warn(f"[JavOrganizer] Sakura 接口返回异常状态 {r.status_code} ({self.model}): {r.text[:120]}")
@@ -861,7 +923,12 @@ class Translator:
                     if (orig_rep and not retry_rep) or (not retry_rep and retry_kana < orig_kana):
                         out_txt = retry_txt
             return _collapse_repeated_phrases(out_txt)
+        except SakuraUnavailable:
+            self._log_warn("[JavOrganizer] Mac 翻译请求失败，未切换到在线翻译")
+            raise
         except Exception as e:
+            if self.mac_url:
+                raise SakuraUnavailable("Mac 翻译结果无效") from None
             err = f"{type(e).__name__}: {str(e)[:120]}"
             self.last_ai_error = err
             self._log_warn(f"[JavOrganizer] Sakura 调用异常 ({url}): {err}")
@@ -924,12 +991,12 @@ class Translator:
         src = (text or "").strip()
         if not src:
             return ""
-        if _is_pure_english_text(src):
+        if not self.mac_url and _is_pure_english_text(src):
             g_out = self._translate_google(src)
             if g_out and _CJK_RE.search(g_out):
                 return to_simplified(g_out)
         out = self._translate_sakura(src, history=history, extra_glossary=extra_glossary)
-        if out and _is_pure_english_text(out):
+        if not self.mac_url and out and _is_pure_english_text(out):
             g_out = self._translate_google(src)
             if g_out and _CJK_RE.search(g_out):
                 return to_simplified(g_out)
@@ -963,6 +1030,8 @@ class Translator:
             if out:
                 return to_simplified(out)
 
+        if self.mac_url:
+            raise SakuraUnavailable("Mac 未返回可用译文")
         # Fallback: free Google Translate
         g_out = self._translate_google(text)
         return to_simplified(g_out or text)
@@ -1077,6 +1146,8 @@ class Translator:
                     history=meta.title_zh or "",
                     extra_glossary=actress_glossary,
                 )
+                if not p_raw and self.mac_url:
+                    raise SakuraUnavailable("Mac 未返回可用简介")
                 meta.plot_zh = to_simplified(p_raw) if p_raw else to_simplified(self._translate_google(meta.plot) or meta.plot)
             else:
                 meta.plot_zh = self.translate_plot(meta.plot, extra_glossary=actress_glossary)

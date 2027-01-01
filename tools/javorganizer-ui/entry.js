@@ -135,7 +135,7 @@ function create(Vue) {
             until:s.until_ts,probe:site}
         })
         return [{name:'馒头搜索',state:d.cooldown.until>now?'冷却中':d.mteam?'已启用':'未启用',text:d.cooldown.page?'限流于第 '+d.cooldown.page+' 页':'按计划搜索',until:d.cooldown.until},
-          {name:'AI 翻译',state:d.ai_until>now?'冷却中':d.provider==='off'?'未启用':'已配置',text:d.provider+' · 词典'+(d.dict_ready?'就绪':'未就绪'),until:d.ai_until,probe:'ai'},
+          {name:'AI 翻译',state:d.ai_until>now?'冷却中':d.provider==='off'?'未启用':'已配置',text:(d.mac_managed?'Sakura · Mac 按需启动':d.provider)+' · 词典'+(d.dict_ready?'就绪':'未就绪'),until:d.ai_until,probe:'ai'},
           {name:'115 转存',state:d.monitor?'已启用':'未启用',text:'待补传 '+d.pending+' 个目录',probe:'115'},
           {name:'qB 清理',state:d.cleanup?'已启用':'未启用',text:'待复核 '+d.review+' 条',probe:'qb'},...list]
       })

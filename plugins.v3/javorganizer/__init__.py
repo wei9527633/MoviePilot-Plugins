@@ -76,9 +76,9 @@ from .router import (
 )
 from .safety import assign_subs, match_subs, qb_manifest, same_cloud_file, stable_listing, subtitle_language, subtitle_name
 from .scrapers import ScraperEngine
-from .subtitles import SUB_EXTS, SubtitleFinder, probe_video_duration_sec
+from .subtitles import SUB_EXTS, SubtitleFinder, probe_video_duration_sec, stream_cid
 from .tg_bot import TgOfflineBot
-from .translator import DEFAULT_GEMINI_MODEL, Translator, _is_pure_english_text
+from .translator import DEFAULT_GEMINI_MODEL, SakuraUnavailable, Translator, _is_pure_english_text
 
 _RT = getattr(sys, "_javorganizer_runtime_locks", None)
 if not isinstance(_RT, dict):
@@ -106,7 +106,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "番号刮削助手"
     plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer-v2.png"
-    plugin_version = "2.2.1"
+    plugin_version = "2.3.0"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -197,6 +197,7 @@ class JavOrganizer(_PluginBase):
             use_mp_proxy=use_mp_proxy,
         )
         self._translator = Translator(
+            worker_binding=(self._data_dir / "private/worker.url" if cfg.get("sakura_worker", True) else None),
             provider=str(cfg.get("ai_provider", "gemini") or "gemini"),
             api_key=str(cfg.get("ai_api_key", "") or ""),
             model=str(cfg.get("ai_model", DEFAULT_GEMINI_MODEL) or DEFAULT_GEMINI_MODEL),
@@ -2250,6 +2251,7 @@ class JavOrganizer(_PluginBase):
         replace_existing_115_meta: bool = False,
         src_path_override: str = "",
         pre_sub_res: Optional[SubtitleResult] = None,
+        sub_searched: bool = False,
     ) -> str:
         is_local = target_item.storage == "local"
         storagechain = None if is_local else StorageChain()
@@ -2285,7 +2287,7 @@ class JavOrganizer(_PluginBase):
                 )
                 if sub_res.language == "chs" and bool(self._config.get("sub_auto_badge", True)):
                     parsed.has_chinese_sub = True
-            elif bool(self._config.get("sub_enabled", True)) and sub_finder and not cloud_sibling_subs:
+            elif not sub_searched and bool(self._config.get("sub_enabled", True)) and sub_finder and not cloud_sibling_subs:
                 expected_duration_sec: Optional[float] = None
                 if is_local:
                     probe_target = source_video if (source_video and source_video.exists()) else Path(target_item.path)
@@ -2314,6 +2316,7 @@ class JavOrganizer(_PluginBase):
                         out_dir=tmp,
                         stem=stem,
                         source_video=local_video_for_sub,
+                        cid_provider=None if is_local or local_video_for_sub else self._cid_provider(target_item),
                         expected_duration_sec=expected_duration_sec,
                         meta=meta,
                     )
@@ -2917,6 +2920,28 @@ class JavOrganizer(_PluginBase):
     # ------------------------------------------------------------------
     # 115 Transfer Watcher Service
     # ------------------------------------------------------------------
+    def _cid_provider(self, item):
+        if (not self._config.get("sub_cloud_cid", True)
+                or getattr(item, "storage", "") != "u115" or not getattr(item, "size", None)):
+            return None
+
+        def resolve():
+            gate = None
+            root = Path("/config/embysubrefiner-v2")
+            if root.is_dir():
+                try:
+                    from app.plugins.embysubrefiner.connectors.flow115 import Gate
+                except ImportError:
+                    if (root / "flow115.json").exists():
+                        return ""
+                else:
+                    gate = Gate(root, {"delay": 2})
+            def stream():
+                with _U115_LOCK:
+                    return StorageChain().get_file_stream_url(item)
+            return stream_cid(item.size, stream, gate)
+        return resolve
+
     def _prepare_cloud115_candidate(
         self,
         video_item: FileItem,
@@ -2933,7 +2958,11 @@ class JavOrganizer(_PluginBase):
         parsed = self._enrich_parsed_from_mteam(parsed)
         self._apply_sibling_sub_badge(parsed, sibling_subs)
 
-        meta = self._scrape_and_translate(parsed)
+        try:
+            meta = self._scrape_and_translate(parsed)
+        except SakuraUnavailable:
+            parsed.source_error = True
+            return parsed, None, None, None
         if not meta or meta.source == "local":
             parsed.source_error = bool(getattr(getattr(self, "_scraper", None), "network_failure", False))
             return parsed, meta, None, None
@@ -2961,6 +2990,7 @@ class JavOrganizer(_PluginBase):
                     out_dir=pre_tmp,
                     stem=parsed.output_stem,
                     source_video=None,
+                    cid_provider=self._cid_provider(video_item),
                     expected_duration_sec=expected_dur,
                     meta=meta,
                 )
@@ -3188,6 +3218,7 @@ class JavOrganizer(_PluginBase):
                         cloud_sibling_subs=moved_subs,
                         pre_scraped_meta=meta,
                         pre_sub_res=pre_sub_res,
+                        sub_searched=pre_tmp is not None,
                         src_path_override=video_item.path,
                     )
                     if not final_file_abs:
@@ -6061,6 +6092,7 @@ class JavOrganizer(_PluginBase):
                                 out_dir=Path(sub_tmp),
                                 stem=old_stem,
                                 source_video=None if force_redownload_sub else local_video_p,
+                                cid_provider=None if is_local_source else self._cid_provider(video_item),
                                 expected_duration_sec=exp_dur,
                                 skip_online_if_subbed=False if force_redownload_sub else None,
                                 meta=cached_meta,
@@ -6129,7 +6161,12 @@ class JavOrganizer(_PluginBase):
                             })
                         continue
 
-                    meta = prefetched_meta if used_prefetch else self._scrape_and_translate(parsed, force_refresh=force_scrape)
+                    try:
+                        meta = prefetched_meta if used_prefetch else self._scrape_and_translate(parsed, force_refresh=force_scrape)
+                    except SakuraUnavailable as exc:
+                        self._record_manual_outcome(results, "失败", parsed.number, "", video_item.path,
+                                                    video_item.path, src_folder, "network", str(exc))
+                        continue
                     if not meta or meta.source == "local":
                         msg = f"未匹配到在线元数据 ({parsed.number})"
                         self._record_manual_outcome(
@@ -8494,6 +8531,7 @@ class JavOrganizer(_PluginBase):
                                 _field("VTextField", "ai_base_url", "自定义 Base URL（可选）", md=6, placeholder="OpenAI / DeepSeek / 本地 Sakura 地址，如 http://127.0.0.1:8080/v1"),
                             ),
                             _row(
+                                _switch("sakura_worker", "Mac 后台按需启动 Sakura", md=12, tip="需绑定精翻后台 2.1.4 或更新版本，空闲 60 秒后释放。未绑定时直连原地址"),
                                 _field("VTextField", "ai_api_key", "AI API Key", md=12, autocomplete="off", placeholder="Gemini Key / OpenAI sk-...（本地 Sakura 可留空）"),
                             ),
                             _row(
@@ -8673,6 +8711,7 @@ class JavOrganizer(_PluginBase):
                             {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "① 字幕源开关"},
                             _row(
                                 _switch("sub_enabled", "同步下载中文字幕", md=6, tip="整理时自动搜索匹配与视频时长一致的高分中文字幕"),
+                                _switch("sub_cloud_cid", "115 影片指纹匹配", md=6, tip="开启迅雷字幕时从 115 分段读取 60 KiB，失败自动按番号搜索"),
                                 _switch("sub_thunder", "迅雷 CID/番号字幕", md=6, tip="查询迅雷云字幕接口"),
                                 _switch("sub_subtitlecat", "SubtitleCat 字幕", md=6, tip="优先抓取原生中字并按点赞与时长筛选"),
                                 _switch("sub_opensubtitles", "OpenSubtitles 字幕", md=6, tip="需配合免费 OpenSubtitles API Key 使用"),
@@ -9579,6 +9618,7 @@ class JavOrganizer(_PluginBase):
             "unknown_actor": DEFAULT_UNKNOWN_ACTOR,
             "multi_actor_threshold": DEFAULT_MULTI_ACTOR_THRESHOLD,
             "multi_actor_label": DEFAULT_MULTI_ACTOR_LABEL,
+            "sakura_worker": True,
             "ai_provider": "gemini",
             "ai_model": DEFAULT_GEMINI_MODEL,
             "ai_api_key": "",
@@ -9612,6 +9652,7 @@ class JavOrganizer(_PluginBase):
             "src_fc2": True,
             "src_madou": True,
             "sub_enabled": True,
+            "sub_cloud_cid": True,
             "sub_thunder": True,
             "sub_subtitlecat": True,
             "sub_opensubtitles": False,

@@ -511,3 +511,91 @@ class TestOrganizerV2(unittest.TestCase):
         self.assertFalse(eng.client._local.failure)
         eng.client.track_status(NS(status_code=429))
         self.assertTrue(eng.client._local.failure)
+
+
+class SubtitleSelection230(unittest.TestCase):
+    @staticmethod
+    def sample(count, line):
+        def stamp(t):
+            return f"{t//3600:02d}:{t//60%60:02d}:{t%60:02d},000"
+        return "".join(f"{i}\n{stamp(t)} --> {stamp(t+2)}\n{line.format(i)}\n\n"
+                       for i in range(1, count+1) for t in [7180*i//count])
+
+    def test_stuck_transcript_rejected_with_exact_id(self):
+        from javorganizer import subtitles as s
+        bad = self.sample(40, "你好你好")
+        good = self.sample(900, "请把第{}页的内容读给我听。")
+        self.assertFalse(s._extract_sub_metrics(bad)["is_valid"])
+        def get(url, **kwargs):
+            if "oracle" in url:
+                return NS(status_code=200, json=lambda: {"data": [
+                    dict(url="bad", name="TEST-001.chs.srt", score=2),
+                    dict(url="good", name="TEST-001.chs.srt", score=1)]})
+            return NS(status_code=200, content=(good if url=="good" else bad).encode())
+        with tempfile.TemporaryDirectory() as td, patch.object(s.requests, "get", side_effect=get):
+            f=s.SubtitleFinder(use_mp_proxy=False, enable_subtitlecat=False)
+            r=f.find_and_prepare(parse_file("TEST-001.mp4"), Path(td), "TEST-001",
+                                 expected_duration_sec=7200, cid_provider=lambda:"A"*40)
+            self.assertEqual(r.source, "thunder_cid")
+            self.assertEqual(Path(r.local_path).read_text(), good)
+
+    def test_lower_scoring_source_cannot_overwrite_winner(self):
+        from javorganizer import subtitles as s
+        f = s.SubtitleFinder(use_mp_proxy=False)
+        good = self.sample(900, "请把第{}页的内容读给我听。")
+        other = self.sample(40, "候选台词第{}条")
+        def first(video, out_dir, **kw):
+            return 62, f._save_subtitle(out_dir, "TEST-001", good, ".srt", "chs", "thunder")
+        def last(out_dir, **kw):
+            return 52, f._save_subtitle(out_dir, "TEST-001", other, ".srt", "chs", "subtitlecat")
+        with tempfile.TemporaryDirectory() as td, patch.object(f, "_from_thunder", first), patch.object(f, "_from_subtitlecat", last):
+            r = f.find_and_prepare(parse_file("TEST-001.mp4"), Path(td), "TEST-001", expected_duration_sec=7200)
+            self.assertEqual(r.source, "thunder")
+            self.assertEqual(Path(r.local_path).read_text(), good)
+            self.assertEqual(len(list(Path(td).iterdir())), 1)
+
+    def test_range_matches_local_and_refuses_full_file(self):
+        import io
+        from javorganizer import subtitles as s
+        data = bytes(range(251)) * 2000
+        def get(url, headers, **kw):
+            a,b = map(int,headers["Range"].split("=")[1].split("-"))
+            r = MagicMock()
+            r.__enter__.return_value = NS(status_code=206, headers={"Content-Range": f"bytes {a}-{b}/{len(data)}"},
+                                          raw=io.BytesIO(data[a:b+1]))
+            return r
+        url = lambda: ("https://test.invalid/stream", {})
+        with tempfile.TemporaryDirectory() as td, patch.object(s, "_cid_next", 0), patch.object(s.time, "sleep"):
+            p = Path(td)/"test.mp4"
+            p.write_bytes(data)
+            with patch.object(s.requests.Session, "get", side_effect=get) as g:
+                self.assertEqual(s.stream_cid(len(data), url), s.compute_xunlei_cid(p))
+                self.assertEqual(g.call_count, 3)
+            with patch.object(s.requests.Session, "get") as req:
+                r = req.return_value.__enter__.return_value
+                r.status_code = 200
+                self.assertFalse(s.stream_cid(len(data), url))
+                r.raw.read.assert_not_called()
+                r.status_code = 206
+                r.headers = {"Content-Range":"bytes 0-20479/12345"}
+                self.assertFalse(s.stream_cid(len(data), url))
+                r.raw.read.assert_not_called()
+
+    def test_mac_binding_retry_and_no_transport_fallback(self):
+        from javorganizer import translator as t
+        with tempfile.TemporaryDirectory() as td:
+            cfg=Path(td)/"worker.url"
+            cfg.write_text("http://192.168.1.2:8081")
+            self.assertFalse(t.mac_endpoint(cfg, "http://192.168.1.3:8080"))
+            tr=t.Translator(provider="sakura", base_url="http://192.168.1.2:8080", worker_binding=cfg)
+            with patch.object(t.requests, "Session") as create, patch.object(t.time, "sleep"), patch.object(
+                    Path, "is_file", return_value=True), patch.object(Path,"read_text", return_value="a"*64), patch.object(
+                    tr, "_translate_google") as google:
+                send=create.return_value.post
+                send.side_effect=[NS(status_code=503),NS(status_code=200,json=lambda:{"choices":[{"message":{"content":"晴天"}}]})]
+                self.assertEqual(tr.translate_text("晴れ"),"晴天")
+                self.assertFalse(send.call_args.kwargs["allow_redirects"])
+                send.side_effect=[NS(status_code=503)] * 3
+                with self.assertRaises(t.SakuraUnavailable):
+                    tr.translate_text("晴れ")
+                google.assert_not_called()

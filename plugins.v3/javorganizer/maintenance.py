@@ -73,7 +73,7 @@ def _missing_translation(meta):
         not meta.title_zh or re.search(r"[ぁ-ヿ]", meta.title_zh) or (meta.plot and not meta.plot_zh)))
 
 
-def _generate(plugin, tmp, path, parsed, parts, meta=None):
+def _generate(plugin, tmp, path, parsed, parts, meta=None, video=None):
     meta = meta or plugin._scrape_and_translate(parsed)
     if not meta or meta.source == "local":
         return []
@@ -93,7 +93,8 @@ def _generate(plugin, tmp, path, parsed, parts, meta=None):
             sample_urls=meta.sample_images or [])
         files.extend(f for f in art.values() if f.stem == path.stem + "-poster")
     if "subtitle" in parts and plugin._config.get("sub_enabled", True) and plugin._sub_finder:
-        result = plugin._sub_finder.find_and_prepare(parsed=parsed, out_dir=tmp, stem=path.stem, meta=meta,
+        result = plugin._sub_finder.find_and_prepare(cid_provider=plugin._cid_provider(video) if video else None,
+                                                     parsed=parsed, out_dir=tmp, stem=path.stem, meta=meta,
                                                      expected_duration_sec=(meta.runtime or 0)*60 or None)
         if result and result.local_path:
             files.append(Path(result.local_path))
@@ -245,7 +246,7 @@ def audit(plugin, lock, action, ids, limit, before):
                 continue
             with tempfile.TemporaryDirectory(prefix="javrepair_") as td:
                 tmp = Path(td)
-                files = _generate(plugin, tmp, path, parsed, missing)
+                files = _generate(plugin, tmp, path, parsed, missing, video=next((x for x in entries if x.name == path.name), None))
                 with lock:
                     folder, latest = _files(chain, storage, path)
                     check = inspect_files(path, latest, parsed.number)

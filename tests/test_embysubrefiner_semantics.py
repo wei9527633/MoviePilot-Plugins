@@ -363,3 +363,34 @@ class AcousticTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MetadataWorkerTests(unittest.TestCase):
+    def test_metadata_lifecycle(self):
+        data = dict(model=w.DEFAULT_TRANSLATE_MODEL, messages=[
+            dict(role="system", content="translate"), dict(role="user", content="test")
+        ], url="https://invalid.example", max_tokens=50000)
+        with patch.object(w, "llm") as llm, patch.object(w, "_http_json") as chat, patch.object(w, "active", "test"):
+            chat.return_value = {"choices":[{"message":{"content":"结果"}}]}
+            self.assertEqual(w.translate_metadata(data)[0], 503)
+            self.assertEqual(w.translate_metadata(dict(data, model="unknown"))[0], 422)
+            llm.ensure_running.assert_not_called()
+            with patch.object(w, "subtitle_translating", True):
+                self.assertEqual(w.translate_metadata(data)[0], 200)
+                self.assertEqual(chat.call_args.kwargs["payload"]["max_tokens"], 2048)
+                self.assertNotIn("url", chat.call_args.kwargs["payload"])
+                timer = w.idle_timer
+                timer.cancel()
+                with patch.object(w.threading, "current_thread", return_value=timer):
+                    w.release_metadata()
+                llm.stop_if_owned.assert_not_called()
+            with patch.object(w, "active", None):
+                self.assertEqual(w.translate_metadata(data)[0], 200)
+                latest = w.idle_timer
+                latest.cancel()
+                with patch.object(w.threading, "current_thread", return_value=timer):
+                    w.release_metadata()
+                llm.stop_if_owned.assert_not_called()
+                with patch.object(w.threading, "current_thread", return_value=latest):
+                    w.release_metadata()
+                llm.stop_if_owned.assert_called_once()

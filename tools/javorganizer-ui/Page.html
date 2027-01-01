@@ -1,7 +1,7 @@
 <div class="jo" @keydown.esc.stop="!submitting && (modal=null)">
   <Style/>
   <header :inert="!!modal">
-    <div class="jo-title"><!--MARK--><div>番号刮削助手<small>MoviePilot　/　{{data?.version||'2.2.0'}}</small></div></div>
+    <div class="jo-title"><!--MARK--><div>番号刮削助手<small>MoviePilot　/　{{data?.version||'2.3.0'}}</small></div></div>
     <div class="jo-actions">
       <button @click="refresh()" aria-label="刷新"><Glyph name="refresh"/><span class="jo-full">刷新</span></button>
       <button v-if="show_switch!==false" @click="$emit('switch')" class="jo-primary">设置</button>

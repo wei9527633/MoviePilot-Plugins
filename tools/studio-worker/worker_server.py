@@ -2689,6 +2689,76 @@ cancel = threading.Event()
 llm = ManagedLLMManager()
 
 
+# Serialize cold starts and model shutdown. The recognizer needs the same
+# unified memory as Sakura, so a subtitle job has priority during ASR.
+model_gate = threading.Lock()
+subtitle_translating = False
+idle_timer = None
+METADATA_IDLE_SECONDS = 60
+
+
+def clear_idle_timer():
+    global idle_timer
+    if idle_timer is not None:
+        idle_timer.cancel()
+        idle_timer = None
+
+
+def release_metadata():
+    global idle_timer
+    with model_gate:
+        if threading.current_thread() is not idle_timer:
+            return
+        idle_timer = None
+        if not subtitle_translating:
+            llm.stop_if_owned()
+
+
+def translate_metadata(body):
+    global idle_timer
+    if not isinstance(body, dict) or body.get("model") != DEFAULT_TRANSLATE_MODEL:
+        return 422, {}
+    messages = body.get("messages")
+    if not isinstance(messages, list) or len(messages) != 2:
+        return 422, {}
+    clean = []
+    for msg, role in zip(messages, ("system", "user")):
+        if not isinstance(msg, dict) or msg.get("role") != role:
+            return 422, {}
+        text = msg.get("content")
+        if not isinstance(text, str) or not 0 < len(text) <= 24000:
+            return 422, {}
+        clean.append(dict(role=role, content=text))
+    payload = dict(
+        model=DEFAULT_TRANSLATE_MODEL, messages=clean,
+        temperature=0.1 if body.get("temperature") == 0.1 else 0.3,
+        frequency_penalty=0.25 if body.get("frequency_penalty") == 0.25 else 0.05,
+        top_p=0.8, max_tokens=_clamp_int(body.get("max_tokens"), 512, 64, 2048),
+    )
+    with model_gate:
+        if active is not None and not subtitle_translating:
+            return 503, {}
+        clear_idle_timer()
+        try:
+            llm.ensure_running(timeout_sec=120)
+            result = _http_json(
+                normalize_chat_completions_url(DEFAULT_TRANSLATE_URL),
+                method="POST", payload=payload, api_key=DEFAULT_TRANSLATE_API_KEY,
+                proxy_url="", timeout=90,
+            )
+            answer = result["choices"][0]["message"]["content"]
+            if not isinstance(answer, str) or not answer.strip():
+                return 502, {}
+            return 200, {"choices": [{"message": {"content": answer}}]}
+        except Exception as exc:
+            log.warning("Sakura metadata failed: %s", type(exc).__name__)
+            return 502, {}
+        finally:
+            idle_timer = threading.Timer(METADATA_IDLE_SECONDS, release_metadata)
+            idle_timer.daemon = True
+            idle_timer.start()
+
+
 def state(folder):
     f = folder / "job.json"
     if f.exists():
@@ -2698,7 +2768,7 @@ def state(folder):
 
 
 def infer(folder, meta):
-    global active
+    global active, subtitle_translating
     wav = folder / "audio.wav"
     start = time.monotonic()
 
@@ -2712,6 +2782,10 @@ def infer(folder, meta):
         update(status="running", stage=stage, progress=percent)
 
     try:
+        with model_gate:
+            if idle_timer is not None:
+                clear_idle_timer()
+                llm.stop_if_owned()
         progress("校验音轨", 1)
         with wave.open(str(wav), "rb") as audio:
             if audio.getparams()[:3] != (1, 2, 16000) or audio.getnframes() < 1600:
@@ -2749,7 +2823,9 @@ def infer(folder, meta):
         if cancel.is_set():
             raise RuntimeError("cancelled")
         progress("正在启动 Sakura", 50)
-        llm.ensure_running(timeout_sec=120, cancel_event=cancel)
+        with model_gate:
+            llm.ensure_running(timeout_sec=120, cancel_event=cancel)
+            subtitle_translating = True
         ctx = _clamp_int(meta.get("context"), 3, 0, 10)
         glossary = normalize_glossary(meta.get("glossary") or [])
 
@@ -2822,7 +2898,10 @@ def infer(folder, meta):
         )
     finally:
         try:
-            llm.stop_if_owned()
+            with model_gate:
+                subtitle_translating = False
+                if idle_timer is None:
+                    llm.stop_if_owned()
         finally:
             with lock:
                 try:
@@ -2859,7 +2938,8 @@ class Handler(BaseHTTPRequestHandler):
                 dict(
                     ok=True,
                     protocol=2,
-                    engine_version="2.1.3",
+                    engine_version="2.1.4",
+                    metadata_translation=True,
                     busy=active is not None,
                     queue_size=0,
                     asr_modes=modes(),
@@ -2870,6 +2950,11 @@ class Handler(BaseHTTPRequestHandler):
             self.headers.get("Authorization", ""), "Bearer " + KEY.read_text().strip()
         ):
             return self.reply(401, {})
+        if self.path == "/sakura/translate" and self.command == "POST":
+            n = int(self.headers.get("Content-Length", "0"))
+            if not 0 < n <= 128 * 1024:
+                return self.reply(413, {})
+            return self.reply(*translate_metadata(json.loads(self.rfile.read(n))))
         match = re.fullmatch(
             r"/jobs/([0-9a-f]{32})(?:/(start|cancel|ack|retry))?", self.path
         )
@@ -2995,7 +3080,9 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     server.serve_forever()
-    llm.stop_if_owned()
+    with model_gate:
+        clear_idle_timer()
+        llm.stop_if_owned()
 
 
 if __name__ == "__main__":

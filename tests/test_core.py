@@ -2406,7 +2406,7 @@ class TestPerfAndSafetyV1212(unittest.TestCase):
             finally:
                 p1._scan_lock.release()
 
-    def test_subtitle_early_exit_skips_subtitlecat_on_high_thunder_score(self):
+    def test_high_thunder_score_still_compares_other_candidates(self):
         from unittest.mock import patch
         from javorganizer.subtitles import SubtitleFinder
 
@@ -2433,7 +2433,7 @@ class TestPerfAndSafetyV1212(unittest.TestCase):
                 ]})
             if "cdn.example.com/1.srt" in url:
                 return FakeResp(text=sub_txt)
-            raise AssertionError(f"Should have short-circuited before requesting {url}")
+            return FakeResp(status=404)
 
         finder = SubtitleFinder(enable_thunder=True, enable_subtitlecat=True, skip_online_if_subbed=True)
         parsed = parse_file("IPX-811-LTX.mp4")
@@ -2441,7 +2441,9 @@ class TestPerfAndSafetyV1212(unittest.TestCase):
             res = finder.find_and_prepare(parsed, Path(td), "IPX-811-LTX", expected_duration_sec=7100)
             self.assertIsNotNone(res)
             self.assertEqual(res.source, "thunder")
-            self.assertEqual(len(called_urls), 2)
+            self.assertEqual(len(called_urls), 4)
+            self.assertIn("cdn.example.com/2.srt", called_urls[2])
+            self.assertIn("subtitlecat.com", called_urls[3])
 
     def test_cloud115_pipelined_prefetch_avoids_double_move_and_cleans_tmp(self):
         from unittest.mock import MagicMock, patch
@@ -3238,7 +3240,7 @@ class TestV140Enhancements(unittest.TestCase):
         from unittest.mock import patch
         from javorganizer import JavOrganizer
 
-        self.assertEqual(JavOrganizer.plugin_version, "2.2.1")
+        self.assertEqual(JavOrganizer.plugin_version, "2.3.0")
         plugin = JavOrganizer.__new__(JavOrganizer)
         plugin._enabled = True
         plugin._config = {"target_storage": "u115"}
@@ -4834,7 +4836,7 @@ class TestV140Enhancements(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name in ("get_service", "run_local_watch", "run_stranded_rescue"):
                 methods[node.name] = ast.get_source_segment(src, node) or ""
 
-        self.assertIn('plugin_version = "2.2.1"', src)
+        self.assertIn('plugin_version = "2.3.0"', src)
         self.assertIn('"stranded_rescue_enabled": False', src)
         self.assertIn('_switch("stranded_rescue_enabled"', src)
 

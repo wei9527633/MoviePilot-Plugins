@@ -216,7 +216,7 @@ return function render(_ctx, _cache) {
         ])),
         _createElementVNode("div", null, [
           _createTextVNode("番号刮削助手"),
-          _createElementVNode("small", null, "MoviePilot　/　" + _toDisplayString(_ctx.data?.version||'2.2.0'), 1 /* TEXT */)
+          _createElementVNode("small", null, "MoviePilot　/　" + _toDisplayString(_ctx.data?.version||'2.3.0'), 1 /* TEXT */)
         ])
       ]),
       _createElementVNode("div", { class: "jo-actions" }, [
@@ -1110,7 +1110,7 @@ return function render(_ctx, _cache) {
             until:s.until_ts,probe:site}
         })
         return [{name:'馒头搜索',state:d.cooldown.until>now?'冷却中':d.mteam?'已启用':'未启用',text:d.cooldown.page?'限流于第 '+d.cooldown.page+' 页':'按计划搜索',until:d.cooldown.until},
-          {name:'AI 翻译',state:d.ai_until>now?'冷却中':d.provider==='off'?'未启用':'已配置',text:d.provider+' · 词典'+(d.dict_ready?'就绪':'未就绪'),until:d.ai_until,probe:'ai'},
+          {name:'AI 翻译',state:d.ai_until>now?'冷却中':d.provider==='off'?'未启用':'已配置',text:(d.mac_managed?'Sakura · Mac 按需启动':d.provider)+' · 词典'+(d.dict_ready?'就绪':'未就绪'),until:d.ai_until,probe:'ai'},
           {name:'115 转存',state:d.monitor?'已启用':'未启用',text:'待补传 '+d.pending+' 个目录',probe:'115'},
           {name:'qB 清理',state:d.cleanup?'已启用':'未启用',text:'待复核 '+d.review+' 条',probe:'qb'},...list]
       })
@@ -1235,7 +1235,7 @@ return function render(_ctx, _cache) {
   const basic={
     base:['enabled','target_115_root','dest_on_exists','preserve_suffix','mirror_local_media','use_mp_proxy'],
     ingest:['target_storage','qb_downloaders','watch_local_dirs','local_transfer_mode','local_watch_enabled','cloud115_watch_dirs','cloud115_enabled','cloud115_mode','cloud115_clean_empty'],
-    scrape_ai:['ai_provider','ai_model','ai_api_key','ai_base_url','plot_translate_mode','dict_pack_enabled'],
+    scrape_ai:['ai_provider','sakura_worker','ai_model','ai_api_key','ai_base_url','plot_translate_mode','dict_pack_enabled'],
     mteam:['mteam_enabled','mteam_keyword','mteam_interval','mteam_batch_limit','mteam_only_free','qb_auto_delete_enabled','qb_auto_delete_delay'],
     external:['emby_refresh_enabled','webhook_url','tg_bot_enabled','tg_bot_token','tg_bot_chat_ids'],
     tools:['manual_rescrape_dir','manual_rescrape_number','manual_rescrape_in_place','manual_rescrape_refresh_artwork','manual_rescrape_on_exists','manual_rescrape_run_once','maintenance_action','maintenance_ids','maintenance_number','maintenance_before','maintenance_run','quota_alert','quota_resume','daily_summary']
