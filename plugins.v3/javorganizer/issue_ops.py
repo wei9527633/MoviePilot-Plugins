@@ -9,7 +9,7 @@ from pathlib import Path
 from .cloud115 import PLUS, PROVIDERS
 from .parser import is_video_file, parse_file
 from .safety import qb_manifest
-from . import upgrades
+from . import upgrades, recovery
 from .router import parse_routing_rules
 
 
@@ -42,7 +42,9 @@ def record_local(watcher, source, result):
         "storage_cooldown": "存储接口冷却中", "no_online_meta": "未匹配到在线资料",
         "existing_unverified": "目标已存在，尚未验证", "replacement_review": "同番号替换需核对版本及下载状态",
         "cannot_create_115_dir": "无法建立目标目录", "upload_failed": "上传未确认",
-        "provider_unavailable": "存储接口不可用",
+        "provider_unavailable": "存储接口不可用", "post_failed": "视频已传，附件或同步未完成",
+        "resume_pending": result.get("detail") or "补刮未完成",
+        "plus_upload_unverified": "无法核实上传结果，保留源文件",
     }.get(reason, "整理失败，请核实文件和入库状态")
     st = source.stat()
     stamp = f"{st.st_dev}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}"
@@ -167,7 +169,8 @@ def retry_local(plugin, row):
     with sqlite3.connect(plugin._history_db) as db:
         done = db.execute("SELECT 1 FROM organize_history WHERE status='成功' AND src_path=? LIMIT 1",
                           (str(src),)).fetchone()
-    if done:
+    original = parse_file(src)
+    if done and not (original and recovery.plan(plugin, src, original.number)):
         record_local(plugin._watcher, src, {"success": True})
         return "已成功入库，已移除旧记录"
     require(str(src) not in plugin._rescue_inflight, "已在排队或整理中，无需重复提交")
@@ -206,7 +209,7 @@ def retry_local(plugin, row):
             matches.append(task)
     require(len(matches) <= 1, "多个下载任务使用同一个文件")
     require(matches or (not directory and row["source_stamp"] and plugin._is_file_settled(src)), "文件未稳定或下载任务已变化")
-    require(number not in plugin._auto_skip_numbers(), "同番号已入库，当前目录未启用验证替换")
+    require(recovery.plan(plugin, src, number) or number not in plugin._auto_skip_numbers(), "同番号已入库，当前目录未启用验证替换")
     if directory:
         require(matches and owner == number, "无法确认该目录与下载任务的归属")
         with sqlite3.connect(plugin._history_db) as db:

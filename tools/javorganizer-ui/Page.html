@@ -98,7 +98,7 @@
                 <div class="jo-tile" :class="{warn:r.retry_at<0}"><Glyph :name="r.reason==='network'?'pulse':r.reason==='number'?'edit':'pending'"/></div>
                 <div class="jo-name">
                   <div class="jo-line"><strong :title="short(r.src)">{{short(r.src)}}</strong><em :class="r.inflight||r.retry_at===0?'ok':r.retry_at<0?'warn':''">{{r.inflight?'整理中':r.retry_at===0?'已安排重试':r.label}}</em></div>
-                  <small v-if="localIssue(r)">qB / 本地 · {{r.target}}</small>
+                  <small v-if="localIssue(r)">qB / 本地 · {{r.progress||r.target}}</small>
                   <small v-else>115 转存 · 已尝试 {{r.attempts}} 次<span v-if="r.corrected"> · {{r.corrected}}</span></small>
                 </div>
                 <div class="jo-meta"><Glyph name="clock"/>{{r.inflight?'已在队列中':r.retry_at<0&&canRetry(r)?'可手动重试':when(r.retry_at)}}</div>

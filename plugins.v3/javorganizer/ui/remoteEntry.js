@@ -651,7 +651,7 @@ return function render(_ctx, _cache) {
                                           }, _toDisplayString(r.inflight?'整理中':r.retry_at===0?'已安排重试':r.label), 3 /* TEXT, CLASS */)
                                         ]),
                                         (_ctx.localIssue(r))
-                                          ? (_openBlock(), _createElementBlock("small", { key: 0 }, "qB / 本地 · " + _toDisplayString(r.target), 1 /* TEXT */))
+                                          ? (_openBlock(), _createElementBlock("small", { key: 0 }, "qB / 本地 · " + _toDisplayString(r.progress||r.target), 1 /* TEXT */))
                                           : (_openBlock(), _createElementBlock("small", { key: 1 }, [
                                               _createTextVNode("115 转存 · 已尝试 " + _toDisplayString(r.attempts) + " 次", 1 /* TEXT */),
                                               (r.corrected)
@@ -1267,7 +1267,7 @@ return function render(_ctx, _cache) {
       }
       const details={
         dismiss:'删除所选记录并取消尚未执行的 115 重试。默认保留所有文件，已在执行的任务不会中断。',
-        retry:'用原文件重试。qB 和本地文件直接排队，115 转存由监控接手，字幕只补缺失项。已成功或执行中的任务不会重复提交。',correct:'修改本条识别结果，不更改源文件名。下一轮 115 监控时处理。',
+        retry:'用原文件重试。已上传的视频优先补齐缺失项，成功后按设置延迟清理 qB。115 转存由监控接手，字幕只补缺失项。已成功或执行中的任务不会重复提交。',correct:'修改本条识别结果，不更改源文件名。下一轮 115 监控时处理。',
         review:'请先核对来源和目标。确认后从待处理列表移除，保留文件，不再自动处理这条记录。',
         audit:'只读取视频、封面、NFO 和外置字幕的状态，不修改文件。',
         repair:'仅补缺失的 NFO、封面和外置字幕，保留现有文件。',subtitle:'已有匹配的外挂字幕时自动跳过，不修改其他附件。',
@@ -1344,8 +1344,8 @@ return function render(_ctx, _cache) {
           if(data.value?.offline?.cancelling && !info.offline.cancelling)
             notice.value=info.offline.queue_id===data.value.offline.queue_id?'任务已停止，归档失败，请重新取消':'已取消离线任务，队列和断点已备份'
           data.value=info;error.value='';updated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})
-          if(full||finished)await loadRows()
-          if(!closed&&token===request&&(info.busy||info.manual?.running||info.offline.cancelling||info.offline.running||info.retranslate?.running))
+          if(full||finished||(section.value==='issues'&&rows.value.some(r=>r.inflight)&&!chosen.value.length&&!modal.value))await loadRows()
+          if(!closed&&token===request&&(info.busy||rows.value.some(r=>r.inflight)||info.manual?.running||info.offline.cancelling||info.offline.running||info.retranslate?.running))
             timer=setTimeout(()=>refresh(false),(info.busy||info.offline.cancelling)?1500:8000)
         } catch {error.value='读取插件状态失败，请刷新重试'}
       }

@@ -85,6 +85,262 @@ class TestOrganizerV2(unittest.TestCase):
     def manual_retry(self, row):
         return self.p.api_maintenance("manual_retry", ids=str(row["id"]), stamps=row["stamp"])
 
+    def cloud_retry(self, legacy=False):
+        from javorganizer import issue_ops, recovery
+        from javorganizer.cloud115 import PLUS
+        p = self.p
+        src = self.watch / "TEST-101.mp4"
+        src.write_bytes(b"data")
+        self.library.mkdir(exist_ok=True)
+        target = self.library / "TEST-101-LTX.mp4"
+        target.with_suffix(".strm").write_text("https://example.invalid/?pc=video")
+        self.t.state = "stoppedUP"
+        self.t.content_path = str(src)
+        self.qb.get_files.return_value = [NS(name=src.name, size=4, progress=1)]
+        p._config.update(target_storage=PLUS, dest_on_exists="verified_replace",
+                         qb_auto_delete_delay=7, sub_enabled=False, emby_refresh_enabled=False)
+        p._detect_115_risk_cooldown = lambda: 0
+        p._get_cloud_oper = MagicMock()
+        p._scraper.get_cached = MagicMock(return_value=JavMetadata(
+            number="TEST-101", title="Test", source="jav321", plot="Test"))
+        item = NS(storage=PLUS, type="file", size=4, fileid="10", path=str(target),
+                  name=target.name, pickcode="video")
+        chain = MagicMock()
+        chain.get_item.return_value = NS(path=str(target.parent),fileid="1")
+        entries = [item] + [NS(name=target.stem+s, type="file", size=4)
+                            for s in ("-poster.jpg","-fanart.jpg","-thumb.jpg")]
+        chain.list_files.side_effect = lambda *a,**k:list(entries)
+        def upload(folder, path, name):
+            rec = NS(name=name, type="file", fileid="20", size=path.stat().st_size)
+            entries.append(rec)
+            return rec
+        chain.upload_file.side_effect = upload
+        patcher = patch("javorganizer.recovery.StorageChain", return_value=chain)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        if legacy:
+            p._add_history("qB整理","TEST-101","",str(src),str(target),[],"","失败","No space")
+        else:
+            recovery.checkpoint(p, src, "TEST-101", item)
+        issue_ops.record_local(p._watcher, src, {"reason":"post_failed"})
+        return src, item, chain, entries
+
+    def test_paused_retry_only_repairs_missing_and_queues_once(self):
+        from javorganizer import recovery
+        src, item, chain, entries = self.cloud_retry(legacy=True)
+        with patch("javorganizer.upgrades.accept") as replace, patch("javorganizer.recovery.missing_art") as art:
+            self.assertTrue(self.p._direct_transfer_local_file(src)["success"])
+            replace.assert_not_called()
+            art.assert_not_called()
+        self.assertEqual(chain.upload_file.call_count, 1)
+        self.assertTrue(chain.upload_file.call_args.args[-1].endswith(".nfo"))
+        self.assertFalse(self.p._watcher.issue_count())
+        self.p._queue_verified_source(src,"TEST-101",item,7)
+        receipt, = self.p._mteam_store.list_pending_cleanups()
+        self.assertEqual(receipt["target_id"], "10")
+        self.assertGreater(receipt["delete_after"]-time.time(),410)
+        self.assertFalse(self.p._mteam_store.get_state(recovery.key(src)))
+        with patch("javorganizer.StorageChain") as mock:
+            mock.return_value.get_item.return_value=item
+            self.assertEqual(self.cleanup()["deleted"],1)
+        self.qb.delete_torrents.assert_called_once_with(delete_file=True, ids=[self.h])
+
+    def test_retry_keeps_existing_assets_and_respects_disabled_cleanup(self):
+        src, item, chain, entries = self.cloud_retry()
+        self.p._config["qb_auto_delete_enabled"]=False
+        entries.append(NS(name=Path(item.path).stem+".nfo", type="file",size=5))
+        self.assertTrue(self.p._direct_transfer_local_file(src)["success"])
+        chain.upload_file.assert_not_called()
+        self.assertFalse(self.p._mteam_store.list_pending_cleanups())
+
+    def test_changed_remote_id_rejects_recovery_even_at_equal_size(self):
+        src, item, chain, entries = self.cloud_retry()
+        item.fileid="changed"
+        self.assertFalse(self.p._direct_transfer_local_file(src)["success"])
+        self.assertIn("身份",self.p._watcher.issues()[0]["target"])
+        chain.upload_file.assert_not_called()
+        self.assertFalse(self.p._mteam_store.list_pending_cleanups())
+
+    def test_recovery_rejects_changed_source(self):
+        src, item, chain, entries = self.cloud_retry()
+        src.write_bytes(b"changed")
+        self.assertFalse(self.p._direct_transfer_local_file(src)["success"])
+        chain.upload_file.assert_not_called()
+        self.assertFalse(self.p._mteam_store.list_pending_cleanups())
+
+    def test_retry_attachment_failure_retains_checkpoint_and_source(self):
+        from javorganizer import recovery
+        src, item, chain, entries = self.cloud_retry()
+        chain.upload_file.side_effect = lambda *_:None
+        self.assertFalse(self.p._direct_transfer_local_file(src)["success"])
+        self.assertTrue(self.p._mteam_store.get_state(recovery.key(src)))
+        self.assertFalse(self.p._mteam_store.list_pending_cleanups())
+        self.assertTrue(src.is_file())
+        self.assertIn("上传未确认",self.p._watcher.issues()[0]["target"])
+
+    def test_retry_unmatched_emby_never_queues(self):
+        src, item, chain, entries = self.cloud_retry()
+        self.p._config["emby_refresh_enabled"]=True
+        with patch("javorganizer.upgrades.emby",return_value=False), patch.object(self.p,"_refresh_emby") as trigger:
+            self.assertFalse(self.p._direct_transfer_local_file(src)["success"])
+            trigger.assert_called_once()
+        self.assertFalse(self.p._mteam_store.list_pending_cleanups())
+
+    def test_retry_missing_strm_retriggers_without_video_upload(self):
+        src, item, chain, entries = self.cloud_retry()
+        self.p._config["webhook_url"]="https://example.invalid"
+        Path(item.path).with_suffix(".strm").unlink()
+        with patch.object(self.p,"_send_webhook") as trigger:
+            self.assertFalse(self.p._direct_transfer_local_file(src)["success"])
+            trigger.assert_called_once()
+        self.assertFalse(self.p._mteam_store.list_pending_cleanups())
+        self.assertTrue(all(c.args[-1].endswith(".nfo") for c in chain.upload_file.call_args_list))
+
+    def test_legacy_target_without_identity_keeps_original(self):
+        src, item, chain, entries = self.cloud_retry(legacy=True)
+        Path(item.path).with_suffix(".strm").write_text("?pc=other")
+        self.assertFalse(self.p._direct_transfer_local_file(src)["success"])
+        chain.upload_file.assert_not_called()
+        self.assertFalse(self.p._mteam_store.list_pending_cleanups())
+
+    def test_retry_cleanup_recovers_after_qb_outage(self):
+        src, item, chain, entries = self.cloud_retry()
+        self.qb.get_torrents.return_value = (None, True)
+        self.assertFalse(self.p._direct_transfer_local_file(src)["success"])
+        self.assertIn("qB", self.p._watcher.issues()[0]["target"])
+        self.assertFalse(self.p._mteam_store.list_pending_cleanups())
+        self.qb.get_torrents.return_value = ([self.t], False)
+        self.assertTrue(self.p._direct_transfer_local_file(src)["success"])
+        self.assertEqual(len(self.p._mteam_store.list_pending_cleanups()), 1)
+        self.assertEqual(chain.upload_file.call_count, 1)
+
+    def test_retry_unavailable_manifest_does_not_drop_pending(self):
+        src, item, chain, entries = self.cloud_retry()
+        self.qb.get_files.return_value = []
+        self.assertFalse(self.p._direct_transfer_local_file(src)["success"])
+        self.assertFalse(self.p._mteam_store.list_pending_cleanups())
+        self.assertTrue(self.p._watcher.issue_count())
+
+    def test_retry_local_without_qb_ownership(self):
+        src, item, chain, entries = self.cloud_retry()
+        self.p._mteam_store.set_state("owner:qb:"+self.h, "")
+        self.qb.get_torrents.return_value = ([], False)
+        self.assertTrue(self.p._direct_transfer_local_file(src)["success"])
+        self.assertFalse(self.p._mteam_store.list_pending_cleanups())
+
+    def test_retry_missing_subtitle_only_uses_download(self):
+        src, item, chain, entries = self.cloud_retry()
+        self.p._config["sub_enabled"] = True
+        self.p._sub_finder = MagicMock()
+        def find(**kwargs):
+            self.assertEqual(kwargs["source_video"], src)
+            self.assertIsNone(kwargs["cid_provider"])
+            sub = kwargs["out_dir"] / (kwargs["stem"] + ".chs.srt")
+            sub.write_text("subtitle")
+            return NS(local_path=str(sub))
+        self.p._sub_finder.find_and_prepare.side_effect = find
+        entries.append(NS(name=Path(item.path).stem+".nfo", type="file", size=5))
+        self.assertTrue(self.p._direct_transfer_local_file(src)["success"])
+        self.assertEqual(chain.upload_file.call_count, 1)
+        self.assertTrue(chain.upload_file.call_args.args[-1].endswith(".chs.srt"))
+
+    def test_retry_protects_existing_subtitles(self):
+        src, item, chain, entries = self.cloud_retry()
+        self.p._config["sub_enabled"] = True
+        self.p._sub_finder = MagicMock()
+        entries.append(NS(name=Path(item.path).stem+".精翻.ass", type="file", size=5))
+        self.assertTrue(self.p._direct_transfer_local_file(src)["success"])
+        self.p._sub_finder.find_and_prepare.assert_not_called()
+        self.assertEqual(chain.upload_file.call_count, 1)
+        self.assertTrue(chain.upload_file.call_args.args[-1].endswith(".nfo"))
+
+    def test_retry_cloud_query_failure_never_reuploads(self):
+        src, item, chain, entries = self.cloud_retry()
+        chain.list_files.side_effect = lambda *a, **kw: None
+        self.assertFalse(self.p._direct_transfer_local_file(src)["success"])
+        chain.upload_file.assert_not_called()
+        self.assertFalse(self.p._mteam_store.list_pending_cleanups())
+
+    def test_retry_only_reuploads_strictly_missing_video(self):
+        src, item, chain, entries = self.cloud_retry()
+        entries.remove(item)
+        Path(item.path).with_suffix(".strm").unlink()
+        op = self.p._get_cloud_oper.return_value
+        self.p._ensure_cloud_folder = MagicMock(return_value=chain.get_item.return_value)
+        op.get_item_strict.side_effect = lambda path: item if item in entries else None
+        old_upload = chain.upload_file.side_effect
+        def upload(folder, path, name):
+            if path == src:
+                item.fileid = "11"
+                entries.append(item)
+                return item
+            return old_upload(folder, path, name)
+        chain.upload_file.side_effect = upload
+        self.assertTrue(self.p._direct_transfer_local_file(src)["success"])
+        self.assertEqual(sum(c.args[1] == src for c in chain.upload_file.call_args_list), 1)
+        receipt, = self.p._mteam_store.list_pending_cleanups()
+        self.assertEqual(receipt["target_id"], "11")
+
+    def test_post_failure_and_success_update_mp_issue(self):
+        from javorganizer import recovery
+        src, item, chain, entries = self.cloud_retry()
+        with patch.object(self.p, "_post_process_item", side_effect=OSError(28, "no space")):
+            self.assertFalse(self.p._safe_post_process("qB整理", parse_file(src), src, item, None, {}))
+        self.assertTrue(self.p._watcher.issue_count())
+        self.assertTrue(self.p._mteam_store.get_state(recovery.key(src)))
+        self.assertFalse(self.p._mteam_store.list_pending_cleanups())
+        with patch.object(self.p, "_post_process_item", return_value=item.path):
+            self.assertTrue(self.p._safe_post_process("qB整理", parse_file(src), src, item, None, {}))
+        self.assertFalse(self.p._watcher.issue_count())
+        self.assertFalse(self.p._mteam_store.get_state(recovery.key(src)))
+
+    def test_first_upload_incomplete_nfo_keeps_checkpoint(self):
+        from javorganizer import recovery
+        src, item, chain, entries = self.cloud_retry()
+        chain.upload_file.side_effect = lambda *args: None
+        folder = str(Path(item.path).parent)
+        self.p._scrape_and_translate = MagicMock(return_value=self.p._scraper.get_cached.return_value)
+        with patch("javorganizer.StorageChain", return_value=chain), patch(
+                "javorganizer.build_target_paths", return_value=(folder, item.path, None)), patch(
+                "javorganizer.generate_artwork_files", return_value={}):
+            self.assertFalse(self.p._safe_post_process("qB整理", parse_file(src), src, item,
+                                                        chain.get_item.return_value, {}))
+        chain.upload_file.assert_called_once()
+        self.assertTrue(self.p._mteam_store.get_state(recovery.key(src)))
+        self.assertTrue(self.p._watcher.issue_count())
+        self.assertFalse(self.p._mteam_store.list_pending_cleanups())
+
+    def test_manual_retry_after_initial_upload_failure_queues_once(self):
+        from javorganizer import recovery
+        src, item, chain, entries = self.cloud_retry()
+        recovery.clear(self.p, src)
+        entries.remove(item)
+        old_upload = chain.upload_file.side_effect
+        def upload(folder, path, name):
+            if path == src:
+                entries.append(item)
+                return item
+            return old_upload(folder, path, name)
+        chain.upload_file.side_effect = upload
+        self.p._get_cloud_oper.return_value.get_item_strict.side_effect = lambda path: item if item in entries else None
+        self.p._ensure_cloud_folder = MagicMock(return_value=chain.get_item.return_value)
+        self.p._scrape_and_translate = MagicMock(return_value=self.p._scraper.get_cached.return_value)
+        folder = str(Path(item.path).parent)
+        with patch("javorganizer.StorageChain", return_value=chain), patch(
+                "javorganizer.build_target_paths", return_value=(folder, item.path, None)), patch(
+                "javorganizer.upgrades.accept", return_value=None), patch.object(self.p, "_reconcile_mp_transfer_history"):
+            self.assertTrue(self.p._direct_transfer_local_file(src)["success"])
+        self.assertEqual(len(self.p._mteam_store.list_pending_cleanups()), 1)
+        self.assertFalse(self.p._watcher.issue_count())
+
+    def test_checkpoint_survives_target_storage_change(self):
+        src, item, chain, entries = self.cloud_retry()
+        self.p._config["target_storage"] = "local"
+        self.assertFalse(self.p._direct_transfer_local_file(src)["success"])
+        self.assertIn("接口", self.p._watcher.issues()[0]["target"])
+        chain.upload_file.assert_not_called()
+        self.assertFalse(self.p._mteam_store.list_pending_cleanups())
+
     def test_retry_local_single_and_busy(self):
         from javorganizer import issue_ops
         p = self.p

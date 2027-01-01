@@ -38,7 +38,7 @@ except Exception:  # pragma: no cover
 
     NotificationType = None  # type: ignore
 
-from . import upload_limit
+from . import upload_limit, recovery
 from . import console, maintenance, guard, upgrades, issue_ops
 from .artwork import (
     WATERMARK_FONTS,
@@ -108,7 +108,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "番号刮削助手"
     plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer-v2.png"
-    plugin_version = "2.4.5"
+    plugin_version = "2.4.6"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -861,6 +861,8 @@ class JavOrganizer(_PluginBase):
                         return {"success": True, "message": message}
                     count = issue_ops.remove(self, selected, stamps, action == "delete_source", _U115_LOCK)
                     return {"success": True, "removed": count}
+                except recovery.Pending as exc:
+                    return {"success": False, "message": str(exc)}
                 except ValueError as exc:
                     return {"success": False, "message": str(exc) if isinstance(exc, issue_ops.Refused) else "无法核对文件"}
                 except Exception as exc:
@@ -2089,6 +2091,12 @@ class JavOrganizer(_PluginBase):
                 if self._target_storage() in PROVIDERS and self._detect_115_risk_cooldown():
                     res_out = {"success": False, "reason": "storage_cooldown"}
                     return res_out
+                recovery.PROGRESS[src_path] = "检查原始上传记录"
+                prior = recovery.plan(self, local_file, parsed.number) if not replacement_only else None
+                if prior:
+                    res_out = recovery.resume(self, local_file, parsed, prior, _POST_LOCK, _U115_LOCK)
+                    return res_out
+                recovery.PROGRESS[src_path] = "判断是否需要替换"
                 result = upgrades.accept(self, parsed, local_file, _POST_LOCK, _U115_LOCK)
                 if result is not None or replacement_only:
                     res_out = result or {"success": False, "reason": "replacement_changed"}
@@ -2189,7 +2197,8 @@ class JavOrganizer(_PluginBase):
                     logger.info(
                         f"[JavOrganizer] 本地整理接管影片 ({actual_mode}): {local_file.name} -> {file_abs}"
                     )
-                    self._safe_post_process("本地整理", parsed, local_file, target_item, dest_dir)
+                    if not self._safe_post_process("本地整理", parsed, local_file, target_item, dest_dir):
+                        raise recovery.Pending("本地附件生成失败，已保留原记录")
                     self._reconcile_mp_transfer_history(
                         local_file, parsed, meta, target_item, dest_dir, transfer_mode=actual_mode
                     )
@@ -2225,6 +2234,7 @@ class JavOrganizer(_PluginBase):
                         return res_out
                     else:
                         logger.info(f"[JavOrganizer] 接管上传本地影片到 115: {local_file.name} -> {file_abs}")
+                        recovery.PROGRESS[src_path] = "提交视频到 115"
                         uploaded = upload_limit.upload(self, sc.upload_file, dest_dir, local_file, dest_name)
                         if plus:
                             target_item = op.get_item_strict(Path(file_abs))
@@ -2240,15 +2250,28 @@ class JavOrganizer(_PluginBase):
                         res_out = {"success": False, "reason": "upload_failed", "dest": file_abs}
                         return res_out
 
-                self._safe_post_process("qB整理", parsed, local_file, target_item, dest_dir)
+                if recovery.is_retry(self, local_file):
+                    recovery.checkpoint(self, local_file, parsed.number, target_item)
+                    proof = recovery.plan(self, local_file, parsed.number)
+                    recovery.require(proof, "视频已传，无法保存上传记录")
+                    res_out = recovery.resume(self, local_file, parsed, proof, _POST_LOCK, _U115_LOCK)
+                    self._reconcile_mp_transfer_history(local_file, parsed, meta, target_item, dest_dir)
+                    return res_out
+                recovery.PROGRESS[src_path] = "生成并核验附件"
+                if not self._safe_post_process("qB整理", parsed, local_file, target_item, dest_dir):
+                    raise recovery.Pending("视频已传，附件或同步未完成，可继续重试")
                 self._reconcile_mp_transfer_history(local_file, parsed, meta, target_item, dest_dir)
                 res_out = {"success": True, "number": parsed.number, "dest": file_abs, "storage": self._cloud_storage_name()}
                 return res_out
+        except recovery.Pending as exc:
+            res_out = {"success": False, "reason": "resume_pending", "detail": str(exc)}
+            return res_out
         except Exception as e:
             logger.error(f"[JavOrganizer] 自动接管整理异常 ({src_path}): {e}", exc_info=True)
             res_out = {"success": False, "error": str(e)}
             return res_out
         finally:
+            recovery.PROGRESS.pop(src_path, None)
             if timer and timer.ident is not None:
                 timer.cancel()
                 timer.join()
@@ -2341,10 +2364,13 @@ class JavOrganizer(_PluginBase):
         target_item: FileItem,
         target_diritem: Optional[FileItem],
         raw_event_data: Optional[Dict[str, Any]] = None,
-    ) -> None:
+    ) -> bool:
         with _POST_LOCK:
+            tracked = entry_type == "qB整理" and source_video and target_item.storage in PROVIDERS
             try:
-                self._post_process_item(
+                if tracked:
+                    recovery.checkpoint(self, source_video, parsed.number, target_item)
+                completed = self._post_process_item(
                     entry_type=entry_type,
                     parsed=parsed,
                     source_video=source_video,
@@ -2352,6 +2378,13 @@ class JavOrganizer(_PluginBase):
                     target_diritem=target_diritem,
                     raw_event_data=raw_event_data,
                 )
+                if not completed:
+                    raise recovery.Pending("后处理未完成")
+                if tracked:
+                    recovery.clear(self, source_video)
+                    if raw_event_data is not None and getattr(self, "_watcher", None):
+                        issue_ops.record_local(self._watcher, source_video, {"success": True})
+                return True
             except Exception as e:
                 logger.error(f"[JavOrganizer] 后处理异常 ({parsed.number}): {e}", exc_info=True)
                 self._add_history(
@@ -2364,7 +2397,17 @@ class JavOrganizer(_PluginBase):
                     subtitle_source="",
                     status="失败",
                     message=str(e),
+                    storage=target_item.storage,
                 )
+                if tracked and raw_event_data is None:
+                    if isinstance(e, recovery.Pending):
+                        raise
+                    if isinstance(e, OSError) and e.errno == 28:
+                        raise recovery.Pending("磁盘空间不足，释放空间后可补齐附件") from e
+                    raise recovery.Pending("视频已传，后处理失败（" + type(e).__name__ + "）") from e
+                if tracked and raw_event_data is not None and getattr(self, "_watcher", None):
+                    issue_ops.record_local(self._watcher, source_video, {"reason": "post_failed"})
+                return False
 
     def _apply_sibling_sub_badge(self, parsed: ParsedFile, sibling_subs: Optional[List[Any]]) -> None:
         """Apply Chinese subtitle flag and normalize suffix tokens when sibling subtitle files exist."""
@@ -2538,6 +2581,8 @@ class JavOrganizer(_PluginBase):
                                         pass
                                 target_folder = desired_folder
                                 target_item = confirmed
+                                if entry_type == "qB整理":
+                                    recovery.checkpoint(self, source_video, parsed.number, target_item)
                                 target_diritem = new_dir_item
                                 logger.info(f"[JavOrganizer] 已跨目录分流到 115: {desired_folder}/{target_path.name}")
                                 if old_dir_item:
@@ -2640,6 +2685,7 @@ class JavOrganizer(_PluginBase):
                 logger.info(f"[JavOrganizer] 已写入本地元数据/封面/字幕: {local_target_dir}")
             elif generated_files:
                 # 5. Upload to 115 target folder
+                upload_failed_files: List[str] = []
                 if target_diritem and storagechain is not None:
                     with _U115_LOCK:
                         u115_oper = self._get_cloud_oper(storagechain) if replace_existing_115_meta else None
@@ -2657,13 +2703,12 @@ class JavOrganizer(_PluginBase):
                         )
                         raw_up_delay = (self._config or {}).get("cloud115_upload_delay")
                         upload_delay = 0.5 if raw_up_delay is None or raw_up_delay == "" else max(0.0, float(raw_up_delay))
-                        upload_failed_files: List[str] = []
                         ef_diritem = None
                         ef_existing_115: Dict[str, Any] = {}
                         ef_inited = False
                         for idx, gf in enumerate(generated_files):
                             if idx > 0 and upload_delay > 0:
-                                if _MANUAL_STOP_EVENT.is_set():
+                                if _MANUAL_STOP_EVENT.is_set() and entry_type == "手动整理":
                                     break
                                 time.sleep(upload_delay)
                             is_ef = gf.parent.name == "extrafanart"
@@ -2679,6 +2724,7 @@ class JavOrganizer(_PluginBase):
                                             for it in (storagechain.list_files(ef_diritem, recursion=False) or [])
                                         }
                                 if not ef_diritem:
+                                    upload_failed_files.append(gf.name)
                                     continue
                                 cur_diritem = ef_diritem
                                 cur_existing = ef_existing_115
@@ -2707,6 +2753,9 @@ class JavOrganizer(_PluginBase):
                         else:
                             self._update_pending_115_upload(target_folder, add=False)
 
+                if entry_type == "qB整理" and (not target_diritem or upload_failed_files):
+                    raise recovery.Pending("115 附件上传未完成")
+
                 # 6. Local /媒体库 mirror write (for OneSTRM where download_other_files=no)
                 if generated_files and bool(self._config.get("mirror_local_media", True)) and target_folder.startswith("/媒体库"):
                     local_mirror_dir = Path(target_folder)
@@ -2722,6 +2771,8 @@ class JavOrganizer(_PluginBase):
                         logger.info(f"[JavOrganizer] 已镜像写入本地元数据/字幕: {local_mirror_dir}")
                     except Exception as me:
                         logger.warn(f"[JavOrganizer] 本地镜像写入失败: {me}")
+                        if entry_type == "qB整理":
+                            raise recovery.Pending("附件镜像写入失败") from me
 
         # 7. Re-trigger OneSTRM Webhook (only for 115 items)
         webhook_url = str(self._config.get("webhook_url", "") or "").strip()
@@ -2780,9 +2831,14 @@ class JavOrganizer(_PluginBase):
                 if not unsafe_symlink:
                     delay_mins = max(1, int(self._config.get("qb_auto_delete_delay", 5) or 5))
                     try:
-                        self._queue_verified_source(source_video, parsed.number, target_item, delay_mins)
+                        queued = self._queue_verified_source(source_video, parsed.number, target_item, delay_mins)
                     except Exception as exc:
+                        queued = False
                         logger.warning(f"[JavOrganizer] 无法核实 qB 来源，已保留文件 ({type(exc).__name__})")
+
+                    if (not queued and entry_type == "qB整理" and not is_local and source_video.is_file()
+                            and recovery.expects_cleanup(mteam_store, parsed.number)):
+                        raise recovery.Pending("整理完成，qB 来源未核实，保留下载")
 
         return f"{target_folder}/{stem}{parsed.ext}"
 
@@ -4010,29 +4066,33 @@ class JavOrganizer(_PluginBase):
         st = path.stat()
         return f"{st.st_dev}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}"
 
-    def _queue_verified_source(self, source, number, dest, delay):
+    def _queue_verified_source(self, source, number, dest, delay, *, retry=False):
         source = Path(source)
         if not source.is_file() or source.is_symlink():
             return
         candidates = []
         for name, qb in self._get_qb_services(allow_fallback_all=not bool(self._selected_qb_names())):
             torrents, failed = qb.get_torrents()
-            if failed:
-                return
-            for t in torrents or []:
+            if failed or torrents is None:
+                return False if retry else None
+            for t in torrents:
                 if "JavOrganizer" not in str(getattr(t, "tags", "")):
                     continue
                 h = str(t.hash).lower()
-                if not self._mteam_store.get_state(f"owner:{name}:{h}"):
+                owner = self._mteam_store.get_state(f"owner:{name}:{h}")
+                if not owner:
                     continue
                 if source in qb_manifest(qb, t, self._watch_local_dirs()):
+                    if retry and owner.upper() != number.upper():
+                        return False
                     candidates.append((name, h))
         if len(candidates) != 1:
             logger.info("[JavOrganizer] qB 来源无法唯一核实，保留种子和文件")
-            return
+            return False if candidates else None
         name, h = candidates[0]
         self._mteam_store.enqueue_cleanup(number, str(source), delay, h, name, str(dest.path),
                                            dest.storage, str(dest.fileid or ""), self._source_stat(source))
+        return True
 
     def _receipt_valid(self, row, size):
         source, dest = Path(row["source_path"]), Path(row["target"])

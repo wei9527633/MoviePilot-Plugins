@@ -10,7 +10,7 @@ from pathlib import Path
 
 import requests
 
-from . import maintenance, upgrades, issue_ops
+from . import maintenance, upgrades, issue_ops, recovery
 from .batch_offline import BatchOfflineManager
 
 SITES = {
@@ -107,6 +107,7 @@ def feed(plugin, section, query, state, page, limit):
     for row in items:
         if issues:
             row["inflight"] = row["reason"].startswith("qb_") and row["src"] in getattr(plugin, "_rescue_inflight", ())
+            row["progress"] = recovery.PROGRESS.get(row["src"], "等待整理") if row["inflight"] else ""
             row["stamp"] = issue_ops.signature(row)
             row.pop("file_key")
             row["label"] = maintenance.REASONS.get(row["reason"], "待复核")
