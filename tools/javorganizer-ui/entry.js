@@ -114,9 +114,9 @@ function create(Vue) {
       const notice=ref(''),updated=ref('—')
       const tabs=[['issues','待处理'],['history','入库记录'],['services','服务状态'],['report','维护结果'],['replacements','替换记录'],['ltx','馒头预览']]
       const filters=computed(()=>section.value==='issues'?
-        [['','全部状态'],['number','需改番号'],['no_meta','未找到资料'],['network','来源异常'],['review','需复核'],['scheduled','已安排']]:
+        [['','全部状态'],['number','需改番号'],['no_meta','未找到资料'],['network','来源异常'],['manual','手动重试'],['scheduled','已安排']]:
         [['','全部记录'],['today','今日成功'],['成功','整理成功'],['missing','附件缺失'],['complete','附件齐全'],['失败','失败'],['跳过','跳过']])
-      const actions={dismiss:'删除待处理记录',cancelOffline:'取消 115 批量离线任务',retry:'安排重试',correct:'修正并重试',review:'标记已复核',repair:'补缺失附件',subtitle:'只补字幕',audit:'检查附件',translate:'重新翻译',poster:'更换封面',rescrape:'重新刮削'}
+      const actions={dismiss:'删除待处理记录',cancelOffline:'取消 115 批量离线任务',retry:'手动重试',correct:'修正并重试',review:'标记已复核',repair:'补缺失附件',subtitle:'只补字幕',audit:'检查附件',translate:'重新翻译',poster:'更换封面',rescrape:'重新刮削'}
       const hints={
         qb_timeout:'尚未确认整理结果，可能仍在排队或上传。成功入库后自动移除。',qb_review:'请核对文件清单、番号和分盘。',qb_failed:'整理未完成，请检查来源和目标。',
         number:'未识别出有效番号，请核对文件名并填写正确番号。',
@@ -128,7 +128,7 @@ function create(Vue) {
       }
       const details={
         dismiss:'删除所选记录并取消尚未执行的 115 重试。默认保留所有文件，已在执行的任务不会中断。',
-        retry:'只重试所选任务，下一轮 115 监控时处理。',correct:'修改本条识别结果，不更改源文件名。下一轮 115 监控时处理。',
+        retry:'用原文件重试。qB 和本地文件直接排队，115 转存由监控接手，字幕只补缺失项。已成功或执行中的任务不会重复提交。',correct:'修改本条识别结果，不更改源文件名。下一轮 115 监控时处理。',
         review:'请先核对来源和目标。确认后从待处理列表移除，保留文件，不再自动处理这条记录。',
         audit:'只读取视频、封面、NFO 和外置字幕的状态，不修改文件。',
         repair:'仅补缺失的 NFO、封面和外置字幕，保留现有文件。',subtitle:'已有匹配的外挂字幕时自动跳过，不修改其他附件。',
@@ -158,19 +158,19 @@ function create(Vue) {
         const d=data.value
         return d?[
           ['今日入库',d.stats.today_ok,'累计 '+d.stats.total_ok.toLocaleString('zh-CN')+' 部','history','today','ok','film'],
-          ['待处理',d.issue_total,'重试与人工复核','issues','','warn','pending'],
+          ['待处理',d.issue_total,'失败记录与手动重试','issues','','warn','pending'],
           ['附件缺失',d.checked?d.missing:'—',d.checked?'已检查 '+d.checked+' 条':'尚未检查','history','missing','blue','folder'],
           ['服务冷却',services.value.filter(s=>s.state==='冷却中').length,'共 '+services.value.length+' 项服务','services','cooling','blue','pulse']
         ]:[]
       })
       const tasks=computed(()=>data.value?.report||{})
       const bo=computed(()=>data.value?.offline||{})
-      const canRetry=r=>['network','no_meta'].includes(r.reason)&&r.retry_at!==0
+      const canRetry=r=>['network','no_meta','conflict','verify','subtitle','qb_timeout','qb_failed','qb_review'].includes(r.reason)&&r.retry_at!==0&&!r.inflight
       const eligible=computed(()=>rows.value.filter(r=>section.value==='issues'||r.status==='成功'))
       const checked=computed(()=>eligible.value.filter(r=>chosen.value.includes(r.id)))
       const retryable=computed(()=>checked.value.filter(canRetry))
       const localIssue=r=>r.reason?.startsWith('qb_')
-      const canDeleteFile=r=>r.retry_at!==0&&['number','no_meta','network','conflict','qb_failed'].includes(r.reason)
+      const canDeleteFile=r=>!r.inflight&&r.retry_at!==0&&['number','no_meta','network','conflict','qb_failed'].includes(r.reason)
       const busy=computed(()=>data.value?.busy||submitting.value)
       const missing=r=>['nfo','poster','subtitle'].filter(k=>r[k]===false).map(k=>({nfo:'NFO',poster:'封面',subtitle:'字幕'})[k]).join('、')
       const reportLine=r=>r.error || (r.written?.length?'已写入 '+r.written.join('、'):r.video===false?'视频缺失':missing(r)?'缺少 '+missing(r):r.video?'附件齐全':'')
@@ -260,8 +260,29 @@ function create(Vue) {
           await refresh()
         }finally{submitting.value=false}
       }
+      async function retry(items){
+        submitting.value=true
+        const results=[]
+        try{
+          for (const row of items){
+            try{
+              const params={action:'manual_retry',ids:String(row.id),stamps:row.stamp}
+              const res=unwrap(await api.post(root+'maintenance',null,{params}))
+              results.push({row,ok:!!res?.success,reason:res?.message||'未收到处理结果'})
+            }catch{
+              results.push({row,ok:false,reason:'请求未确认，已停止提交后续项目。请刷新后查看。'})
+              break
+            }
+          }
+          const summary='手动重试 · 已处理 '+results.filter(x=>x.ok).length+' / '+items.length+' 条'
+          notice.value=summary
+          modal.value={action:'retry',items:[],results,summary}
+          await refresh()
+        }finally{submitting.value=false}
+      }
       async function submit(){
         if(busy.value||!data.value.enabled)return
+        if(modal.value.action==='retry')return retry(modal.value.items)
         if(modal.value.action==='dismiss')return dismiss(modal.value)
         const {action,items,before}=modal.value
         const params={action:action==='correct'?'retry':action,ids:items.map(r=>r.id).join(','),before,limit:12}

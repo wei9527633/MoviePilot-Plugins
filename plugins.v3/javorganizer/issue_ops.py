@@ -158,3 +158,121 @@ def remove(plugin, selected, stamps, with_file, cloud_lock):
                     WHERE status='skipped_no_meta'""", (row["file_key"], row["src"], "", int(time.time())))
             db.execute("DELETE FROM issues WHERE id=?", (ident,))
     return len(selected)
+
+
+def retry_local(plugin, row):
+    src = Path(row["src"])
+    require(row["file_key"] == local_key(src) and plugin._is_in_local_watch(str(src))
+            and src.is_absolute() and src.resolve() == src, "来源已不在监控目录")
+    with sqlite3.connect(plugin._history_db) as db:
+        done = db.execute("SELECT 1 FROM organize_history WHERE status='成功' AND src_path=? LIMIT 1",
+                          (str(src),)).fetchone()
+    if done:
+        record_local(plugin._watcher, src, {"success": True})
+        return "已成功入库，已移除旧记录"
+    require(str(src) not in plugin._rescue_inflight, "已在排队或整理中，无需重复提交")
+    directory = src.is_dir()
+    if directory:
+        videos = [p for p in src.rglob("*") if p.is_file() and is_video_file(p.name)]
+        require(len(videos) == 1, f"目录中发现 {len(videos)} 个视频，无法确定唯一主片")
+        src = videos[0]
+        require(src.resolve() == src and plugin._is_in_local_watch(str(src)), "视频路径已变化")
+        require(str(src) not in plugin._rescue_inflight, "已在排队或整理中")
+    require(src.is_file() and is_video_file(src.name), "源视频不存在或已移动")
+    require(directory or not row["source_stamp"] or plugin._source_stat(src) == row["source_stamp"], "源文件已更换")
+    parsed = parse_file(src)
+    require(parsed and not parsed.part_suffix, "无法识别唯一番号或属于分盘视频")
+    number = parsed.number.upper()
+    matches = []
+    for name, qb in plugin._get_qb_services(allow_fallback_all=True):
+        tasks, failed = qb.get_torrents()
+        require(not failed and tasks is not None, "无法读取下载清单")
+        for task in tasks:
+            if Path(task.save_path) not in src.parents:
+                continue
+            root = getattr(task, "content_path", "")
+            if root and Path(root) != src and Path(root) not in src.parents:
+                continue
+            files = qb.get_files(task.hash)
+            require(files, "无法确认下载进度")
+            if not any(Path(task.save_path) / f.name == src for f in files):
+                continue
+            manifest = qb_manifest(qb, task, plugin._watch_local_dirs())
+            require(src in manifest and len([f for f in manifest if is_video_file(f.name)]) == 1
+                    and not str(task.state).lower().startswith(("checking", "missing", "error")),
+                    "下载未完成、含多部视频或清单已变化")
+            owner = plugin._mteam_store.get_state(f"owner:{name}:{str(task.hash).lower()}")
+            require(not owner or owner == number, "种子番号和文件名不一致")
+            matches.append(task)
+    require(len(matches) <= 1, "多个下载任务使用同一个文件")
+    require(matches or (not directory and row["source_stamp"] and plugin._is_file_settled(src)), "文件未稳定或下载任务已变化")
+    require(number not in plugin._auto_skip_numbers(), "同番号已入库，当前目录未启用验证替换")
+    if directory:
+        require(matches and owner == number, "无法确认该目录与下载任务的归属")
+        with sqlite3.connect(plugin._history_db) as db:
+            require(not db.execute("SELECT 1 FROM organize_history WHERE status='成功' AND src_path=?",
+                                   (str(src),)).fetchone(), "文件已经入库")
+        with sqlite3.connect(plugin._watcher.db_path) as db:
+            changed = db.execute("UPDATE OR IGNORE issues SET file_key=?,src=?,source_stamp=? WHERE id=? AND file_key=?",
+                                 (local_key(src), str(src), plugin._source_stat(src), row["id"], row["file_key"])).rowcount
+            require(changed, "该文件已有待处理记录，请刷新")
+    require(plugin._start_local_transfer(src), "已在排队或整理中，无需重复提交")
+    return "已提交原文件整理"
+
+
+def retry_one(plugin, selected, stamp, cloud_lock):
+    from . import StorageChain, FileItem, maintenance
+    require(len(selected) == 1, "请逐条发送重试请求")
+    watcher = plugin._watcher
+    with sqlite3.connect(watcher.db_path) as db:
+        db.row_factory = sqlite3.Row
+        row = db.execute("SELECT * FROM issues WHERE id=?", selected).fetchone()
+    require(row and signature(row) == stamp, "记录已变化，请刷新")
+    require(row["retry_at"] != 0, "已安排重试")
+    if row["reason"].startswith("qb_"):
+        return retry_local(plugin, row)
+    if row["reason"] in ("network", "no_meta"):
+        require(watcher.retry(selected), "记录已变化")
+        return "已安排下一轮 115 监控重试"
+    require(row["reason"] in ("verify", "conflict", "subtitle"), "请先修正番号")
+    require(plugin._scan_lock.acquire(blocking=False), "监控正在运行，请稍后重试")
+    try:
+        require(cloud_lock.acquire(blocking=False), "115 正在整理，请稍后重试")
+        try:
+            provider = plugin._cloud_storage_name()
+            require(provider in PROVIDERS and not plugin._detect_115_risk_cooldown(), "115 暂不可用")
+            if row["reason"] == "subtitle":
+                with sqlite3.connect(plugin._history_db) as db:
+                    match = db.execute("SELECT id FROM organize_history WHERE status='成功' AND dest_path=? "
+                                       "AND storage=? ORDER BY id DESC LIMIT 1", (row["target"], provider)).fetchone()
+                require(match, "找不到对应的入库记录，已保留字幕任务")
+                result = maintenance.audit(plugin, cloud_lock, "subtitle", [match[0]], 1, 0)
+                items = result.get("items") or []
+                require(len(items) == 1 and not items[0].get("error") and items[0].get("video")
+                        and (items[0].get("subtitle") or items[0].get("written")), "仍未找到可用字幕")
+                watcher.acknowledge(selected)
+                return "已确认入库视频和字幕"
+            sc = StorageChain()
+            def lookup(path):
+                if provider == PLUS:
+                    return plugin._get_cloud_oper(sc, provider).get_item_strict(Path(path))
+                return sc.get_item(FileItem(storage=provider, path=path))
+            src = row["src"]
+            item = lookup(src)
+            require(item and item.type == "file" and str(item.path) == src and item.fileid
+                    and watcher.file_key(provider, item) == row["file_key"], "未确认 115 原文件，可能已经转存")
+            require(any(Path(p) in Path(src).parents for p in plugin._cloud115_watch_dirs()), "来源已不在监控目录")
+            if row["target"] and lookup(row["target"]):
+                parsed = parse_file(src)
+                require(row["reason"] == "conflict" and parsed and upgrades.enabled(plugin)
+                        and upgrades.library(plugin, parsed.number.upper(), provider),
+                        "目标仍存在，已保留两端文件")
+            with sqlite3.connect(watcher.db_path) as db:
+                changed = db.execute("UPDATE issues SET retry_at=0 WHERE id=? AND file_key=? AND reason=? AND retry_at<0",
+                                     (row["id"], row["file_key"], row["reason"])).rowcount
+            require(changed, "记录已更新")
+            return "已安排 115 监控重新整理"
+        finally:
+            cloud_lock.release()
+    finally:
+        plugin._scan_lock.release()

@@ -24,7 +24,7 @@ from .safety import match_subs, subtitle_language
 from .subtitles import SUB_EXTS
 
 
-REASONS = {"qb_failed": "整理失败", "qb_timeout": "整理超时", "qb_review": "需核对文件",
+REASONS = {"qb_failed": "整理失败", "qb_timeout": "整理超时", "qb_review": "多文件或番号异常",
            "network": "网络或刮削源异常", "no_meta": "未找到元数据", "number": "需指定番号",
            "verify": "转存待核实", "subtitle": "字幕待核实", "conflict": "目标冲突"}
 PARTS = {"video": "视频", "nfo": "NFO", "poster": "封面", "subtitle": "字幕", "translation": "翻译"}

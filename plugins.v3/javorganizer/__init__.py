@@ -108,7 +108,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "番号刮削助手"
     plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer-v2.png"
-    plugin_version = "2.4.4"
+    plugin_version = "2.4.5"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -832,7 +832,7 @@ class JavOrganizer(_PluginBase):
                         limit: int = 20, before: int = 0, stamps: str = ""):
         if action == "status":
             return maintenance.dashboard(self)
-        if not self._enabled or action not in ("dismiss", "delete_source", "preview", "audit", "repair", "translate", "retry", "review", "rescrape", "subtitle", "poster"):
+        if not self._enabled or action not in ("manual_retry", "dismiss", "delete_source", "preview", "audit", "repair", "translate", "retry", "review", "rescrape", "subtitle", "poster"):
             return {"success": False, "message": "插件未启用或操作无效"}
         store = self._mteam_store
         def save(data):
@@ -854,15 +854,18 @@ class JavOrganizer(_PluginBase):
                 parsed = parse_file(number + ".mp4")
                 if not parsed or parsed.number != number or len(selected) != 1:
                     raise ValueError("修正番号只适用于一条任务，请使用标准番号")
-            if action in ("dismiss", "delete_source"):
+            if action in ("manual_retry", "dismiss", "delete_source"):
                 try:
+                    if action == "manual_retry":
+                        message = issue_ops.retry_one(self, selected, stamps, _U115_LOCK)
+                        return {"success": True, "message": message}
                     count = issue_ops.remove(self, selected, stamps, action == "delete_source", _U115_LOCK)
                     return {"success": True, "removed": count}
                 except ValueError as exc:
                     return {"success": False, "message": str(exc) if isinstance(exc, issue_ops.Refused) else "无法核对文件"}
                 except Exception as exc:
-                    logger.warning(f"[JavOrganizer] 删除待处理记录未确认 ({type(exc).__name__})")
-                    return {"success": False, "message": "未确认删除结果，请刷新核对"}
+                    logger.warning(f"[JavOrganizer] 待处理操作未确认 ({type(exc).__name__})")
+                    return {"success": False, "message": "未确认操作结果，请刷新查看"}
                 finally:
                     _MAINT_LOCK.release()
             save({"message": "维护任务执行中，请稍后刷新"})
@@ -2049,10 +2052,16 @@ class JavOrganizer(_PluginBase):
         src_path = str(local_file)
         with self._rescue_lock:
             if src_path in self._rescue_inflight:
-                return
+                return False
             self._rescue_inflight.add(src_path)
-        threading.Thread(target=self._direct_transfer_local_file,
-                         args=(local_file, replacement_only), daemon=True).start()
+        try:
+            threading.Thread(target=self._direct_transfer_local_file,
+                             args=(local_file, replacement_only), daemon=True).start()
+            return True
+        except Exception:
+            with self._rescue_lock:
+                self._rescue_inflight.discard(src_path)
+            raise
 
     def _auto_skip_numbers(self):
         done = self._done_numbers_from_history()

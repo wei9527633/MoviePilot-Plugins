@@ -97,13 +97,13 @@
               <template v-if="section==='issues'">
                 <div class="jo-tile" :class="{warn:r.retry_at<0}"><Glyph :name="r.reason==='network'?'pulse':r.reason==='number'?'edit':'pending'"/></div>
                 <div class="jo-name">
-                  <div class="jo-line"><strong :title="short(r.src)">{{short(r.src)}}</strong><em :class="r.retry_at===0?'ok':r.retry_at<0?'warn':''">{{r.retry_at===0?'已安排重试':r.label}}</em></div>
+                  <div class="jo-line"><strong :title="short(r.src)">{{short(r.src)}}</strong><em :class="r.inflight||r.retry_at===0?'ok':r.retry_at<0?'warn':''">{{r.inflight?'整理中':r.retry_at===0?'已安排重试':r.label}}</em></div>
                   <small v-if="localIssue(r)">qB / 本地 · {{r.target}}</small>
                   <small v-else>115 转存 · 已尝试 {{r.attempts}} 次<span v-if="r.corrected"> · {{r.corrected}}</span></small>
                 </div>
-                <div class="jo-meta"><Glyph name="clock"/>{{r.retry_at<0&&canRetry(r)?'已停止自动重试':when(r.retry_at)}}</div>
-                <div class="jo-actions"><button @click="open('detail',[r])">{{r.retry_at<0&&!canRetry(r)&&r.reason!=='number'?'核对文件':'详情'}}</button>
-                  <button class="jo-link" v-if="canRetry(r)" :disabled="busy" @click="open('retry',[r])">重试</button>
+                <div class="jo-meta"><Glyph name="clock"/>{{r.inflight?'已在队列中':r.retry_at<0&&canRetry(r)?'可手动重试':when(r.retry_at)}}</div>
+                <div class="jo-actions"><button @click="open('detail',[r])">详情</button>
+                  <button class="jo-link" v-if="canRetry(r)" :disabled="busy" @click="open('retry',[r])">手动重试</button>
                   <button class="jo-link" v-else-if="r.reason==='number'&&r.retry_at!==0" @click="open('correct',[r])">改番号</button></div>
               </template>
               <template v-else>
@@ -191,7 +191,7 @@
             <aside>来源　{{r.src||r.src_path||'未知'}}<br>{{localIssue(r)?'原因':'目标'}}　{{r.target||r.dest_path||'暂无'}}<br>记录编号　{{r.id}}</aside>
             <div class="jo-actions" v-if="r.src&&r.retry_at!==0">
               <button v-if="canRetry(r)||r.reason==='number'" @click="open('correct',[r])">修改番号</button>
-              <button v-if="canRetry(r)" class="jo-link" @click="open('retry',[r])">重试</button>
+              <button v-if="canRetry(r)" class="jo-link" @click="open('retry',[r])">手动重试</button>
               <button v-if="['subtitle','verify','conflict'].includes(r.reason)" @click="open('review',[r])">已人工复核</button>
             </div>
             <button v-if="r.reason" class="jo-danger" :disabled="busy" @click="open('dismiss',[r])">删除记录</button>
@@ -199,6 +199,11 @@
               <div class="jo-actions"><button v-for="a in ['audit','subtitle','repair','rescrape','translate','poster']" @click="open(a,[r])" :disabled="busy">{{actions[a]}}</button></div>
             </template>
           </div>
+        </template>
+        <template v-else-if="modal.action==='retry'&&modal.results">
+          <p>{{modal.summary}}</p>
+          <aside><div v-for="e in modal.results" :class="{warn:!e.ok}">{{short(e.row.src)}} · {{e.reason}}</div></aside>
+          <button :disabled="submitting" @click="modal=null">知道了</button>
         </template>
         <template v-else-if="modal.action==='dismiss'">
           <template v-if="modal.results">

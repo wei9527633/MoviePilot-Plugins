@@ -82,6 +82,78 @@ class TestOrganizerV2(unittest.TestCase):
             return upload_limit.upload(self.p, lambda *_: action(), NS(storage=storage), "demo", "demo")
         return caps, ns["upload_part"], run
 
+    def manual_retry(self, row):
+        return self.p.api_maintenance("manual_retry", ids=str(row["id"]), stamps=row["stamp"])
+
+    def test_retry_local_single_and_busy(self):
+        from javorganizer import issue_ops
+        p = self.p
+        src = self.watch / "TEST-101.mp4"
+        src.write_bytes(b"clip")
+        self.t.content_path = str(src)
+        self.t.state = "stoppedUP"
+        self.qb.get_files.return_value = [NS(name=src.name, progress=1, size=4)]
+        issue_ops.report_timeout(p._watcher, src)
+        row = p.api_feed(state="manual")["items"][0]
+        with patch.object(p, "_start_local_transfer", return_value=True) as start:
+            p._rescue_inflight.add(str(src))
+            try:
+                self.assertTrue(p.api_feed()["items"][0]["inflight"])
+                self.assertFalse(self.manual_retry(row)["success"])
+            finally:
+                p._rescue_inflight.discard(str(src))
+            self.assertTrue(self.manual_retry(row)["success"])
+            start.assert_called_once_with(src)
+        self.qb.delete_torrents.assert_not_called()
+
+    def test_retry_local_resolves_completed_and_refuses_multi(self):
+        from javorganizer import issue_ops
+        p = self.p
+        src = self.watch / "TEST-101.mp4"
+        src.write_bytes(b"clip")
+        issue_ops.report_timeout(p._watcher, src)
+        p._add_history("qB整理", "TEST-101", "", str(src), "/archive/demo", [], "", "成功", storage="local")
+        self.assertTrue(self.manual_retry(p.api_feed()["items"][0])["success"])
+        self.assertEqual(p._watcher.issue_count(), 0)
+        (self.watch / "TEST-102.mp4").write_bytes(b"other")
+        p._watcher.report(issue_ops.local_key(self.watch), str(self.watch), "qb_review")
+        self.assertIn("2 个视频", self.manual_retry(p.api_feed()["items"][0])["message"])
+        self.assertEqual(p._watcher.issue_count(), 1)
+
+    def test_manual_retry_cloud_never_repeats_uncertain_move(self):
+        from javorganizer.cloud115 import PLUS
+        p = self.p
+        p._config.update(target_storage=PLUS)
+        p._detect_115_risk_cooldown = lambda: 0
+        src = "/云下载/demo.mp4"
+        p._watcher.report(PLUS+":50",src,"verify","/library/demo.mp4")
+        p._watcher.report("b","/云下载/b.mp4","no_meta")
+        self.assertEqual(p.api_feed(state="manual")["total"],2)
+        row = p.api_feed(state="review")["items"][0]
+        item = NS(path=src,type="file",fileid="50")
+        op = MagicMock()
+        p._get_cloud_oper = MagicMock(return_value=op)
+        with patch("javorganizer.StorageChain"):
+            op.get_item_strict.side_effect = [None, item, item, item, None]
+            self.assertFalse(self.manual_retry(row)["success"])
+            self.assertFalse(self.manual_retry(row)["success"])
+            self.assertTrue(self.manual_retry(row)["success"])
+            self.assertFalse(self.manual_retry(row)["success"])
+        op.move.assert_not_called()
+        self.assertEqual(p.api_feed(state="scheduled")["total"],1)
+
+    def test_retry_subtitle_only(self):
+        from javorganizer.cloud115 import PLUS
+        p = self.p
+        p._config.update(target_storage=PLUS)
+        p._detect_115_risk_cooldown = lambda: 0
+        p._watcher.report(PLUS+":50","/云下载/demo.mp4","subtitle","/library/demo.mp4")
+        p._add_history("115转存","TEST-101","","/云下载/demo.mp4","/library/demo.mp4",[],"","成功",storage=PLUS)
+        with patch("javorganizer.maintenance.audit",return_value={"items":[{"video":True,"subtitle":True}]}) as audit:
+            self.assertTrue(self.manual_retry(p.api_feed()["items"][0])["success"])
+            self.assertEqual(audit.call_args.args[2],"subtitle")
+        self.assertEqual(p._watcher.issue_count(),0)
+
     def test_upload_rapid_and_unrelated_no_limit(self):
         caps, part, run = self.upload_fixture()
         self.assertEqual(run(lambda: 100), 100)

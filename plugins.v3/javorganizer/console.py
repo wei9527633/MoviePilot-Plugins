@@ -73,6 +73,8 @@ def feed(plugin, section, query, state, page, limit):
         where = "instr(lower(src||' '||coalesce(corrected,'')),?)>0"
         if state == "scheduled":
             where += " AND retry_at=0"
+        elif state == "manual":
+            where += " AND retry_at<0 AND reason IN ('network','no_meta','verify','subtitle','conflict','qb_timeout','qb_failed','qb_review')"
         elif state == "review":
             where += " AND reason IN ('verify','subtitle','conflict','qb_failed','qb_timeout','qb_review')"
         elif state in maintenance.REASONS:
@@ -104,6 +106,7 @@ def feed(plugin, section, query, state, page, limit):
         items = [dict(row) for row in db.execute(sql, [*args, limit, (page-1)*limit])]
     for row in items:
         if issues:
+            row["inflight"] = row["reason"].startswith("qb_") and row["src"] in getattr(plugin, "_rescue_inflight", ())
             row["stamp"] = issue_ops.signature(row)
             row.pop("file_key")
             row["label"] = maintenance.REASONS.get(row["reason"], "待复核")
