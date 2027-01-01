@@ -1,7 +1,7 @@
 <div class="jo" @keydown.esc.stop="!submitting && (modal=null)">
   <Style/>
   <header :inert="!!modal">
-    <div class="jo-title"><!--MARK--><div>番号刮削助手<small>MoviePilot　/　{{data?.version||'2.3.0'}}</small></div></div>
+    <div class="jo-title"><!--MARK--><div>番号刮削助手<small>MoviePilot　/　{{data?.version||'2.4.0'}}</small></div></div>
     <div class="jo-actions">
       <button @click="refresh()" aria-label="刷新"><Glyph name="refresh"/><span class="jo-full">刷新</span></button>
       <button v-if="show_switch!==false" @click="$emit('switch')" class="jo-primary">设置</button>
@@ -121,6 +121,23 @@
           <footer><small>共 {{total}} 条 · 第 {{page}} / {{Math.max(1,Math.ceil(total/12))}} 页</small>
             <div class="jo-actions"><button :disabled="loading||page<=1" @click="next(-1)">上一页</button><button :disabled="loading||page*12>=total" @click="next(1)">下一页</button></div>
           </footer>
+        </template>
+        <template v-if="section==='ltx'">
+          <div class="jo-tools"><strong>馒头 LTX 升级预览</strong><button class="jo-primary" @click="previewLtx" :disabled="previewing">{{previewing?'正在查询…':'查询候选'}}</button></div>
+          <p class="jo-note">按保存的目录规则试算前 10 部。只查询，不推种。旧片以历史和本地镜像为线索，入库时再核对 115。到设置 → 自动任务调整目录。</p>
+          <p class="jo-note warn" v-if="plan&&!plan.success">{{plan.error||plan.reason||'查询未完成'}}</p>
+          <div v-else-if="plan" class="jo-upgrades">
+            <b>新增 {{plan.add}}　升级 {{plan.upgrade}}　跳过 {{Object.values(plan.skipped).reduce((a,b)=>a+b,0)}}</b>
+            <p>替换{{plan.replacement_enabled?'已开启':'未开启'}} · 可用 {{plan.disk_free_gb}} GiB · 在途预留 {{plan.reserved_gb}} GiB · 最低保留 {{plan.minimum_gb}} GiB · 下载空位 {{plan.allowed_slots}}</p>
+            <p v-if="plan.rate_limited">站点限流，仅展示已查询的部分。</p>
+            <small v-for="(count,key) in plan.skipped" :key="key">{{reasons[key]}} {{count}}　</small>
+            <div v-for="item in plan.items" :key="item.number"><b>{{item.number}} · {{item.action==='upgrade'?'升级':'新增'}} · {{item.size_gb}} GiB</b>
+              <p v-for="path in item.old">{{path}} → {{item.destination}}</p></div>
+            <details v-if="plan.examples?.length"><summary>查看跳过示例</summary><p v-for="r in plan.examples">{{r.number}} · {{reasons[r.reason]}}</p></details>
+          </div>
+          <div class="jo-upgrades" v-if="data.upgrades?.length"><b>最近升级</b>
+            <div v-for="r in data.upgrades">{{r.number}} · {{phases[r.phase]}} {{r.reason}}<p v-for="move in r.rollback">{{move[0]}} → {{move[1]}} · 镜像 {{move[2]}}</p></div>
+          </div>
         </template>
         <template v-if="section==='services'">
           <div class="jo-tools">

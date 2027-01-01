@@ -2694,7 +2694,40 @@ llm = ManagedLLMManager()
 model_gate = threading.Lock()
 subtitle_translating = False
 idle_timer = None
-METADATA_IDLE_SECONDS = 60
+METADATA_IDLE_SECONDS = 120
+DOWNLOAD_IDLE_SECONDS = 900
+activity = "idle"
+activity_until = 0.0
+last_translation = 0.0
+
+
+def arm_release(seconds):
+    global idle_timer
+    clear_idle_timer()
+    idle_timer = threading.Timer(max(0.1, seconds), release_metadata)
+    idle_timer.daemon = True
+    idle_timer.start()
+
+
+def set_activity(mode):
+    """Short leases survive a missed poll. A heartbeat never starts Sakura."""
+    global activity, activity_until
+    if mode not in ("idle", "download", "batch"):
+        return 422, {}
+    with model_gate:
+        now = time.monotonic()
+        previous = activity if now < activity_until else "idle"
+        activity, activity_until = mode, now + 150
+        if idle_timer is not None:
+            if mode == "batch":
+                arm_release(150)
+            elif mode != previous:
+                if mode == "download":
+                    arm_release(last_translation + DOWNLOAD_IDLE_SECONDS - now)
+                else:
+                    arm_release(METADATA_IDLE_SECONDS)
+    return 200, {"ok": True}
+
 
 
 def clear_idle_timer():
@@ -2715,7 +2748,7 @@ def release_metadata():
 
 
 def translate_metadata(body):
-    global idle_timer
+    global last_translation
     if not isinstance(body, dict) or body.get("model") != DEFAULT_TRANSLATE_MODEL:
         return 422, {}
     messages = body.get("messages")
@@ -2754,9 +2787,37 @@ def translate_metadata(body):
             log.warning("Sakura metadata failed: %s", type(exc).__name__)
             return 502, {}
         finally:
-            idle_timer = threading.Timer(METADATA_IDLE_SECONDS, release_metadata)
-            idle_timer.daemon = True
-            idle_timer.start()
+            last_translation = time.monotonic()
+            mode = activity if activity_until > last_translation else "idle"
+            arm_release({"download": DOWNLOAD_IDLE_SECONDS, "batch": 150}.get(mode, METADATA_IDLE_SECONDS))
+
+
+def sweep_audio(now=None):
+    """Only terminal WAV leftovers. Receiving and failed jobs can still resume."""
+    cutoff = (time.time() if now is None else now) - 86400
+    with lock:
+        for folder in ROOT.iterdir():
+            if (folder.is_symlink() or not re.fullmatch("[0-9a-f]{32}", folder.name)
+                    or folder.name == active or not folder.is_dir()):
+                continue
+            try:
+                wav = folder / "audio.wav"
+                if (wav.is_file() and not wav.is_symlink() and wav.stat().st_mtime < cutoff
+                        and state(folder)["status"] in ("done", "cancelled")):
+                    wav.unlink()
+            except (OSError, ValueError, KeyError):
+                continue
+
+
+def daily_sweep():
+    try:
+        sweep_audio()
+    except OSError:
+        log.warning("音轨清理暂不可用")
+    finally:
+        timer = threading.Timer(86400, daily_sweep)
+        timer.daemon = True
+        timer.start()
 
 
 def state(folder):
@@ -2938,7 +2999,7 @@ class Handler(BaseHTTPRequestHandler):
                 dict(
                     ok=True,
                     protocol=2,
-                    engine_version="2.1.4",
+                    engine_version="2.1.5",
                     metadata_translation=True,
                     busy=active is not None,
                     queue_size=0,
@@ -2950,6 +3011,12 @@ class Handler(BaseHTTPRequestHandler):
             self.headers.get("Authorization", ""), "Bearer " + KEY.read_text().strip()
         ):
             return self.reply(401, {})
+        if self.path == "/sakura/activity" and self.command == "POST":
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 128:
+                return self.reply(413, {})
+            body = json.loads(self.rfile.read(length))
+            return self.reply(*set_activity(body.get("mode") if isinstance(body, dict) else None))
         if self.path == "/sakura/translate" and self.command == "POST":
             n = int(self.headers.get("Content-Length", "0"))
             if not 0 < n <= 128 * 1024:
@@ -3071,6 +3138,7 @@ def main():
                 shutil.rmtree(folder)
             elif status == "running":
                 (folder / "job.json").unlink()
+    daily_sweep()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
 
     def stop(*_):

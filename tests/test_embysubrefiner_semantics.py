@@ -394,3 +394,21 @@ class MetadataWorkerTests(unittest.TestCase):
                 with patch.object(w.threading, "current_thread", return_value=latest):
                     w.release_metadata()
                 llm.stop_if_owned.assert_called_once()
+
+
+class LeaseTest(unittest.TestCase):
+    def test_queue_does_not_load_or_perpetually_extend(self):
+        with patch.object(w,"llm") as llm, patch.object(w,"activity","idle"), \
+                patch.object(w,"idle_timer",None), patch.object(w,"activity_until",0), \
+                patch.object(w,"last_translation",100), patch.object(w.time,"monotonic",return_value=110), \
+                patch.object(w,"arm_release") as arm:
+            w.set_activity("batch")
+            arm.assert_not_called()
+            w.idle_timer = Mock()
+            w.set_activity("download")
+            arm.assert_called_once_with(890)
+            w.set_activity("download")
+            arm.assert_called_once()
+            w.set_activity("idle")
+            arm.assert_called_with(120)
+            llm.ensure_running.assert_not_called()

@@ -318,22 +318,65 @@ def locate(c, item):
     return video, entries
 
 
+def local_track(item, history=Path("/config/plugins/JavOrganizer/history.db")):
+    """Return a verified open descriptor, even if qB unlinks the source during extraction."""
+    import sqlite3, stat
+    if not history.is_file() or not item.get("sha1") or not str(item.get("id", "")):
+        return None
+    try:
+        with contextlib.closing(sqlite3.connect(history.as_uri() + "?mode=ro", uri=True)) as conn:
+            candidates = conn.execute(
+                "SELECT DISTINCT src_path FROM organize_history WHERE status='成功' "
+                "AND entry_type IN ('qB整理','馒头升级') AND dest_path LIKE ? ORDER BY id DESC LIMIT 8",
+                ("%/" + item["name"],),
+            ).fetchall()
+        for (name,) in candidates:
+            path = Path(name)
+            if (not path.is_absolute() or path.resolve() != path or not path.is_file()
+                    or path.stat().st_size != int(item["size"])):
+                continue
+            with path.open("rb") as source:
+                before = os.fstat(source.fileno())
+                if not stat.S_ISREG(before.st_mode):
+                    continue
+                digest = hashlib.sha1()
+                for chunk in iter(lambda: source.read(4 * 1024**2), b""):
+                    digest.update(chunk)
+                if (digest.hexdigest().upper() == item["sha1"].upper()
+                        and os.fstat(source.fileno()).st_mtime_ns == before.st_mtime_ns):
+                    return os.dup(source.fileno())
+    except (OSError, sqlite3.Error, KeyError, ValueError):
+        pass
+    return None
+
+
 def stream_track(c, item, out, ffmpeg, seconds=None, language="ja"):
     """Seekable loopback bridge. Neither cloud credentials nor signed URLs enter argv."""
+    size = int(item["size"])
+    require(size > 0 and Path(ffmpeg).is_file(), "缺少 FFmpeg 或远程文件大小")
+    local_fd = local_track(item)
+    try:
+        return read_track(c, item, out, ffmpeg, seconds, language, local_fd)
+    finally:
+        if local_fd is not None:
+            os.close(local_fd)
+
+
+def read_track(c, item, out, ffmpeg, seconds, language, local_fd):
     import http.server, threading, subprocess, signal, re, wave, requests
 
     size = int(item["size"])
-    require(size > 0 and Path(ffmpeg).is_file(), "缺少 FFmpeg 或远程文件大小")
-    agent = "SubtitleStudio/2.0"
-    link = c.download_url(item["pickcode"], user_agent=agent, timeout=22)
-    address = str(link)
-    require(urlsplit(address).scheme in ("http", "https"), "无法获取 115 下载链接")
-    headers = {"User-Agent": agent, "Accept-Encoding": "identity"}
-    for k, v in getattr(link, "headers", {}).items():
-        if k.lower() in ("user-agent", "cookie"):
-            headers[k] = v
+    if local_fd is None:
+        agent = "SubtitleStudio/2.0"
+        link = c.download_url(item["pickcode"], user_agent=agent, timeout=22)
+        address = str(link)
+        require(urlsplit(address).scheme in ("http", "https"), "无法获取 115 下载链接")
+        headers = {"User-Agent": agent, "Accept-Encoding": "identity"}
+        for k, v in getattr(link, "headers", {}).items():
+            if k.lower() in ("user-agent", "cookie"):
+                headers[k] = v
     route = "/" + secrets.token_urlsafe(32)
-    stats = {"bytes": 0, "requests": 0}
+    stats = {"bytes": 0, "requests": 0, "local": local_fd is not None}
     gate = c.gate if isinstance(c, flow115.Controlled) else None
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -368,6 +411,14 @@ def stream_track(c, item, out, ffmpeg, seconds=None, language="ja"):
                 self.send_header("Content-Range", f"bytes {a}-{b}/{size}")
             self.end_headers()
             if not body:
+                return
+            if local_fd is not None:
+                while a <= b:
+                    chunk = os.pread(local_fd, min(256 * 1024, b - a + 1), a)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    a += len(chunk)
                 return
             # Resume only at the first byte not yet forwarded to FFmpeg.
             with session() as http:
@@ -464,7 +515,7 @@ def stream_track(c, item, out, ffmpeg, seconds=None, language="ja"):
             if gate:
                 gate.check()
             require(
-                check.returncode == 0, "无法读取 115 影片音轨信息，请检查授权或网络"
+                check.returncode == 0, "无法读取影片音轨信息，请检查授权或网络"
             )
             info = json.loads(check.stdout)
             tracks = info.get("streams", [])
@@ -546,7 +597,7 @@ def stream_track(c, item, out, ffmpeg, seconds=None, language="ja"):
                 gate.check()
             require(
                 proc.returncode == 0,
-                "115 直链取音失败。请检查授权、访问限制或音轨，未提交不完整文件。",
+                "取音失败。请检查授权、访问限制或音轨，未提交不完整文件。",
             )
         finally:
             signal.signal(signal.SIGTERM, prev)
@@ -565,7 +616,7 @@ def stream_track(c, item, out, ffmpeg, seconds=None, language="ja"):
         if duration:
             require(
                 f.getnframes() / 16000 >= duration - max(1.0, duration * 0.001),
-                "115 音轨短于预期，已停止提交，请检查网络或片源",
+                "音轨短于预期，已停止提交，请检查网络或片源",
             )
     require(
         shutil.disk_usage(out.parent).free > out.stat().st_size + 512 * 1024**2,

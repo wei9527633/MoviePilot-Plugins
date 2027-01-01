@@ -101,8 +101,18 @@ function create(Vue) {
       const api=p.api, data=ref(null), page=ref(1), total=ref(0), rows=ref([])
       const section=ref('issues'), state=ref(''), query=ref(''), posters=ref(false)
       const chosen=ref([]), modal=ref(null), number=ref(''), loading=ref(false), error=ref(''), submitting=ref(false)
+      const previewing=ref(false), plan=ref(null)
+      const reasons={not_free:'非免费',no_number:'无番号',seeders:'做种不足',size:'超体积',no_sub:'无中字',dup:'重复或下载中',space:'预留空间不足',review:'版本需复核',handled:'已有升级记录'}
+      const phases={submitted:'等待下载',staging:'准备新版',verify:'等待核验',archiving:'归档旧版',done:'已完成',review:'需复核'}
+      async function previewLtx(){
+        if(previewing.value)return
+        previewing.value=true
+        try{plan.value=unwrap(await api.get(root+'mteam_preview',{feedback:'silent'}))}
+        catch{plan.value={error:'预览失败，请检查站点和下载器'}}
+        finally{previewing.value=false}
+      }
       const notice=ref(''),updated=ref('—')
-      const tabs=[['issues','待处理'],['history','入库记录'],['services','服务状态'],['report','维护结果']]
+      const tabs=[['issues','待处理'],['history','入库记录'],['services','服务状态'],['report','维护结果'],['ltx','馒头预览']]
       const filters=computed(()=>section.value==='issues'?
         [['','全部状态'],['number','需改番号'],['no_meta','未找到资料'],['network','来源异常'],['review','需复核'],['scheduled','已安排']]:
         [['','全部记录'],['today','今日成功'],['成功','整理成功'],['missing','附件缺失'],['complete','附件齐全'],['失败','失败'],['跳过','跳过']])
@@ -241,7 +251,7 @@ function create(Vue) {
       function all(){chosen.value=checked.value.length===eligible.value.length?[]:eligible.value.map(r=>r.id)}
       onMounted(async()=>{await refresh();if(data.value&&!data.value.issue_total)go('history')})
       onUnmounted(()=>{closed=true;clearTimeout(timer);clearTimeout(debounce)})
-      return {data,section,query,state,posters,chosen,loading,busy,modal,number,error,submitting,tabs,filters,actions,details,
+      return {plan,previewing,reasons,phases,previewLtx,data,section,query,state,posters,chosen,loading,busy,modal,number,error,submitting,tabs,filters,actions,details,
         cards,hints,filteredServices,bo,rows,checked,eligible,canRetry,reportLine,missing,tasks,when,short,page,total,
         refresh,go,search,next,open,submit,all,root,notice,updated,cancelOffline,...testTools(api)}
     }

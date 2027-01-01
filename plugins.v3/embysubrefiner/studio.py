@@ -12,7 +12,7 @@ CONNECT = Path(__file__).resolve().parent / "connectors" / "cloud.py"
 STEPS = ["queued", "extract", "send", "infer", "deliver", "notify", "verify"]
 LABELS = dict(
     queued="等待制作",
-    extract="115 直连取音",
+    extract="本地优先取音",
     send="发送音轨",
     infer="正在听写",
     deliver="回传 115",
@@ -148,6 +148,22 @@ def local(ref, opt):
     media = root / source.relative_to(base)
     require(media.resolve() == media, "影片路径含链接")
     return media
+
+
+def sweep_audio(root, jobs, now):
+    """Called under pipeline.lock. Unknown or resumable projects stay untouched."""
+    marker = root / ".audio-sweep"
+    if marker.exists() and now - marker.stat().st_mtime < 86400:
+        return
+    for row in jobs:
+        uid = row["id"]
+        if (row.get("step") not in ("done", "cancelled") or row.get("hold")
+                or row.get("opt", {}).get("keep", True) or not re.fullmatch("[a-f0-9]{32}", uid)):
+            continue
+        for wav in (root / "replay" / (uid + ".wav"), root / "projects" / uid / "fetch.wav"):
+            if (wav.is_file() and wav.resolve() == wav and wav.stat().st_mtime < now - 86400):
+                wav.unlink(missing_ok=True)
+    marker.touch()
 
 
 class Store:
@@ -491,6 +507,8 @@ class Pipeline:
             if not acquired:
                 return
             jobs = self.store.all()
+            with contextlib.suppress(OSError):
+                sweep_audio(self.store.root, jobs, time.time())
             # Keep one film in the compute slot even when it is waiting for a retry.
             slot = next(
                 (

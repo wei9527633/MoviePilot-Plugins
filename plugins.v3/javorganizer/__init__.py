@@ -37,7 +37,7 @@ except Exception:  # pragma: no cover
 
     NotificationType = None  # type: ignore
 
-from . import console, maintenance
+from . import console, maintenance, guard, upgrades
 from .artwork import (
     WATERMARK_FONTS,
     WATERMARK_STYLES,
@@ -106,7 +106,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "番号刮削助手"
     plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer-v2.png"
-    plugin_version = "2.3.0"
+    plugin_version = "2.4.0"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -132,6 +132,7 @@ class JavOrganizer(_PluginBase):
         self._scan_lock = _GLOBAL_SCAN_LOCK
         self._local_scan_lock = _GLOBAL_LOCAL_SCAN_LOCK
         self._mteam_lock = threading.Lock()
+        self._ltx_lock = _RT.setdefault("ltx", threading.Lock())
         self._cleanup_lock = _RT.setdefault("qb_cleanup", threading.Lock())
         self._rescue_lock = threading.Lock()
         self._rescue_exec_lock = threading.Lock()
@@ -744,6 +745,12 @@ class JavOrganizer(_PluginBase):
                     "kwargs": {},
                 }
             )
+        if self._config.get("mteam_enabled") or getattr(getattr(self, "_translator", None), "mac_url", ""):
+            services.append({"id": "JavOrganizerSpace", "name": "下载空间检查与翻译保活",
+                             "trigger": IntervalTrigger(seconds=30), "func": self.check_queue, "kwargs": {}})
+        if self._config.get("mteam_enabled") and self._config.get("mteam_replace_ltx"):
+            services.append({"id": "JavOrganizerLtx", "name": "馒头新版入库核验",
+                             "trigger": IntervalTrigger(minutes=2), "func": self.run_ltx, "kwargs": {}})
         if bool(self._config.get("mteam_enabled", False)):
             mt_mins = max(1, int(self._config.get("mteam_interval", 5) or 5))
             services.append(
@@ -1711,7 +1718,7 @@ class JavOrganizer(_PluginBase):
         return [x.strip() for x in raw.replace("\n", ",").split(",") if x.strip()]
 
     def _is_in_local_watch(self, path_str: str) -> bool:
-        if not path_str:
+        if not path_str or ".jo-ltx" in Path(path_str).parts:
             return False
         norm = "/" + str(path_str).strip().lstrip("/")
         for d in self._watch_local_dirs():
@@ -1921,6 +1928,8 @@ class JavOrganizer(_PluginBase):
         media_source = getattr(mediainfo, "media_source", None) if mediainfo else None
         parsed = parse_file(target_item.path, extra_context=Path(src_path).name if src_path else "")
         if not parsed:
+            return
+        if ".jo-ltx" in Path(src_path).parts:
             return
         if media_source != "jav" and not self._is_in_local_watch(src_path):
             return
@@ -2599,6 +2608,8 @@ class JavOrganizer(_PluginBase):
             threading.Timer(delay_sec, self._refresh_emby, args=(target_item, meta.actors, meta)).start()
 
         sub_src = sub_res.source if sub_res else ("cloud_sibling" if cloud_sibling_subs else "")
+        if entry_type == "馒头升级":
+            return str(target_item.path)  # Record only after STRM and Emby verification.
         self._add_history(
             entry_type=entry_type,
             number=parsed.number,
@@ -3458,6 +3469,18 @@ class JavOrganizer(_PluginBase):
         svcs = self._get_qb_services()
         return svcs[0][1] if svcs else None
 
+    def check_queue(self):
+        guard.check(self)
+
+    def run_ltx(self):
+        if (not self._enabled or not self._config.get("mteam_enabled")
+                or not self._config.get("mteam_replace_ltx") or not self._ltx_lock.acquire(False)):
+            return
+        try:
+            upgrades.process(self, _U115_LOCK, _POST_LOCK)
+        finally:
+            self._ltx_lock.release()
+
     def _done_numbers_from_history(self) -> set[str]:
         try:
             with sqlite3.connect(self._history_db) as conn:
@@ -3480,6 +3503,8 @@ class JavOrganizer(_PluginBase):
 
         try:
             if not self._mteam_store:
+                if dry_run:
+                    return {"success": False, "error": "馒头记录库未就绪"}
                 self._mteam_store = MTeamStore(self._data_dir / "mteam.db")
 
             cooldown = json.loads(self._mteam_store.get_state("cooldown", "{}"))
@@ -3511,11 +3536,15 @@ class JavOrganizer(_PluginBase):
             watch_dirs = self._watch_local_dirs()
             download_dir = (watch_dirs[0] if watch_dirs else "/pt/小姐姐") + "/"
 
-            disk_path = watch_dirs[0] if watch_dirs and Path(watch_dirs[0]).exists() else "/pt"
+            disk_path = download_dir
+            while not Path(disk_path).exists() and Path(disk_path).parent != Path(disk_path):
+                disk_path = str(Path(disk_path).parent)
+            if disk_path == "/" and min_free_gb > 0:
+                return {"success": False, "error": "未找到下载卷，暂停推种"}
             du = shutil.disk_usage(disk_path)
             free_gb = round(du.free / (1024 ** 3), 1)
 
-            if not dry_run and min_free_gb > 0 and free_gb < min_free_gb:
+            if not dry_run and min_free_gb > 0 and du.free < min_free_gb * guard.GIB:
                 return {
                     "success": True,
                     "skipped": True,
@@ -3524,6 +3553,8 @@ class JavOrganizer(_PluginBase):
                 }
 
             previous = {}
+            reserved = 0
+            queue_ok = bool(qb_services)
             active_qb = 0
             qb_numbers: set[str] = set()
             active_per_qb: Dict[str, int] = {name: 0 for name, _ in qb_services}
@@ -3531,12 +3562,14 @@ class JavOrganizer(_PluginBase):
             for qb_name, qb_inst in qb_services:
                 try:
                     all_torrents, failed = qb_inst.get_torrents()
-                    if failed:
+                    if failed or all_torrents is None:
+                        queue_ok = False
                         continue
                     torrents_list = list(all_torrents or [])
                     previous[qb_name] = {str(getattr(t, "hash", "")).lower() for t in torrents_list}
                     total_per_qb[qb_name] = len(torrents_list)
                     for t in torrents_list:
+                        reserved += guard.remaining(t)
                         t_name = str(getattr(t, "name", "") or "")
                         p_t = parse_file(t_name + ".mp4")
                         if p_t:
@@ -3546,8 +3579,14 @@ class JavOrganizer(_PluginBase):
                             active_qb += 1
                             active_per_qb[qb_name] = active_per_qb.get(qb_name, 0) + 1
                 except Exception as qe:
+                    queue_ok = False
                     logger.warn(f"[JavOrganizer] 读取 qB [{qb_name}] 队列失败: {qe}")
 
+            if not queue_ok:
+                return {"success": False, "error": "无法核对完整 qB 队列，暂不推种"}
+            available = guard.budget(disk_path, min_free_gb, reserved)
+            if not dry_run and available <= 0:
+                return {"success": True, "skipped": True, "reason": "预扣 qB 未完成下载后空间不足，暂停推种"}
             allowed_slots = max(0, min(batch_limit, max_active - active_qb))
             if not dry_run and allowed_slots <= 0:
                 return {
@@ -3564,10 +3603,20 @@ class JavOrganizer(_PluginBase):
                 bool(cfg.get("use_mp_proxy", True)),
             ) if site_use_proxy else None
 
+            replacing = bool(cfg.get("mteam_replace_ltx")) or dry_run
+            try:
+                library = upgrades.library(self) if replacing else {}
+                mapping = upgrades.rules(self) if library else {}
+            except upgrades.Review as error:
+                return {"success": False, "error": str(error)}
             done_numbers = self._done_numbers_from_history()
+            ledger = upgrades.ledger(self._mteam_store)
+            with sqlite3.connect(self._mteam_store.db_path) as conn:
+                current = {k[6:] for k, in conn.execute("SELECT key FROM mteam_state WHERE key LIKE 'mt240:%'")}
+            examples = []
             seen_batch: set[str] = set()
             items_out: List[Dict[str, Any]] = []
-            skipped = {"not_free": 0, "no_number": 0, "seeders": 0, "size": 0, "no_sub": 0, "dup": 0}
+            skipped = {"not_free": 0, "no_number": 0, "seeders": 0, "size": 0, "no_sub": 0, "dup": 0, "space": 0, "review": 0, "handled": 0}
             scanned_pages = 0
             target_count = batch_limit if dry_run else allowed_slots
 
@@ -3610,7 +3659,8 @@ class JavOrganizer(_PluginBase):
                     rate_limit_msg = str(rle)
                     count = min(3, int(cooldown.get("count", 0)) + 1)
                     delay = max(900 * 2 ** (count - 1), getattr(rle, "retry_after", 0))
-                    self._mteam_store.set_state("cooldown", json.dumps({"count": count, "page": page,
+                    if not dry_run:
+                        self._mteam_store.set_state("cooldown", json.dumps({"count": count, "page": page,
                                                                          "until": int(time.time()) + delay}))
                     logger.warning(
                         f"[JavOrganizer] 馒头搜索触发限流 (第 {page} 页): {rle}，保留页码断点 ({page if page > 1 else saved_page}) 待下轮继续"
@@ -3656,18 +3706,37 @@ class JavOrganizer(_PluginBase):
                         skipped["no_sub"] += 1
                         continue
 
-                    if (
-                        num in seen_batch
-                        or num in done_numbers
-                        or num in qb_numbers
-                        or self._mteam_store.is_already_pushed(tid, num)
-                    ):
-                        skipped["dup"] += 1
+                    old = library.get(num, [])
+                    upgrade = bool(old and feat["is_ltx"])
+                    reason = ""
+                    if not tid or num in seen_batch or num in qb_numbers:
+                        reason = "dup"
+                    elif num in ledger or num in current:
+                        reason = "handled"
+                    elif upgrade:
+                        if ((not cfg.get("mteam_enabled") and not dry_run) or parsed.part_suffix
+                                or not tid.isascii() or not tid.isdigit() or not upgrades.eligible(old)):
+                            reason = "review"
+                        elif self._mteam_store.pending(tid, num):
+                            reason = "dup"
+                    elif num in done_numbers or self._mteam_store.is_already_pushed(tid, num):
+                        reason = "dup"
+                    if not reason and (size_bytes <= 0 or size_bytes > min(
+                            available, guard.budget(disk_path, min_free_gb, reserved))):
+                        reason = "space"
+                    if reason:
+                        skipped[reason] += 1
+                        if dry_run and len(examples) < 30:
+                            examples.append({"number": num, "reason": reason})
                         continue
                     seen_batch.add(num)
+                    available -= size_bytes
 
                     entry = {
                         "id": tid,
+                        "action": "upgrade" if upgrade else "add",
+                        "old": [str(x) for x in old] if upgrade else [],
+                        "destination": str(mapping[old[0].parent]) if upgrade else "",
                         "number": num,
                         "name": name[:80],
                         "size_gb": size_gb,
@@ -3696,13 +3765,28 @@ class JavOrganizer(_PluginBase):
                     )
                     mp_tag = str(getattr(settings, "TORRENT_TAG", "") or "MOVIEPILOT").strip()
                     tags = list(dict.fromkeys([t for t in (mp_tag, "JavOrganizer", "LTX" if feat["is_ltx"] else "") if t]))
+                    if not self._enabled or self._config is not cfg:
+                        return {"success": False, "error": "设置已变化，停止本轮推种"}
+                    if guard.budget(disk_path, min_free_gb, reserved) < size_bytes:
+                        skipped["space"] += 1
+                        continue
+                    target_dir = download_dir
+                    if upgrade:
+                        target_dir = download_dir + ".jo-ltx/" + tid + "/"
+                        tags = ["JavOrganizer", "LTX", "JO-Upgrade-" + tid]
+                        upgrades.save(self._mteam_store, num, dict(
+                            phase="submitted", tid=tid, downloader=target_name, old=entry["old"],
+                            root=target_dir, destination=entry["destination"], number=num, at=time.time()))
                     ok, added = target_qb.add_torrent(
                         content=torrent_bytes,
                         is_paused=False,
-                        download_dir=download_dir,
+                        download_dir=target_dir,
                         tag=tags,
                     )
                     if ok:
+                        reserved += size_bytes
+                        if not upgrade and feat["is_ltx"]:
+                            self._mteam_store.set_state("mt240:" + num, tid)
                         active_per_qb[target_name] = active_per_qb.get(target_name, 0) + 1
                         total_per_qb[target_name] = total_per_qb.get(target_name, 0) + 1
                         entry["downloader"] = target_name
@@ -3748,6 +3832,8 @@ class JavOrganizer(_PluginBase):
                 "success": True,
                 "dry_run": dry_run,
                 "disk_free_gb": free_gb,
+                "reserved_gb": round(reserved / guard.GIB, 1),
+                "minimum_gb": min_free_gb,
                 "active_qb": active_qb,
                 "allowed_slots": allowed_slots,
                 "scanned_pages": scanned_pages,
@@ -3757,6 +3843,10 @@ class JavOrganizer(_PluginBase):
                 "candidates": len(items_out),
                 "skipped": skipped,
                 "items": items_out,
+                "examples": examples,
+                "replacement_enabled": bool(cfg.get("mteam_replace_ltx")),
+                "add": sum(i["action"] == "add" for i in items_out),
+                "upgrade": sum(i["action"] == "upgrade" for i in items_out),
             }
             if rate_limit_msg:
                 out_res["rate_limit_message"] = rate_limit_msg
@@ -3841,6 +3931,10 @@ class JavOrganizer(_PluginBase):
                         if time.time() - max(r["delete_after"] for r in receipts) > 86400:
                             for row in receipts:
                                 store.mark_cleanup(row["id"], "review")
+                        continue
+                    if any(".jo-ltx" in path.parts for path in files) and not (
+                            self._config.get("mteam_enabled") and self._config.get("mteam_replace_ltx")):
+                        held += 1
                         continue
                     if self._enabled and self._config.get("qb_auto_delete_enabled", True) and qb.delete_torrents(delete_file=True, ids=[h]):
                         store.set_state(f"owner:{name}:{h}", "")
@@ -8531,7 +8625,7 @@ class JavOrganizer(_PluginBase):
                                 _field("VTextField", "ai_base_url", "自定义 Base URL（可选）", md=6, placeholder="OpenAI / DeepSeek / 本地 Sakura 地址，如 http://127.0.0.1:8080/v1"),
                             ),
                             _row(
-                                _switch("sakura_worker", "Mac 后台按需启动 Sakura", md=12, tip="需绑定精翻后台 2.1.4 或更新版本，空闲 60 秒后释放。未绑定时直连原地址"),
+                                _switch("sakura_worker", "Mac 后台按需启动 Sakura", md=12, tip="需绑定精翻后台 2.1.4 或更新版本，2.1.5 可按实际任务保活 2 或 15 分钟。未绑定时直连原地址"),
                                 _field("VTextField", "ai_api_key", "AI API Key", md=12, autocomplete="off", placeholder="Gemini Key / OpenAI sk-...（本地 Sakura 可留空）"),
                             ),
                             _row(
@@ -8823,6 +8917,8 @@ class JavOrganizer(_PluginBase):
                             {"component": "VDivider", "props": {"class": "my-3"}},
                             {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "过滤与推种开关（鼠标悬停 ? 可查看说明）"},
                             _row(
+                                _field("VTextarea", "mteam_ltx_dirs", "自定义替换目录", md=12, rows=4, hint="旧目录 => 新版目录，每行一组。按顺序匹配。", persistentHint=True),
+                                _switch("mteam_replace_ltx", "馒头 LTX 替换旧版", md=6, tip="仅限 115。同番号旧版包括 LTX，保留 LTX字幕 分区。先在详情页预览，核验后旧片移到回退目录。"),
                                 _switch("mteam_enabled", "启用自动滚动拉取", md=6, tip="按轮询间隔自动检索馒头站点并推种至 qB 下载队列"),
                                 _switch("mteam_only_free", "仅限 Free / 站免", md=6, tip="跳过不免费的种子以保护分享率"),
                             ),
@@ -9732,6 +9828,8 @@ class JavOrganizer(_PluginBase):
             "batch_offline_cooldown": 60,
             "batch_offline_action": "none",
             "mteam_enabled": False,
+            "mteam_replace_ltx": False,
+            "mteam_ltx_dirs": upgrades.DEFAULT,
             "mteam_run_once": False,
             "mteam_keyword": "LTX",
             "mteam_only_free": True,

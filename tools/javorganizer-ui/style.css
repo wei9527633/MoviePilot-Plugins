@@ -214,3 +214,10 @@
  .jo .jo-cards span {font-size:11px}
  .jo nav button:not(.jo-form *) {padding-inline:3px}
 }
+
+.jo .jo-upgrades,.jo .jo-map{overflow-wrap:anywhere;padding:12px;line-height:1.65}
+.jo .jo-upgrades>div{padding:10px 0;border-bottom:1px solid #80999744}
+.jo .jo-pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:10px;margin:12px 0}
+.jo .jo-map p,.jo .jo-upgrades p{margin:4px 0;font-size:13px}
+.jo nav{flex-wrap:wrap}
+@media(max-width:580px){.jo .jo-pair{grid-template-columns:minmax(0,1fr) auto}.jo .jo-pair>:nth-child(2){grid-row:2}.jo .jo-pair>button{grid-area:1/2/3/3}}

@@ -12,7 +12,7 @@
     base:['enabled','target_115_root','dest_on_exists','preserve_suffix','mirror_local_media','use_mp_proxy'],
     ingest:['target_storage','qb_downloaders','watch_local_dirs','local_transfer_mode','local_watch_enabled','cloud115_watch_dirs','cloud115_enabled','cloud115_mode','cloud115_clean_empty'],
     scrape_ai:['ai_provider','sakura_worker','ai_model','ai_api_key','ai_base_url','plot_translate_mode','dict_pack_enabled'],
-    mteam:['mteam_enabled','mteam_keyword','mteam_interval','mteam_batch_limit','mteam_only_free','qb_auto_delete_enabled','qb_auto_delete_delay'],
+    mteam:['mteam_enabled','mteam_replace_ltx','mteam_ltx_dirs','mteam_min_free_gb','mteam_keyword','mteam_interval','mteam_batch_limit','mteam_only_free','qb_auto_delete_enabled','qb_auto_delete_delay'],
     external:['emby_refresh_enabled','webhook_url','tg_bot_enabled','tg_bot_token','tg_bot_chat_ids'],
     tools:['manual_rescrape_dir','manual_rescrape_number','manual_rescrape_in_place','manual_rescrape_refresh_artwork','manual_rescrape_on_exists','manual_rescrape_run_once','maintenance_action','maintenance_ids','maintenance_number','maintenance_before','maintenance_run','quota_alert','quota_resume','daily_summary']
   }
@@ -22,6 +22,7 @@
     setup(p,{emit}){
       emit('layout',{maxWidth:'64rem'})
       const model=reactive(JSON.parse(JSON.stringify(p.initialConfig||{})))
+      const mappings=ref([])
       const tabs=ref({}), group=ref(0), sub=ref('base'), advanced=ref(false), loading=ref(true)
       const error=ref(''), ready=ref(false), uploading=ref(false), confirming=ref(false)
       const checks=testTools(p.api)
@@ -33,6 +34,7 @@
           const windows=flatten(result.conf).filter(n=>n.component==='VWindowItem')
           for(const w of windows)tabs.value[w.props.value.replace(/_tab$/,'')]=w.content
           if(!Object.keys(names).every(k=>tabs.value[k]?.length))throw Error()
+          mappings.value=String(model.mteam_ltx_dirs??result.model.mteam_ltx_dirs??'').split('\n').filter(x=>x.trim()).map(x=>x.split('=>').map(v=>v.trim()))
           ready.value=true
         }catch{error.value='设置加载不完整，已阻止保存。请刷新后重试。'}
         finally{loading.value=false}
@@ -113,6 +115,19 @@
           attr.modelValue=model[key]
           attr['onUpdate:modelValue']=v=>{model[key]=v}
         }
+        if(key==='mteam_ltx_dirs'){
+          return h('div',{class:['jo-map',attr.class]},[
+            h('b','自定义替换目录'),
+            h('p','从上到下决定新版去向。填写 115 完整路径，或相对破解分区上级的目录名。只替换列出的旧目录。'),
+            ...mappings.value.map((pair,i)=>h('div',{class:'jo-pair',key:i},[
+              ...['旧目录','新版入库目录'].map((label,j)=>h(resolveComponent('VTextField'),{
+                label, density:'compact', variant:'outlined', hideDetails:true, modelValue:pair[j]||'',
+                'onUpdate:modelValue':v=>{pair[j]=v||''}})),
+              h('button',{type:'button',onClick:()=>mappings.value.splice(i,1)},'移除')
+            ])),
+            h('button',{type:'button',onClick:()=>mappings.value.push(['',''])},'＋ 添加目录规则')
+          ])
+        }
         if(type==='VFileInput'){
           attr['onUpdate:modelValue']=readFile
           attr.hint=model._bo_upload_tip||'上传不超过 20 MB 的 txt 或 zip'
@@ -150,10 +165,16 @@
         if(model.batch_offline_upload_b64)runs.push('上传离线文件 '+model.batch_offline_upload_name)
         if(model.batch_offline_action && model.batch_offline_action!=='none')runs.push('115 离线队列 · '+({start:'启动',import:'导入',pause:'暂停',reset:'重置'}[model.batch_offline_action]||model.batch_offline_action))
         if(model.quota_resume&&!p.initialConfig.quota_resume)runs.push('允许自动续传之前暂停的额度任务')
+        if(model.mteam_replace_ltx&&!p.initialConfig.mteam_replace_ltx)runs.push('允许馒头 LTX 按目录规则升级，核验通过后归档旧片')
         return runs
       })
       function save(){
         if(!ready.value||uploading.value)return
+        const pairs=mappings.value.map(p=>p.map(v=>v.trim()))
+        if((model.mteam_replace_ltx&&!pairs.length)||pairs.some(p=>p.length!==2||p.some(v=>!v||v.includes('=>')||v.split('/').includes('..')))||new Set(pairs.map(p=>p[0])).size!==pairs.length){
+          error.value='请检查替换目录，不能留空、重复或含上级路径';confirming.value=false;return
+        }
+        model.mteam_ltx_dirs=pairs.map(p=>p.join(' => ')).join('\n')
         if(actions.value.length&&!confirming.value){confirming.value=true;return}
         confirming.value=false
         emit('save',JSON.parse(JSON.stringify(model)))

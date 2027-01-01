@@ -48,7 +48,7 @@ return function render(_ctx, _cache) {
         _createElementVNode("i"),
         _createElementVNode("span", null, [
           _createTextVNode(_toDisplayString(_ctx.sheet?'双语校对':'精翻字幕助手'), 1 /* TEXT */),
-          _createElementVNode("small", null, _toDisplayString(_ctx.sheet?_ctx.sheet.title:'MoviePilot　/　'+(_ctx.data.version||'2.1.3')), 1 /* TEXT */)
+          _createElementVNode("small", null, _toDisplayString(_ctx.sheet?_ctx.sheet.title:'MoviePilot　/　'+(_ctx.data.version||'2.1.4')), 1 /* TEXT */)
         ])
       ]),
       _createElementVNode("div", { class: "sf-btns" }, [
@@ -447,7 +447,7 @@ return function render(_ctx, _cache) {
         _createElementVNode("i"),
         _createElementVNode("span", null, [
           _createTextVNode("精翻设置"),
-          _createElementVNode("small", null, "精翻字幕助手　/　2.1.3")
+          _createElementVNode("small", null, "精翻字幕助手　/　2.1.4")
         ])
       ]),
       _createElementVNode("div", { class: "sf-btns" }, [
@@ -719,7 +719,7 @@ return function render(_ctx, _cache) {
               ]),
               _createTextVNode("保留复听音轨")
             ]),
-            _createElementVNode("p", { class: "wide" }, "音轨分块传输，自动续传。字幕和复听音轨按项目保存在群晖插件数据目录。Mac 只需运行后台服务。")
+            _createElementVNode("p", { class: "wide" }, "优先核对 qB 本地原片，无匹配时从 115 取音。未勾选时完成即清理，已勾选的项目保留复听音轨。")
           ]))
         : _createCommentVNode("v-if", true),
       (_ctx.tab===2)

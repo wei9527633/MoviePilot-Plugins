@@ -454,3 +454,38 @@ class FavoriteDeliveryTest(unittest.TestCase):
         self.cleanup.assert_called_once()
         self.lookup.assert_not_called()
         self.request.assert_not_called()
+
+
+class AudioRetentionTest(unittest.TestCase):
+    def test_preserve_keep_and_waiting(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "replay").mkdir()
+            jobs = []
+            for i, (status, keep) in enumerate([("done", True), ("send", False), ("done", False)]):
+                uid = str(i)*32
+                jobs.append(dict(id=uid, step=status, opt=dict(keep=keep)))
+                wav = root/"replay"/(uid+".wav")
+                wav.write_bytes(b"test")
+                os.utime(wav,(1,1))
+            st.sweep_audio(root, jobs, 90000)
+            self.assertEqual(sorted(p.stem for p in (root/"replay").iterdir()),["0"*32,"1"*32])
+
+    def test_local_requires_exact_content(self):
+        import os,sqlite3
+        cloud = load(ROOT/"connectors/cloud.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            db = root/"history.db"
+            src = root/"local.mp4"
+            src.write_bytes(b"123")
+            with sqlite3.connect(db) as conn:
+                conn.execute("create table organize_history(id integer,src_path,dest_path,entry_type,status)")
+                conn.execute("insert into organize_history values (1,?, '/out/movie.mp4','qB整理','成功')",(str(src),))
+            item = dict(name="movie.mp4",id="test",sha1=hashlib.sha1(b"123").hexdigest(),size=3)
+            fd = cloud.local_track(item, db)
+            self.assertIsNotNone(fd)
+            os.close(fd)
+            src.write_bytes(b"abc")
+            self.assertIsNone(cloud.local_track(item,db))

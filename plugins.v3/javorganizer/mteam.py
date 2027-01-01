@@ -178,6 +178,13 @@ class MTeamStore:
             )
             conn.commit()
 
+    def pending(self, torrent_id, number):
+        with sqlite3.connect(self.db_path) as conn:
+            return bool(conn.execute(
+                "SELECT 1 FROM mteam_pushed WHERE (torrent_id=? AND number<>?) OR "
+                "(number=? AND status='pushed') LIMIT 1",
+                (torrent_id, number, number)).fetchone())
+
     def is_already_pushed(self, torrent_id: str, number: str) -> bool:
         with sqlite3.connect(self.db_path) as conn:
             row = conn.execute(

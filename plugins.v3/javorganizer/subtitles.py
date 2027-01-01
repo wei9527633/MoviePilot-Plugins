@@ -530,7 +530,8 @@ def _extract_audio_speech_envelope(
                     seg = pcm[i : i + samples_per_frame]
                     rms = math.sqrt(sum(v * v for v in seg) / len(seg))
                     env.append(math.log1p(rms))
-        proc.wait(timeout=timeout)
+        if proc.wait(timeout=timeout) != 0:
+            return None
     except Exception as e:
         logger.warning(f"[JavOrganizer] 提取音轨包络失败 ({video_path.name}): {e}")
         if proc:
@@ -548,6 +549,7 @@ def _estimate_offset_sec(
     cues: List[Tuple[float, float]],
     frame_hz: int = 10,
     max_offset_sec: int = 120,
+    verify: bool = False,
 ) -> Optional[Tuple[float, float]]:
     """Estimate subtitle shift (seconds) to add to subtitle timestamps via cross-correlation."""
     n_audio = len(audio_env)
@@ -642,6 +644,8 @@ def _estimate_offset_sec(
 
     z_score = (best_corr - mean_v) / std_v
     offset_sec = best_lag / float(frame_hz)
+    if verify:
+        return (round(offset_sec, 2), round(z_score, 2)) if z_score >= 3.2 else None
     if z_score < 3.2 or abs(offset_sec) < 0.5:
         return None
     if corr_zero > 0 and best_corr <= corr_zero * 1.05:

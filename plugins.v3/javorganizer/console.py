@@ -10,7 +10,7 @@ from pathlib import Path
 
 import requests
 
-from . import maintenance
+from . import maintenance, upgrades
 from .batch_offline import BatchOfflineManager
 
 SITES = {
@@ -38,6 +38,8 @@ def overview(plugin, busy):
     state.update(mteam=bool(plugin._config.get("mteam_enabled")),
                  cleanup=bool(plugin._config.get("qb_auto_delete_enabled", True)),
                  resume=bool(plugin._config.get("quota_resume")))
+    state["upgrades"] = [{k: r.get(k) for k in ("number", "phase", "reason", "destination", "rollback")}
+                         for r in list(upgrades.ledger(getattr(plugin, "_mteam_store", None)).values())[:30]]
     state["provider"] = plugin._translator.provider
     state["mac_managed"] = bool(getattr(plugin._translator, "mac_url", ""))
     state["sites"] = [k for k in plugin._scraper.enabled_sources if k in SITES]
