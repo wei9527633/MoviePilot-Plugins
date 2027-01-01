@@ -1323,7 +1323,7 @@ return function render(_ctx, _cache) {
   const names={base:'常规',naming:'输出命名',ingest:'入库管理',scrape_ai:'刮削与翻译',artwork_sub:'封面与字幕',mteam:'馒头与删种',offline:'115 批量离线',external:'外部联动',tools:'手动工具'}
   const basic={
     base:['enabled','target_115_root','dest_on_exists','dest_replace_dirs','preserve_suffix','mirror_local_media','use_mp_proxy'],
-    ingest:['target_storage','qb_downloaders','watch_local_dirs','local_transfer_mode','local_watch_enabled','cloud115_watch_dirs','cloud115_enabled','cloud115_mode','cloud115_clean_empty'],
+    ingest:['target_storage','cloud115_same_account','qb_downloaders','watch_local_dirs','local_transfer_mode','local_watch_enabled','cloud115_watch_dirs','cloud115_enabled','cloud115_mode','cloud115_clean_empty'],
     scrape_ai:['ai_provider','sakura_worker','ai_model','ai_api_key','ai_base_url','plot_translate_mode','dict_pack_enabled'],
     mteam:['mteam_enabled','mteam_min_free_gb','mteam_keyword','mteam_interval','mteam_batch_limit','mteam_only_free','qb_auto_delete_enabled','qb_auto_delete_delay'],
     external:['emby_refresh_enabled','webhook_url','tg_bot_enabled','tg_bot_token','tg_bot_chat_ids'],

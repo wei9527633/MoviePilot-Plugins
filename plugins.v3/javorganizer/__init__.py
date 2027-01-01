@@ -15,7 +15,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -51,7 +51,7 @@ from .artwork import (
 )
 from .batch_offline import BatchOfflineManager
 from .cloud115 import (
-    Cloud115Watcher,
+    Cloud115Watcher, NATIVE, PLUS, PROVIDERS, stream_url,
     SYSTEM_JUNK_DIRS,
     is_cleanable_manual_source_dir,
     is_cleanable_watch_subfolder,
@@ -100,14 +100,14 @@ _U115_LOCK = _RT["u115"]
 _GLOBAL_SCAN_LOCK = _RT["scan_115"]
 _GLOBAL_LOCAL_SCAN_LOCK = _RT["scan_local"]
 _MANUAL_STOP_EVENT: threading.Event = _RT["manual_stop"]
-_U115_DIR_CACHE: Tuple[float, List[str]] = (0.0, [])
+_U115_DIR_CACHE: Dict[str, Tuple[float, List[str]]] = {}
 
 
 class JavOrganizer(_PluginBase):
     plugin_name = "番号刮削助手"
     plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer-v2.png"
-    plugin_version = "2.4.1"
+    plugin_version = "2.4.2"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -228,6 +228,7 @@ class JavOrganizer(_PluginBase):
             use_mp_proxy=use_mp_proxy,
         )
         self._watcher = Cloud115Watcher(self._data_dir / "cloud115.db")
+        self._watcher.same_account = bool(self._config.get("cloud115_same_account", False))
         self._batch_offline = self._build_batch_offline_manager()
         try:
             mr_file = self._data_dir / "manual_rescrape_status.json"
@@ -572,7 +573,7 @@ class JavOrganizer(_PluginBase):
                 "methods": ["GET"],
                 "auth": "bear",
                 "summary": "列出 115 子目录",
-                "description": "读取 u115 指定路径下的子目录",
+                "description": "读取所选 115 存储指定路径下的子目录",
             },
             {
                 "path": "/history",
@@ -1345,6 +1346,29 @@ class JavOrganizer(_PluginBase):
         self._tg_last_reported_total_ok = total_ok
         return {"sent": sent, "total_ok": total_ok, "next_index": next_idx, "total_items": total_items}
 
+    @staticmethod
+    def _plus_cooldown():
+        # Plus does not expose an OpenAPI cooldown counter. Read only its own errors.
+        now = time.time()
+        for path in (Path("/config/logs/plugins/p115disk.log"), Path("/config/logs/moviepilot.log")):
+            try:
+                with path.open("rb") as f:
+                    f.seek(max(0, path.stat().st_size - 131072))
+                    lines = f.read().decode(errors="ignore").splitlines()
+                for line in reversed(lines):
+                    if not re.search(r"P115Disk|115网盘Plus", line, re.I):
+                        continue
+                    if not re.search(r"访问上限|频繁|限流|风控|Too Many Requests|HTTP[ /]+429", line, re.I):
+                        continue
+                    at = re.search(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", line)
+                    if at:
+                        elapsed = now - datetime.strptime(at[0], "%Y-%m-%d %H:%M:%S").timestamp()
+                        if 0 <= elapsed < 3600:
+                            return max(1, int(3600-elapsed))
+            except (OSError, ValueError):
+                continue
+        return 0
+
     def _detect_115_risk_cooldown(self, u115_oper: Any = None) -> int:
         """Detect active 115 risk-control cooldown (in seconds) from oper/module attributes or latest log tails."""
         now_ts = time.time()
@@ -1354,6 +1378,22 @@ class JavOrganizer(_PluginBase):
                 if isinstance(val, (int, float)) and val > now_ts:
                     return max(1, int(val - now_ts))
 
+        if self._cloud_storage_name() == PLUS:
+            return self._plus_cooldown()
+        for path in (Path("/config/logs/moviepilot.log"), Path("/config/logs/plugins/javorganizer.log")):
+            try:
+                with path.open("rb") as f:
+                    f.seek(max(0, path.stat().st_size - 262144))
+                    lines = f.read().decode(errors="ignore").splitlines()
+                for line in reversed(lines):
+                    m = re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d).*?u115.*?风控冷却[^0-9]{0,9}(\d+)\s*秒", line)
+                    if m:
+                        elapsed = now_ts - datetime.strptime(m[1], "%Y-%m-%d %H:%M:%S").timestamp()
+                        if 0 <= elapsed < int(m[2]):
+                            return max(1, int(int(m[2])-elapsed))
+                        break
+            except (OSError, ValueError):
+                continue
         candidates: List[Path] = []
         for log_dir in (Path("/config/logs"), Path("/config/logs/plugins")):
             if log_dir.is_dir():
@@ -1627,7 +1667,7 @@ class JavOrganizer(_PluginBase):
 
     def _tg_trigger_manual_scrape(self) -> str:
         """Trigger an immediate scrape/organize pass from Telegram bot."""
-        if bool((self._config or {}).get("cloud115_enabled", False)) or self._target_storage() == "u115":
+        if bool((self._config or {}).get("cloud115_enabled", False)) or self._target_storage() in PROVIDERS:
             res = self.run_cloud115_watch(force=True)
             if isinstance(res, dict) and res.get("skipped"):
                 return f"⏳ 115 刮削整理未执行：{res.get('reason') or res.get('skipped')}"
@@ -2018,6 +2058,8 @@ class JavOrganizer(_PluginBase):
                 if not parsed:
                     res_out = {"success": False, "reason": "not_jav"}
                     return res_out
+                if self._target_storage() in PROVIDERS and self._detect_115_risk_cooldown():
+                    return {"success": False, "reason": "storage_cooldown"}
                 result = upgrades.accept(self, parsed, local_file, _POST_LOCK, _U115_LOCK)
                 if result is not None or replacement_only:
                     res_out = result or {"success": False, "reason": "replacement_changed"}
@@ -2133,6 +2175,10 @@ class JavOrganizer(_PluginBase):
 
                 with _U115_LOCK:
                     sc = StorageChain()
+                    plus = self._cloud_storage_name() == PLUS
+                    op = self._get_cloud_oper(sc) if plus else None
+                    if plus and not op:
+                        return {"success": False, "reason": "provider_unavailable"}
                     dest_dir = self._ensure_cloud_folder(sc, folder_abs)
                     if not dest_dir:
                         logger.warning(f"[JavOrganizer] 自动接管失败 ({parsed.number}): 无法创建 115 目录 {folder_abs}")
@@ -2140,14 +2186,24 @@ class JavOrganizer(_PluginBase):
                         return res_out
 
                     dest_name = PurePosixPath(file_abs).name
-                    existing = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=file_abs))
+                    if plus:
+                        existing = op.get_item_strict(Path(file_abs))
+                    else:
+                        existing = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=file_abs))
                     if existing:
                         res_out = {"success": False, "reason": "existing_unverified", "dest": file_abs}
                         return res_out
                     else:
                         logger.info(f"[JavOrganizer] 接管上传本地影片到 115: {local_file.name} -> {file_abs}")
                         uploaded = sc.upload_file(dest_dir, local_file, dest_name)
-                        target_item = uploaded or sc.get_item(FileItem(storage=self._cloud_storage_name(), path=file_abs))
+                        if plus:
+                            target_item = op.get_item_strict(Path(file_abs))
+                            if not (uploaded and target_item and target_item.fileid and
+                                    str(uploaded.fileid) == str(target_item.fileid)
+                                    and Path(target_item.path) == Path(file_abs)):
+                                return {"success": False, "reason": "plus_upload_unverified"}
+                        else:
+                            target_item = uploaded or sc.get_item(FileItem(storage=self._cloud_storage_name(), path=file_abs))
                     if not target_item or int(getattr(target_item, "size", 0) or 0) != local_file.stat().st_size:
                         logger.warning(f"[JavOrganizer] 自动接管失败 ({parsed.number}): 115 上传未返回目标文件 ({file_abs})")
                         res_out = {"success": False, "reason": "upload_failed", "dest": file_abs}
@@ -2155,7 +2211,7 @@ class JavOrganizer(_PluginBase):
 
                 self._safe_post_process("qB整理", parsed, local_file, target_item, dest_dir)
                 self._reconcile_mp_transfer_history(local_file, parsed, meta, target_item, dest_dir)
-                res_out = {"success": True, "number": parsed.number, "dest": file_abs, "storage": "u115"}
+                res_out = {"success": True, "number": parsed.number, "dest": file_abs, "storage": self._cloud_storage_name()}
                 return res_out
         except Exception as e:
             logger.error(f"[JavOrganizer] 自动接管整理异常 ({src_path}): {e}", exc_info=True)
@@ -2971,7 +3027,7 @@ class JavOrganizer(_PluginBase):
     # ------------------------------------------------------------------
     def _cid_provider(self, item):
         if (not self._config.get("sub_cloud_cid", True)
-                or getattr(item, "storage", "") != "u115" or not getattr(item, "size", None)):
+                or getattr(item, "storage", "") not in PROVIDERS or not getattr(item, "size", None)):
             return None
 
         def resolve():
@@ -2987,7 +3043,7 @@ class JavOrganizer(_PluginBase):
                     gate = Gate(root, {"delay": 2})
             def stream():
                 with _U115_LOCK:
-                    return StorageChain().get_file_stream_url(item)
+                    return stream_url(self, StorageChain(), item, item.storage)
             return stream_cid(item.size, stream, gate)
         return resolve
 
@@ -2998,7 +3054,7 @@ class JavOrganizer(_PluginBase):
         parent_dir_item: Optional[FileItem],
     ) -> Tuple[Optional[ParsedFile], Optional[JavMetadata], Optional[Path], Optional[SubtitleResult]]:
         """Read-only per-item prep (parse, scrape/translate, pre-fetch subtitle) safe for worker threads."""
-        key = f"{self._cloud_storage_name()}:{video_item.fileid or video_item.path}"
+        key = self._watcher.file_key(self._cloud_storage_name(), video_item)
         correction = self._watcher.correction(key)
         parsed = parse_file(correction + Path(video_item.name).suffix) if correction else parse_file(
             video_item.path, extra_context=parent_dir_item.name if parent_dir_item else "")
@@ -3062,6 +3118,8 @@ class JavOrganizer(_PluginBase):
 
         summary: Dict[str, Any] = {"scanned": 0, "processed": 0, "errors": 0, "life_events": 0, "items": [], "cleaned_dirs": []}
         try:
+            if self._detect_115_risk_cooldown(None):
+                return {**summary, "skipped": True, "reason": "storage_cooldown"}
             cookie = self._resolve_115_cookie()
             if cookie and not force:
                 evs = self._watcher.poll_life_events(cookie)
@@ -3098,7 +3156,7 @@ class JavOrganizer(_PluginBase):
                 _U115_LOCK.release()
             summary["scanned"] = len(candidates)
             new_count = self._watcher.count_new(
-                f"{cloud_storage}:{video.fileid or video.path}" for video, _, _ in candidates
+                self._watcher.file_key(cloud_storage, video) for video, _, _ in candidates
             ) if candidates else 0
             if new_count:
                 self._send_plugin_notify(
@@ -3144,7 +3202,7 @@ class JavOrganizer(_PluginBase):
 
             for (video_item, sibling_subs, parent_dir_item), (parsed, meta, pre_tmp, pre_sub_res) in _iter_prepared_candidates():
                 try:
-                    fkey = f"{cloud_storage}:{video_item.fileid or video_item.path}"
+                    fkey = self._watcher.file_key(cloud_storage, video_item)
                     if not parsed:
                         self._watcher.report(fkey, video_item.path, "network")
                         summary["errors"] += 1
@@ -4222,7 +4280,7 @@ class JavOrganizer(_PluginBase):
                             elif it.type == "file":
                                 sz = getattr(it, "size", None)
                                 if is_junk_ad_file(it.name, sz):
-                                    rec = {"path": it.path, "name": it.name, "size": sz, "storage": "u115"}
+                                    rec = {"path": it.path, "name": it.name, "size": sz, "storage": self._cloud_storage_name()}
                                     found.append(rec)
                                     if not dry_run:
                                         try:
@@ -4269,7 +4327,7 @@ class JavOrganizer(_PluginBase):
 
         return {
             "success": True,
-            "storage": "local" if use_local else "u115",
+            "storage": "local" if use_local else self._cloud_storage_name(),
             "dry_run": bool(dry_run),
             "dir": clean_path,
             "max_depth": depth,
@@ -4313,7 +4371,7 @@ class JavOrganizer(_PluginBase):
         sc = StorageChain()
         u115_oper = self._get_cloud_oper(sc)
         if not u115_oper:
-            return {"success": False, "message": "u115 未初始化"}
+            return {"success": False, "message": "所选 115 存储未初始化"}
         src_clean = "/" + src_folder.strip().strip("/")
         dest_clean = "/" + dest_folder.strip().strip("/")
         src_dir = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=src_clean + "/")) or sc.get_item(FileItem(storage=self._cloud_storage_name(), path=src_clean))
@@ -7388,7 +7446,7 @@ class JavOrganizer(_PluginBase):
                             try:
                                 emby_pool.submit(
                                     self._sync_emby_item_metadata,
-                                    FileItem(storage="local" if is_local_item else "u115", path=dest_path, name=dest_p.name, type="file"),
+                                    FileItem(storage="local" if is_local_item else self._cloud_storage_name(), path=dest_path, name=dest_p.name, type="file"),
                                     meta,
                                 )
                             except Exception:
@@ -7770,7 +7828,7 @@ class JavOrganizer(_PluginBase):
                             try:
                                 emby_pool.submit(
                                     self._sync_emby_item_metadata,
-                                    FileItem(storage="u115", path=dest_s, name=dest_p.name, type="file"),
+                                    FileItem(storage=self._cloud_storage_name(), path=dest_s, name=dest_p.name, type="file"),
                                     meta,
                                 )
                             except Exception:
@@ -8261,7 +8319,8 @@ class JavOrganizer(_PluginBase):
     def _fetch_u115_dir_options(self) -> List[str]:
         global _U115_DIR_CACHE
         now = time.time()
-        cached_ts, cached_opts = _U115_DIR_CACHE
+        storage = self._cloud_storage_name()
+        cached_ts, cached_opts = _U115_DIR_CACHE.get(storage, (0.0, []))
         if cached_opts and (now - cached_ts) < 600:
             return list(cached_opts)
 
@@ -8275,7 +8334,7 @@ class JavOrganizer(_PluginBase):
             "/媒体库/小姐姐",
             "/云下载",
         ]
-        if not _U115_LOCK.acquire(blocking=False):
+        if self._detect_115_risk_cooldown() or not _U115_LOCK.acquire(blocking=False):
             return list(cached_opts) if cached_opts else opts
         try:
             sc = StorageChain()
@@ -8288,7 +8347,7 @@ class JavOrganizer(_PluginBase):
                         p = "/" + sub.path.strip("/")
                         if p not in opts:
                             opts.append(p)
-            _U115_DIR_CACHE = (time.time(), list(opts))
+            _U115_DIR_CACHE[storage] = (time.time(), list(opts))
         except Exception:
             pass
         finally:
@@ -8501,9 +8560,11 @@ class JavOrganizer(_PluginBase):
                                     "入库存储位置",
                                     md=6,
                                     items=storage_options,
-                                    hint="支持 MoviePilot 已配置的 115 网盘 / 115网盘Plus 或纯本地存储",
+                                    hint="原生 u115 与 115网盘Plus 二选一。切换前请确认账号与片库一致，未完成的替换保留原接口。",
                                     persistentHint=True,
                                 ),
+                                _switch("cloud115_same_account", "两个 115 接口使用同一账号", md=6,
+                                        tip="仅同一账号开启。按文件 ID 复用监控记录，跨接口识别入库历史。"),
                                 _field(
                                     "VSelect",
                                     "local_transfer_mode",
@@ -9754,6 +9815,7 @@ class JavOrganizer(_PluginBase):
             "proxy": "",
             "qb_downloaders": [],
             "target_storage": "u115",
+            "cloud115_same_account": False,
             "local_transfer_mode": "link",
             "local_watch_enabled": False,
             "stranded_rescue_enabled": False,

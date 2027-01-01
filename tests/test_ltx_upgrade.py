@@ -346,3 +346,40 @@ class UpgradeTest(TestCase):
         self.assertFalse(result["success"])
         self.assertTrue(self.sub.is_dir() and second.is_dir())
         self.assertEqual(upgrades.ledger(self.p._mteam_store)["TEST-101"]["phase"], "review")
+
+    def test_same_account_reuses_only_previously_seen_file_ids(self):
+        from javorganizer.cloud115 import Cloud115Watcher, PLUS, NATIVE
+        watch = Cloud115Watcher(self.root/"cloud.db")
+        item = NS(fileid="101", path="/in/test.mp4")
+        watch.mark_processed("u115:101", item.path, "/out", "done")
+        self.assertFalse(watch.is_processed(watch.file_key(PLUS, item)))
+        watch.same_account = True
+        self.assertTrue(watch.is_processed(watch.file_key(PLUS, item)))
+        item.fileid = "102"
+        watch.report(watch.file_key(PLUS, item), item.path, "verify")
+        self.assertTrue(watch.is_processed(watch.file_key(NATIVE, item)))
+        item.fileid = None
+        self.assertEqual(watch.file_key(PLUS, item), PLUS + ":" + item.path)
+
+    def test_plus_provider_never_defaults_to_native(self):
+        from javorganizer.cloud115 import Cloud115Watcher, PLUS
+        chain = Mock()
+        chain.run_module.return_value = None
+        self.assertIsNone(Cloud115Watcher.get_u115_oper(chain, PLUS))
+        chain.run_module.assert_called_once_with("storage_oper", storage=PLUS)
+
+    def test_plus_cloud_stage(self):
+        from javorganizer.cloud115 import PLUS
+        self.p._config.update(target_storage=PLUS)
+        self.test_cloud_copy_before_verification()
+        self.assertEqual(upgrades.ledger(self.p._mteam_store)["TEST-101"]["storage"], PLUS)
+
+    def test_no_switch_between_stage_and_archive(self):
+        from javorganizer.cloud115 import PLUS
+        self.p._config.update(target_storage=PLUS)
+        row=dict(number="TEST-101",old=[str(self.sub)],destination=str(self.sub.parent),tid="123",
+                 storage="u115", origin="qB / 本地")
+        with self.assertRaises(upgrades.Review):
+            upgrades.check_scope(self.p,row)
+        row["storage"]=PLUS
+        self.assertEqual(upgrades.check_scope(self.p,row),[self.sub])

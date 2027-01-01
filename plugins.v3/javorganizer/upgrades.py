@@ -22,6 +22,7 @@ from app.log import logger
 from app.schemas import FileItem
 
 from . import subtitles
+from .cloud115 import PROVIDERS, stream_url
 from .parser import parse_file, is_video_file
 from .router import parse_routing_rules
 from .safety import qb_manifest, same_cloud_file
@@ -75,14 +76,15 @@ def enabled(plugin):
 
 def library(plugin, only=None, storage=None):
     storage = storage or plugin._target_storage()
-    if storage not in ("local", "u115"):
+    if storage not in ("local", *PROVIDERS):
         return {}
     mapping = rules(plugin)
     found = defaultdict(set)
     with sqlite3.connect(plugin._history_db) as db:
+        providers = PROVIDERS if storage in PROVIDERS and plugin._config.get("cloud115_same_account") else (storage, storage)
         rows = db.execute("SELECT number,dest_path FROM organize_history WHERE status='成功' "
-                          "AND coalesce(storage,'') IN ('',?)" + (" AND upper(number)=?" if only else ""),
-                          (storage, only) if only else (storage,))
+                          "AND coalesce(storage,'') IN ('',?,?)" + (" AND upper(number)=?" if only else ""),
+                          (*providers, only) if only else providers)
         for number, path in rows:
             parent = Path(path).parent
             if parent.parent in mapping and not parent.name.startswith(".") and parent.is_dir():
@@ -201,12 +203,12 @@ def matches(url, code):
 
 
 @contextmanager
-def audio_input(chain, source, cloud):
+def audio_input(chain, source, cloud, plugin=None):
     """Keep signed cloud URLs and headers out of ffmpeg arguments and logs."""
     if not cloud:
         yield source
         return
-    url, headers = chain.get_file_stream_url(cloud)
+    url, headers = stream_url(plugin, chain, cloud, plugin._cloud_storage_name() if plugin else "u115")
     parts = urlsplit(url)
     require(parts.scheme in ("http", "https") and parts.hostname and not parts.username, "115 音轨不可用")
     token = "/" + secrets.token_hex(16)
@@ -262,7 +264,8 @@ def check_scope(plugin, row):
     if row.get("origin", "馒头") == "馒头":
         require(plugin._config.get("mteam_enabled"), "馒头任务已停用")
     if row.get("key"):
-        require(plugin._cloud_storage_name() == "u115" and plugin._config.get("cloud115_enabled")
+        require(plugin._cloud_storage_name() == row.get("storage", "u115") in PROVIDERS
+                and plugin._config.get("cloud115_enabled")
                 and any(Path(root) in Path(row["source"]).parents for root in plugin._cloud115_watch_dirs()),
                 "115 监控范围已变化")
     else:
@@ -331,7 +334,7 @@ def stage(plugin, chain, op, row, video, mapping, cloud=None, meta=None):
     with tempfile.TemporaryDirectory() as tmp:
         proofs, copied = copy_subtitles(chain, op, row, folders, stem, Path(tmp))
         if copied:
-            with audio_input(chain, video, cloud) as audio:
+            with audio_input(chain, video, cloud, plugin) as audio:
                 aligned(copied.values(), audio)
             parsed.has_chinese_sub = True
         meta = meta or plugin._scrape_and_translate(parsed)
@@ -492,6 +495,7 @@ def storage(plugin, row):
     if row["storage"] == "local":
         return None, None
     chain = StorageChain()
+    require(row["storage"] == plugin._cloud_storage_name() in PROVIDERS, "接口已变化")
     op = plugin._get_cloud_oper(chain)
     require(op and callable(getattr(op, "get_item_strict", None)), "存储不支持严格核验")
     return chain, op
@@ -605,6 +609,9 @@ def process(plugin, cloud_lock, post_lock):
             return
         try:
             row.setdefault("storage", "u115")
+            if row["storage"] in PROVIDERS and (row["storage"] != plugin._cloud_storage_name()
+                                               or plugin._detect_115_risk_cooldown()):
+                continue
             if row.get("origin", "馒头") == "馒头":
                 if not plugin._config.get("mteam_enabled"):
                     continue

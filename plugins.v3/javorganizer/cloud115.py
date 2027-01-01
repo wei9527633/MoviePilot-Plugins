@@ -13,6 +13,27 @@ from .parser import extract_number, is_video_file, parse_file
 from .safety import assign_subs
 from .subtitles import SUB_EXTS
 
+NATIVE = "u115"
+PLUS = "115网盘Plus"
+PROVIDERS = (NATIVE, PLUS)
+
+
+def stream_url(plugin, chain, item, storage):
+    """Get a signed read URL from the selected provider without logging credentials."""
+    if storage != PLUS:
+        return chain.get_file_stream_url(item)
+    from app.core.config import settings
+    op = plugin._get_cloud_oper(chain, PLUS)
+    if not op or not item.pickcode:
+        return None
+    info = op.client.download_url(item.pickcode, user_agent=settings.USER_AGENT)
+    if not info:
+        return None
+    headers = {"user-agent": settings.USER_AGENT}
+    headers.update({k.lower(): v for k, v in (info.get("headers") or {}).items()})
+    return info.geturl(), headers
+
+
 LIFE_HISTORY_URL = "https://life.115.com/api/1.0/web/1.0/life/life_list"
 MIN_VIDEO_SIZE_BYTES = 50 * 1024 * 1024
 NETWORK_RETRY_DELAYS = (300, 600)
@@ -521,49 +542,57 @@ class Cloud115Watcher:
 
     @staticmethod
     def get_u115_oper(storagechain: Any, storage_name: str = "u115") -> Optional[Any]:
-        """Get underlying 115 storage instance from StorageChain, with StorageChain adapter fallback."""
-        candidates: List[str] = []
-        if storage_name:
-            candidates.append(storage_name)
+        """Resolve only the requested storage. A write may never change providers on error."""
+        if not storage_name or storage_name == "local":
+            return None
         try:
-            from app.helper.storage import StorageHelper  # type: ignore
-            for s in StorageHelper().get_storages() or []:
-                stype = str(getattr(s, "type", "") or "").strip()
-                sname = str(getattr(s, "name", "") or "").strip()
-                if "115" in stype or "115" in sname:
-                    if stype and stype not in candidates:
-                        candidates.append(stype)
-                    if sname and sname not in candidates:
-                        candidates.append(sname)
-        except Exception:
-            pass
-        if "u115" not in candidates:
-            candidates.append("u115")
-
-        for sname in candidates:
+            from app.application.storage import StorageModuleCallPolicy
+            from app.sdk.events import eventmanager
+            from app.schemas.event import StorageOperSelectionEventData
+            from app.schemas.types import ChainEventType
+        except ImportError:
+            # Older MoviePilot versions exposed the operator as a chain module.
             try:
-                oper = storagechain.run_module("storage_oper", storage=sname)
-                if oper:
-                    return oper
+                op = storagechain.run_module("storage_oper", storage=storage_name)
+                if op:
+                    return op
             except Exception:
                 pass
+            if storage_name == PLUS:
+                return None
+            return _StorageChainOperAdapter(storagechain) if storagechain else None
+        try:
+            policy = StorageModuleCallPolicy(storage_name)
+            if not policy.is_valid:
+                return None
+            if policy.storage_type == NATIVE:
+                from app.modules.filemanager.storages.u115 import U115Pan
+                return U115Pan() if policy.storage_id == NATIVE else U115Pan(policy.storage_id)
+            data = StorageOperSelectionEventData(
+                storage=policy.storage_type if policy.is_primary else policy.storage_id,
+                storage_id=policy.storage_id, storage_type=policy.storage_type)
+            with policy.reference_scope():
+                event = eventmanager.send_event(ChainEventType.StorageOperSelection, data)
+            selected = getattr(getattr(event, "event_data", None), "storage_oper", None)
+            return policy.bind_operator(selected)
+        except Exception as exc:
+            logger.warning(f"[JavOrganizer] 所选存储未就绪，暂停操作 ({type(exc).__name__})")
+            return None
 
-        if "u115" in candidates:
-            try:
-                from app.modules.filemanager.storages.u115 import U115Pan  # type: ignore
-                from app.helper.storage import StorageHelper  # type: ignore
-
-                conf = StorageHelper().get_storage("u115")
-                if conf:
-                    pan = U115Pan()
-                    pan.init_storage()
-                    return pan
-            except Exception:
-                pass
-
-        if storagechain is not None and storage_name and storage_name != "local":
-            return _StorageChainOperAdapter(storagechain)
-        return None
+    def file_key(self, storage, item):
+        """Reuse an existing numeric 115 id only for explicitly linked accounts."""
+        ident = str(item.fileid or item.path)
+        key = f"{storage}:{ident}"
+        if not getattr(self, "same_account", False) or storage not in PROVIDERS or not ident.isdecimal():
+            return key
+        other = f"{PLUS if storage == NATIVE else NATIVE}:{ident}"
+        with sqlite3.connect(self.db_path) as db:
+            for name in (key, other):
+                if db.execute("SELECT 1 FROM issues WHERE file_key=? UNION ALL "
+                              "SELECT 1 FROM cloud115_processed WHERE file_key=? LIMIT 1",
+                              (name, name)).fetchone():
+                    return name
+        return key
 
     def scan_watch_dirs(
         self,
@@ -611,7 +640,7 @@ class Cloud115Watcher:
                 if entry.type == "file":
                     if not is_video_file(entry.name) or _should_skip_video(entry):
                         continue
-                    fkey = f"{storage_name}:{entry.fileid or entry.path}"
+                    fkey = self.file_key(storage_name, entry)
                     if self.is_processed(fkey):
                         continue
                     if parse_file(entry.path) or self.correction(fkey):
@@ -633,7 +662,7 @@ class Cloud115Watcher:
                     for sf in sub_entries:
                         if sf.type != "file" or not is_video_file(sf.name) or _should_skip_video(sf):
                             continue
-                        fkey = f"{storage_name}:{sf.fileid or sf.path}"
+                        fkey = self.file_key(storage_name, sf)
                         if self.is_processed(fkey):
                             continue
                         if parse_file(sf.path, extra_context=entry.name) or self.correction(fkey):
