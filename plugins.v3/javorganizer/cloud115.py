@@ -304,6 +304,8 @@ class Cloud115Watcher:
             conn.execute("""CREATE TABLE IF NOT EXISTS issues (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, file_key TEXT UNIQUE, src TEXT, reason TEXT, attempts INTEGER,
                 retry_at INTEGER, corrected TEXT DEFAULT '', target TEXT DEFAULT '')""")
+            if "source_stamp" not in {r[1] for r in conn.execute("PRAGMA table_info(issues)")}:
+                conn.execute("ALTER TABLE issues ADD COLUMN source_stamp TEXT DEFAULT ''")
             conn.execute("""INSERT OR IGNORE INTO issues(file_key,src,reason,attempts,retry_at)
                 SELECT file_key,src_path,'no_meta',1,-1 FROM cloud115_processed
                 WHERE status='skipped_no_meta'""")
@@ -321,7 +323,7 @@ class Cloud115Watcher:
             conn.row_factory = sqlite3.Row
             return [dict(r) for r in conn.execute("SELECT * FROM issues ORDER BY id DESC LIMIT ?", (limit,))]
 
-    def report(self, key, src, reason, target=""):
+    def report(self, key, src, reason, target="", source_stamp=""):
         with sqlite3.connect(self.db_path) as conn:
             old = conn.execute("SELECT attempts,reason,retry_at FROM issues WHERE file_key=?", (key,)).fetchone()
             n = old[0] + 1 if old and old[1] == reason else 1
@@ -333,6 +335,8 @@ class Cloud115Watcher:
                 VALUES (?,?,?,?,?,?) ON CONFLICT(file_key) DO UPDATE SET reason=excluded.reason,
                 attempts=excluded.attempts,retry_at=excluded.retry_at,target=excluded.target,src=excluded.src""",
                 (key, src, reason, n, retry, target))
+            if source_stamp:
+                conn.execute("UPDATE issues SET source_stamp=? WHERE file_key=?", (source_stamp, key))
 
     def retry(self, ids, number=""):
         with sqlite3.connect(self.db_path) as conn:

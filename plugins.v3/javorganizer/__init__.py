@@ -38,7 +38,7 @@ except Exception:  # pragma: no cover
 
     NotificationType = None  # type: ignore
 
-from . import console, maintenance, guard, upgrades
+from . import console, maintenance, guard, upgrades, issue_ops
 from .artwork import (
     WATERMARK_FONTS,
     WATERMARK_STYLES,
@@ -107,7 +107,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "番号刮削助手"
     plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer-v2.png"
-    plugin_version = "2.4.2"
+    plugin_version = "2.4.3"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -135,8 +135,8 @@ class JavOrganizer(_PluginBase):
         self._mteam_lock = threading.Lock()
         self._ltx_lock = _RT.setdefault("ltx", threading.Lock())
         self._cleanup_lock = _RT.setdefault("qb_cleanup", threading.Lock())
-        self._rescue_lock = threading.Lock()
-        self._rescue_exec_lock = threading.Lock()
+        self._rescue_lock = _RT.setdefault("rescue_lock", threading.Lock())
+        self._rescue_exec_lock = _RT.setdefault("rescue_exec", threading.Lock())
         self._stranded_rescue_lock = threading.Lock()
         self._manual_rescrape_lock = threading.Lock()
         self._dict_pack_lock = threading.Lock()
@@ -145,7 +145,7 @@ class JavOrganizer(_PluginBase):
         self._backfill_artwork_lock = threading.Lock()
         self._backfill_artwork_status: Dict[str, Any] = {"running": False}
         self._manual_rescrape_status: Dict[str, Any] = {"running": False}
-        self._rescue_inflight: set[str] = set()
+        self._rescue_inflight: set[str] = _RT.setdefault("rescue_inflight", set())
         self._rescue_fail_ts: Dict[str, float] = {}
         self._last_115_full_scan: float = 0.0
 
@@ -826,10 +826,10 @@ class JavOrganizer(_PluginBase):
             maintenance.daily(self)
 
     def api_maintenance(self, action: str = "status", ids: str = "", number: str = "", paths: str = "",
-                        limit: int = 20, before: int = 0):
+                        limit: int = 20, before: int = 0, stamps: str = ""):
         if action == "status":
             return maintenance.dashboard(self)
-        if not self._enabled or action not in ("preview", "audit", "repair", "translate", "retry", "review", "rescrape", "subtitle", "poster"):
+        if not self._enabled or action not in ("dismiss", "delete_source", "preview", "audit", "repair", "translate", "retry", "review", "rescrape", "subtitle", "poster"):
             return {"success": False, "message": "插件未启用或操作无效"}
         store = self._mteam_store
         def save(data):
@@ -851,6 +851,17 @@ class JavOrganizer(_PluginBase):
                 parsed = parse_file(number + ".mp4")
                 if not parsed or parsed.number != number or len(selected) != 1:
                     raise ValueError("修正番号只适用于一条任务，请使用标准番号")
+            if action in ("dismiss", "delete_source"):
+                try:
+                    count = issue_ops.remove(self, selected, stamps, action == "delete_source", _U115_LOCK)
+                    return {"success": True, "removed": count}
+                except ValueError as exc:
+                    return {"success": False, "message": str(exc) if isinstance(exc, issue_ops.Refused) else "无法核对文件"}
+                except Exception as exc:
+                    logger.warning(f"[JavOrganizer] 删除待处理记录未确认 ({type(exc).__name__})")
+                    return {"success": False, "message": "未确认删除结果，请刷新核对"}
+                finally:
+                    _MAINT_LOCK.release()
             save({"message": "维护任务执行中，请稍后刷新"})
         except (TypeError, ValueError):
             _MAINT_LOCK.release()
@@ -2049,7 +2060,12 @@ class JavOrganizer(_PluginBase):
     def _direct_transfer_local_file(self, local_file: Path, replacement_only=False) -> Dict[str, Any]:
         src_path = str(local_file)
         res_out: Dict[str, Any] = {"success": False, "reason": "unknown"}
+        timer = None
         try:
+            if getattr(self, "_watcher", None):
+                timer = threading.Timer(45 * 60, issue_ops.report_timeout, (self._watcher, local_file))
+                timer.daemon = True
+                timer.start()
             with self._rescue_exec_lock:
                 if not local_file.is_file() or not self._is_in_local_watch(src_path):
                     res_out = {"success": False, "reason": "invalid_local_file"}
@@ -2059,7 +2075,8 @@ class JavOrganizer(_PluginBase):
                     res_out = {"success": False, "reason": "not_jav"}
                     return res_out
                 if self._target_storage() in PROVIDERS and self._detect_115_risk_cooldown():
-                    return {"success": False, "reason": "storage_cooldown"}
+                    res_out = {"success": False, "reason": "storage_cooldown"}
+                    return res_out
                 result = upgrades.accept(self, parsed, local_file, _POST_LOCK, _U115_LOCK)
                 if result is not None or replacement_only:
                     res_out = result or {"success": False, "reason": "replacement_changed"}
@@ -2178,7 +2195,8 @@ class JavOrganizer(_PluginBase):
                     plus = self._cloud_storage_name() == PLUS
                     op = self._get_cloud_oper(sc) if plus else None
                     if plus and not op:
-                        return {"success": False, "reason": "provider_unavailable"}
+                        res_out = {"success": False, "reason": "provider_unavailable"}
+                        return res_out
                     dest_dir = self._ensure_cloud_folder(sc, folder_abs)
                     if not dest_dir:
                         logger.warning(f"[JavOrganizer] 自动接管失败 ({parsed.number}): 无法创建 115 目录 {folder_abs}")
@@ -2201,7 +2219,8 @@ class JavOrganizer(_PluginBase):
                             if not (uploaded and target_item and target_item.fileid and
                                     str(uploaded.fileid) == str(target_item.fileid)
                                     and Path(target_item.path) == Path(file_abs)):
-                                return {"success": False, "reason": "plus_upload_unverified"}
+                                res_out = {"success": False, "reason": "plus_upload_unverified"}
+                                return res_out
                         else:
                             target_item = uploaded or sc.get_item(FileItem(storage=self._cloud_storage_name(), path=file_abs))
                     if not target_item or int(getattr(target_item, "size", 0) or 0) != local_file.stat().st_size:
@@ -2218,6 +2237,14 @@ class JavOrganizer(_PluginBase):
             res_out = {"success": False, "error": str(e)}
             return res_out
         finally:
+            if timer and timer.ident is not None:
+                timer.cancel()
+                timer.join()
+            if getattr(self, "_watcher", None):
+                try:
+                    issue_ops.record_local(self._watcher, local_file, res_out)
+                except Exception as exc:
+                    logger.warning(f"[JavOrganizer] 本地待处理记录更新失败 ({type(exc).__name__})")
             fail_ts = getattr(self, "_rescue_fail_ts", None)
             if isinstance(fail_ts, dict):
                 if res_out.get("success"):

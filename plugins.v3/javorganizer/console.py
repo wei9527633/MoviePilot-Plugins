@@ -10,7 +10,7 @@ from pathlib import Path
 
 import requests
 
-from . import maintenance, upgrades
+from . import maintenance, upgrades, issue_ops
 from .batch_offline import BatchOfflineManager
 
 SITES = {
@@ -69,12 +69,12 @@ def feed(plugin, section, query, state, page, limit):
     if issues:
         path = plugin._watcher.db_path
         table = "issues"
-        fields = "id,src,reason,attempts,retry_at,corrected,target"
+        fields = "id,file_key,src,reason,attempts,retry_at,corrected,target"
         where = "instr(lower(src||' '||coalesce(corrected,'')),?)>0"
         if state == "scheduled":
             where += " AND retry_at=0"
         elif state == "review":
-            where += " AND reason IN ('verify','subtitle','conflict')"
+            where += " AND reason IN ('verify','subtitle','conflict','qb_failed','qb_timeout','qb_review')"
         elif state in maintenance.REASONS:
             where += " AND reason=? AND retry_at<>0"
             args.append(state)
@@ -104,6 +104,8 @@ def feed(plugin, section, query, state, page, limit):
         items = [dict(row) for row in db.execute(sql, [*args, limit, (page-1)*limit])]
     for row in items:
         if issues:
+            row["stamp"] = issue_ops.signature(row)
+            row.pop("file_key")
             row["label"] = maintenance.REASONS.get(row["reason"], "待复核")
         else:
             row["check"] = json.loads(row.pop("payload") or "{}")

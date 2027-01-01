@@ -66,7 +66,10 @@
             </div>
             <div class="jo-actions">
               <button v-if="eligible.length" @click="all" :disabled="loading">{{checked.length===eligible.length?'取消选择':'全选本页'}}</button>
-              <button v-if="section==='issues'" class="jo-link" :disabled="!checked.length||busy||loading" @click="open('retry',checked)">重试所选 {{checked.length}}</button>
+              <template v-if="section==='issues'">
+                <button class="jo-link" :disabled="!retryable.length||busy||loading" @click="open('retry',retryable)">重试所选 {{retryable.length}}</button>
+                <button class="jo-danger" :disabled="!checked.length||busy||loading" @click="open('dismiss',checked)">删除所选 {{checked.length}}</button>
+              </template>
               <template v-else>
                 <button v-if="eligible.length||state==='missing'&&!query" class="jo-link" :disabled="busy||loading" @click="open('audit',checked.length?checked:eligible)">{{checked.length?'检查所选 '+checked.length:eligible.length?'检查本页':'检查最近入库'}}</button>
                 <button v-if="checked.length" :disabled="busy" @click="open('repair',checked)">补缺 {{checked.length}}</button>
@@ -95,7 +98,8 @@
                 <div class="jo-tile" :class="{warn:r.retry_at<0}"><Glyph :name="r.reason==='network'?'pulse':r.reason==='number'?'edit':'pending'"/></div>
                 <div class="jo-name">
                   <div class="jo-line"><strong :title="short(r.src)">{{short(r.src)}}</strong><em :class="r.retry_at===0?'ok':r.retry_at<0?'warn':''">{{r.retry_at===0?'已安排重试':r.label}}</em></div>
-                  <small>115 转存 · 已尝试 {{r.attempts}} 次<span v-if="r.corrected"> · {{r.corrected}}</span></small>
+                  <small v-if="localIssue(r)">qB / 本地 · {{r.target}}</small>
+                  <small v-else>115 转存 · 已尝试 {{r.attempts}} 次<span v-if="r.corrected"> · {{r.corrected}}</span></small>
                 </div>
                 <div class="jo-meta"><Glyph name="clock"/>{{r.retry_at<0&&canRetry(r)?'已停止自动重试':when(r.retry_at)}}</div>
                 <div class="jo-actions"><button @click="open('detail',[r])">{{r.retry_at<0&&!canRetry(r)&&r.reason!=='number'?'核对文件':'详情'}}</button>
@@ -184,16 +188,34 @@
         <template v-else-if="modal.action==='detail'">
           <div v-for="r in modal.items"><div v-if="r.status==='成功'" class="jo-detail-cover"><Picture :api="api" :url="root+'poster?history_id='+r.id+'&v='+(r.checked_at||0)" :alt="r.number"/></div><b>{{r.number||short(r.src)}}</b> · {{r.label||r.status}}<p>{{r.title||r.message}}</p><p v-if="r.title&&r.message">{{r.message}}</p>
             <p v-if="r.reason">{{hints[r.reason]}}<small v-if="r.corrected">指定番号　{{r.corrected}}</small></p>
-            <aside>来源　{{r.src||r.src_path||'未知'}}<br>目标　{{r.target||r.dest_path||'暂无'}}<br>记录编号　{{r.id}}</aside>
+            <aside>来源　{{r.src||r.src_path||'未知'}}<br>{{localIssue(r)?'原因':'目标'}}　{{r.target||r.dest_path||'暂无'}}<br>记录编号　{{r.id}}</aside>
             <div class="jo-actions" v-if="r.src&&r.retry_at!==0">
               <button v-if="canRetry(r)||r.reason==='number'" @click="open('correct',[r])">修改番号</button>
               <button v-if="canRetry(r)" class="jo-link" @click="open('retry',[r])">重试</button>
               <button v-if="['subtitle','verify','conflict'].includes(r.reason)" @click="open('review',[r])">已人工复核</button>
             </div>
+            <button v-if="r.reason" class="jo-danger" :disabled="busy" @click="open('dismiss',[r])">删除记录</button>
             <template v-if="r.status==='成功'"><p>{{r.checked_at?reportLine(r.check):'尚未检查附件'}}　{{r.check.size?(r.check.size/1073741824).toFixed(2)+' GB':''}}</p>
               <div class="jo-actions"><button v-for="a in ['audit','subtitle','repair','rescrape','translate','poster']" @click="open(a,[r])" :disabled="busy">{{actions[a]}}</button></div>
             </template>
           </div>
+        </template>
+        <template v-else-if="modal.action==='dismiss'">
+          <template v-if="modal.results">
+            <p>{{modal.summary}}</p>
+            <aside><div v-for="e in modal.results">{{short(e.row.src)}} · {{e.reason}}</div></aside>
+            <button @click="modal=null">知道了</button>
+          </template>
+          <template v-else>
+            <p>已选 {{modal.items.length}} 条。{{details.dismiss}}</p>
+            <aside><div v-for="r in modal.items">{{localIssue(r)?'qB / 本地':'115'}} · {{r.src}}</div></aside>
+            <label><input type="checkbox" v-model="modal.files" :disabled="submitting||!modal.items.every(canDeleteFile)"> 同时删除源文件</label>
+            <p v-if="!modal.items.every(canDeleteFile)">包含已安排、超时或需复核的项目，只能删除记录。请单独选择可删除的文件。</p>
+            <p v-if="modal.files" class="warn" role="alert">源视频可能无法恢复。qB 单文件任务会连同种子任务一起删除。保留片库、字幕和目录，无法核实的项目保留并列出原因。</p>
+            <div class="jo-actions"><button :disabled="submitting" @click="modal=null">取消</button>
+              <button class="jo-danger" :disabled="busy||!data.enabled" @click="submit">{{submitting?'正在处理…':modal.files?'确认删除记录和源文件':'仅删除记录'}}</button>
+            </div>
+          </template>
         </template>
         <template v-else>
           <p>{{details[modal.action]}}</p>

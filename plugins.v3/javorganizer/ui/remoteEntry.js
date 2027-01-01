@@ -516,12 +516,18 @@ return function render(_ctx, _cache) {
                             }, _toDisplayString(_ctx.checked.length===_ctx.eligible.length?'取消选择':'全选本页'), 9 /* TEXT, PROPS */, ["onClick", "disabled"]))
                           : _createCommentVNode("v-if", true),
                         (_ctx.section==='issues')
-                          ? (_openBlock(), _createElementBlock("button", {
-                              key: 1,
-                              class: "jo-link",
-                              disabled: !_ctx.checked.length||_ctx.busy||_ctx.loading,
-                              onClick: $event => (_ctx.open('retry',_ctx.checked))
-                            }, "重试所选 " + _toDisplayString(_ctx.checked.length), 9 /* TEXT, PROPS */, ["disabled", "onClick"]))
+                          ? (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [
+                              _createElementVNode("button", {
+                                class: "jo-link",
+                                disabled: !_ctx.retryable.length||_ctx.busy||_ctx.loading,
+                                onClick: $event => (_ctx.open('retry',_ctx.retryable))
+                              }, "重试所选 " + _toDisplayString(_ctx.retryable.length), 9 /* TEXT, PROPS */, ["disabled", "onClick"]),
+                              _createElementVNode("button", {
+                                class: "jo-danger",
+                                disabled: !_ctx.checked.length||_ctx.busy||_ctx.loading,
+                                onClick: $event => (_ctx.open('dismiss',_ctx.checked))
+                              }, "删除所选 " + _toDisplayString(_ctx.checked.length), 9 /* TEXT, PROPS */, ["disabled", "onClick"])
+                            ], 64 /* STABLE_FRAGMENT */))
                           : (_openBlock(), _createElementBlock(_Fragment, { key: 2 }, [
                               (_ctx.eligible.length||_ctx.state==='missing'&&!_ctx.query)
                                 ? (_openBlock(), _createElementBlock("button", {
@@ -644,12 +650,14 @@ return function render(_ctx, _cache) {
                                             class: _normalizeClass(r.retry_at===0?'ok':r.retry_at<0?'warn':'')
                                           }, _toDisplayString(r.retry_at===0?'已安排重试':r.label), 3 /* TEXT, CLASS */)
                                         ]),
-                                        _createElementVNode("small", null, [
-                                          _createTextVNode("115 转存 · 已尝试 " + _toDisplayString(r.attempts) + " 次", 1 /* TEXT */),
-                                          (r.corrected)
-                                            ? (_openBlock(), _createElementBlock("span", { key: 0 }, " · " + _toDisplayString(r.corrected), 1 /* TEXT */))
-                                            : _createCommentVNode("v-if", true)
-                                        ])
+                                        (_ctx.localIssue(r))
+                                          ? (_openBlock(), _createElementBlock("small", { key: 0 }, "qB / 本地 · " + _toDisplayString(r.target), 1 /* TEXT */))
+                                          : (_openBlock(), _createElementBlock("small", { key: 1 }, [
+                                              _createTextVNode("115 转存 · 已尝试 " + _toDisplayString(r.attempts) + " 次", 1 /* TEXT */),
+                                              (r.corrected)
+                                                ? (_openBlock(), _createElementBlock("span", { key: 0 }, " · " + _toDisplayString(r.corrected), 1 /* TEXT */))
+                                                : _createCommentVNode("v-if", true)
+                                            ]))
                                       ]),
                                       _createElementVNode("div", { class: "jo-meta" }, [
                                         _createVNode(_component_Glyph, { name: "clock" }),
@@ -1057,7 +1065,7 @@ return function render(_ctx, _cache) {
                           _createElementVNode("aside", null, [
                             _createTextVNode("来源　" + _toDisplayString(r.src||r.src_path||'未知'), 1 /* TEXT */),
                             _createElementVNode("br"),
-                            _createTextVNode("目标　" + _toDisplayString(r.target||r.dest_path||'暂无'), 1 /* TEXT */),
+                            _createTextVNode(_toDisplayString(_ctx.localIssue(r)?'原因':'目标') + "　" + _toDisplayString(r.target||r.dest_path||'暂无'), 1 /* TEXT */),
                             _createElementVNode("br"),
                             _createTextVNode("记录编号　" + _toDisplayString(r.id), 1 /* TEXT */)
                           ]),
@@ -1087,8 +1095,16 @@ return function render(_ctx, _cache) {
                                   : _createCommentVNode("v-if", true)
                               ]))
                             : _createCommentVNode("v-if", true),
+                          (r.reason)
+                            ? (_openBlock(), _createElementBlock("button", {
+                                key: 4,
+                                class: "jo-danger",
+                                disabled: _ctx.busy,
+                                onClick: $event => (_ctx.open('dismiss',[r]))
+                              }, "删除记录", 8 /* PROPS */, ["disabled", "onClick"]))
+                            : _createCommentVNode("v-if", true),
                           (r.status==='成功')
-                            ? (_openBlock(), _createElementBlock(_Fragment, { key: 4 }, [
+                            ? (_openBlock(), _createElementBlock(_Fragment, { key: 5 }, [
                                 _createElementVNode("p", null, _toDisplayString(r.checked_at?_ctx.reportLine(r.check):'尚未检查附件') + "　" + _toDisplayString(r.check.size?(r.check.size/1073741824).toFixed(2)+' GB':''), 1 /* TEXT */),
                                 _createElementVNode("div", { class: "jo-actions" }, [
                                   (_openBlock(), _createElementBlock(_Fragment, null, _renderList(['audit','subtitle','repair','rescrape','translate','poster'], (a) => {
@@ -1102,48 +1118,102 @@ return function render(_ctx, _cache) {
                             : _createCommentVNode("v-if", true)
                         ]))
                       }), 256 /* UNKEYED_FRAGMENT */))
-                    : (_openBlock(), _createElementBlock(_Fragment, { key: 3 }, [
-                        _createElementVNode("p", null, _toDisplayString(_ctx.details[_ctx.modal.action]), 1 /* TEXT */),
-                        _createElementVNode("aside", null, [
-                          (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.modal.items, (r) => {
-                            return (_openBlock(), _createElementBlock("div", null, _toDisplayString(r.src?_ctx.short(r.src):_ctx.short(r.dest_path)||r.number), 1 /* TEXT */))
-                          }), 256 /* UNKEYED_FRAGMENT */)),
-                          (!_ctx.modal.items.length)
-                            ? (_openBlock(), _createElementBlock("div", { key: 0 }, _toDisplayString(_ctx.modal.before?'接着上次检查':'最近入库') + " · 最多 12 条", 1 /* TEXT */))
-                            : _createCommentVNode("v-if", true)
-                        ]),
-                        (_ctx.modal.action==='correct')
-                          ? (_openBlock(), _createElementBlock("label", { key: 0 }, [
-                              _createTextVNode("正确番号"),
-                              _withDirectives(_createElementVNode("input", {
-                                "onUpdate:modelValue": $event => ((_ctx.number) = $event),
-                                placeholder: "例 TEST-101",
-                                maxlength: "60",
-                                onKeyup: _withKeys($event => (_ctx.submit()), ["enter"])
-                              }, null, 40 /* PROPS, NEED_HYDRATION */, ["onUpdate:modelValue", "onKeyup"]), [
-                                [_vModelText, _ctx.number]
-                              ])
-                            ]))
-                          : _createCommentVNode("v-if", true),
-                        (_ctx.modal.error)
-                          ? (_openBlock(), _createElementBlock("p", {
-                              key: 1,
-                              class: "warn",
-                              role: "alert"
-                            }, _toDisplayString(_ctx.modal.error), 1 /* TEXT */))
-                          : _createCommentVNode("v-if", true),
-                        _createElementVNode("div", { class: "jo-actions" }, [
-                          _createElementVNode("button", {
-                            disabled: _ctx.submitting,
-                            onClick: $event => (_ctx.modal=null)
-                          }, "取消", 8 /* PROPS */, ["disabled", "onClick"]),
-                          _createElementVNode("button", {
-                            class: "jo-primary",
-                            disabled: _ctx.busy||!_ctx.data.enabled,
-                            onClick: _ctx.submit
-                          }, "确认" + _toDisplayString(_ctx.actions[_ctx.modal.action]), 9 /* TEXT, PROPS */, ["disabled", "onClick"])
-                        ])
-                      ], 64 /* STABLE_FRAGMENT */))
+                    : (_ctx.modal.action==='dismiss')
+                      ? (_openBlock(), _createElementBlock(_Fragment, { key: 3 }, [
+                          (_ctx.modal.results)
+                            ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
+                                _createElementVNode("p", null, _toDisplayString(_ctx.modal.summary), 1 /* TEXT */),
+                                _createElementVNode("aside", null, [
+                                  (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.modal.results, (e) => {
+                                    return (_openBlock(), _createElementBlock("div", null, _toDisplayString(_ctx.short(e.row.src)) + " · " + _toDisplayString(e.reason), 1 /* TEXT */))
+                                  }), 256 /* UNKEYED_FRAGMENT */))
+                                ]),
+                                _createElementVNode("button", {
+                                  onClick: $event => (_ctx.modal=null)
+                                }, "知道了", 8 /* PROPS */, ["onClick"])
+                              ], 64 /* STABLE_FRAGMENT */))
+                            : (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [
+                                _createElementVNode("p", null, "已选 " + _toDisplayString(_ctx.modal.items.length) + " 条。" + _toDisplayString(_ctx.details.dismiss), 1 /* TEXT */),
+                                _createElementVNode("aside", null, [
+                                  (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.modal.items, (r) => {
+                                    return (_openBlock(), _createElementBlock("div", null, _toDisplayString(_ctx.localIssue(r)?'qB / 本地':'115') + " · " + _toDisplayString(r.src), 1 /* TEXT */))
+                                  }), 256 /* UNKEYED_FRAGMENT */))
+                                ]),
+                                _createElementVNode("label", null, [
+                                  _withDirectives(_createElementVNode("input", {
+                                    type: "checkbox",
+                                    "onUpdate:modelValue": $event => ((_ctx.modal.files) = $event),
+                                    disabled: _ctx.submitting||!_ctx.modal.items.every(_ctx.canDeleteFile)
+                                  }, null, 8 /* PROPS */, ["onUpdate:modelValue", "disabled"]), [
+                                    [_vModelCheckbox, _ctx.modal.files]
+                                  ]),
+                                  _createTextVNode(" 同时删除源文件")
+                                ]),
+                                (!_ctx.modal.items.every(_ctx.canDeleteFile))
+                                  ? (_openBlock(), _createElementBlock("p", { key: 0 }, "包含已安排、超时或需复核的项目，只能删除记录。请单独选择可删除的文件。"))
+                                  : _createCommentVNode("v-if", true),
+                                (_ctx.modal.files)
+                                  ? (_openBlock(), _createElementBlock("p", {
+                                      key: 1,
+                                      class: "warn",
+                                      role: "alert"
+                                    }, "源视频可能无法恢复。qB 单文件任务会连同种子任务一起删除。保留片库、字幕和目录，无法核实的项目保留并列出原因。"))
+                                  : _createCommentVNode("v-if", true),
+                                _createElementVNode("div", { class: "jo-actions" }, [
+                                  _createElementVNode("button", {
+                                    disabled: _ctx.submitting,
+                                    onClick: $event => (_ctx.modal=null)
+                                  }, "取消", 8 /* PROPS */, ["disabled", "onClick"]),
+                                  _createElementVNode("button", {
+                                    class: "jo-danger",
+                                    disabled: _ctx.busy||!_ctx.data.enabled,
+                                    onClick: _ctx.submit
+                                  }, _toDisplayString(_ctx.submitting?'正在处理…':_ctx.modal.files?'确认删除记录和源文件':'仅删除记录'), 9 /* TEXT, PROPS */, ["disabled", "onClick"])
+                                ])
+                              ], 64 /* STABLE_FRAGMENT */))
+                        ], 64 /* STABLE_FRAGMENT */))
+                      : (_openBlock(), _createElementBlock(_Fragment, { key: 4 }, [
+                          _createElementVNode("p", null, _toDisplayString(_ctx.details[_ctx.modal.action]), 1 /* TEXT */),
+                          _createElementVNode("aside", null, [
+                            (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.modal.items, (r) => {
+                              return (_openBlock(), _createElementBlock("div", null, _toDisplayString(r.src?_ctx.short(r.src):_ctx.short(r.dest_path)||r.number), 1 /* TEXT */))
+                            }), 256 /* UNKEYED_FRAGMENT */)),
+                            (!_ctx.modal.items.length)
+                              ? (_openBlock(), _createElementBlock("div", { key: 0 }, _toDisplayString(_ctx.modal.before?'接着上次检查':'最近入库') + " · 最多 12 条", 1 /* TEXT */))
+                              : _createCommentVNode("v-if", true)
+                          ]),
+                          (_ctx.modal.action==='correct')
+                            ? (_openBlock(), _createElementBlock("label", { key: 0 }, [
+                                _createTextVNode("正确番号"),
+                                _withDirectives(_createElementVNode("input", {
+                                  "onUpdate:modelValue": $event => ((_ctx.number) = $event),
+                                  placeholder: "例 TEST-101",
+                                  maxlength: "60",
+                                  onKeyup: _withKeys($event => (_ctx.submit()), ["enter"])
+                                }, null, 40 /* PROPS, NEED_HYDRATION */, ["onUpdate:modelValue", "onKeyup"]), [
+                                  [_vModelText, _ctx.number]
+                                ])
+                              ]))
+                            : _createCommentVNode("v-if", true),
+                          (_ctx.modal.error)
+                            ? (_openBlock(), _createElementBlock("p", {
+                                key: 1,
+                                class: "warn",
+                                role: "alert"
+                              }, _toDisplayString(_ctx.modal.error), 1 /* TEXT */))
+                            : _createCommentVNode("v-if", true),
+                          _createElementVNode("div", { class: "jo-actions" }, [
+                            _createElementVNode("button", {
+                              disabled: _ctx.submitting,
+                              onClick: $event => (_ctx.modal=null)
+                            }, "取消", 8 /* PROPS */, ["disabled", "onClick"]),
+                            _createElementVNode("button", {
+                              class: "jo-primary",
+                              disabled: _ctx.busy||!_ctx.data.enabled,
+                              onClick: _ctx.submit
+                            }, "确认" + _toDisplayString(_ctx.actions[_ctx.modal.action]), 9 /* TEXT, PROPS */, ["disabled", "onClick"])
+                          ])
+                        ], 64 /* STABLE_FRAGMENT */))
             ])
           ])
         ], 8 /* PROPS */, ["onClick"]))
@@ -1170,8 +1240,9 @@ return function render(_ctx, _cache) {
       const filters=computed(()=>section.value==='issues'?
         [['','全部状态'],['number','需改番号'],['no_meta','未找到资料'],['network','来源异常'],['review','需复核'],['scheduled','已安排']]:
         [['','全部记录'],['today','今日成功'],['成功','整理成功'],['missing','附件缺失'],['complete','附件齐全'],['失败','失败'],['跳过','跳过']])
-      const actions={cancelOffline:'取消 115 批量离线任务',retry:'安排重试',correct:'修正并重试',review:'标记已复核',repair:'补缺失附件',subtitle:'只补字幕',audit:'检查附件',translate:'重新翻译',poster:'更换封面',rescrape:'重新刮削'}
+      const actions={dismiss:'删除待处理记录',cancelOffline:'取消 115 批量离线任务',retry:'安排重试',correct:'修正并重试',review:'标记已复核',repair:'补缺失附件',subtitle:'只补字幕',audit:'检查附件',translate:'重新翻译',poster:'更换封面',rescrape:'重新刮削'}
       const hints={
+        qb_timeout:'尚未确认整理结果，可能仍在排队或上传。成功入库后自动移除。',qb_review:'请核对文件清单、番号和分盘。',qb_failed:'整理未完成，请检查来源和目标。',
         number:'未识别出有效番号，请核对文件名并填写正确番号。',
         network:'连接或刮削源异常。首次失败后最多自动重试两次，分别等待 5 和 10 分钟。手动重试只执行一次。',
         no_meta:'未匹配到资料，已停止自动重试。可修改番号或在资料上线后手动重试。',
@@ -1180,6 +1251,7 @@ return function render(_ctx, _cache) {
         subtitle:'请核对字幕是否已正确匹配和转存。'
       }
       const details={
+        dismiss:'删除所选记录并取消尚未执行的 115 重试。默认保留所有文件，已在执行的任务不会中断。',
         retry:'只重试所选任务，下一轮 115 监控时处理。',correct:'修改本条识别结果，不更改源文件名。下一轮 115 监控时处理。',
         review:'请先核对来源和目标。确认后从待处理列表移除，保留文件，不再自动处理这条记录。',
         audit:'只读取视频、封面、NFO 和外置字幕的状态，不修改文件。',
@@ -1218,8 +1290,11 @@ return function render(_ctx, _cache) {
       const tasks=computed(()=>data.value?.report||{})
       const bo=computed(()=>data.value?.offline||{})
       const canRetry=r=>['network','no_meta'].includes(r.reason)&&r.retry_at!==0
-      const eligible=computed(()=>rows.value.filter(r=>section.value==='issues'?canRetry(r):r.status==='成功'))
+      const eligible=computed(()=>rows.value.filter(r=>section.value==='issues'||r.status==='成功'))
       const checked=computed(()=>eligible.value.filter(r=>chosen.value.includes(r.id)))
+      const retryable=computed(()=>checked.value.filter(canRetry))
+      const localIssue=r=>r.reason?.startsWith('qb_')
+      const canDeleteFile=r=>r.retry_at!==0&&['number','no_meta','network','conflict','qb_failed'].includes(r.reason)
       const busy=computed(()=>data.value?.busy||submitting.value)
       const missing=r=>['nfo','poster','subtitle'].filter(k=>r[k]===false).map(k=>({nfo:'NFO',poster:'封面',subtitle:'字幕'})[k]).join('、')
       const reportLine=r=>r.error || (r.written?.length?'已写入 '+r.written.join('、'):r.video===false?'视频缺失':missing(r)?'缺少 '+missing(r):r.video?'附件齐全':'')
@@ -1267,7 +1342,7 @@ return function render(_ctx, _cache) {
       function open(action,items=[],before=0){
         if(!modal.value)priorFocus=document.activeElement
         number.value=items[0]?.corrected||''
-        modal.value={action,items,before,row:items[0],offline:bo.value}
+        modal.value={action,items,before,files:false,row:items[0],offline:bo.value}
       }
       async function cancelOffline(){
         if(submitting.value)return
@@ -1284,8 +1359,34 @@ return function render(_ctx, _cache) {
         } catch {dialog.error='请求未确认，请关闭提示并刷新查看任务状态'}
         finally{submitting.value=false}
       }
+      async function dismiss(dialog){
+        const items=dialog.items
+        const files=dialog.files
+        const groups=files?items.map(r=>[r]):[items]
+        const failed=[]
+        let removed=0
+        submitting.value=true
+        try{
+          for(const group of groups){
+            const params={action:files?'delete_source':'dismiss',ids:group.map(r=>r.id).join(','),stamps:group.map(r=>r.stamp).join(',')}
+            try{
+              const res=unwrap(await api.post(root+'maintenance',null,{params}))
+              if(res?.success&&res.removed===group.length)removed+=res.removed
+              else failed.push({row:group[0],reason:res?.message||'记录已变化，请刷新核对'})
+            }catch{
+              failed.push({row:group[0],reason:'未确认操作结果，已停止后续删除，请刷新核对'})
+              break
+            }
+          }
+          notice.value='已删除 '+removed+' 条记录'+(files?'及对应源文件':'，保留源文件')
+          if(failed.length)modal.value={action:'dismiss',results:failed,items:[],summary:notice.value}
+          else modal.value=null
+          await refresh()
+        }finally{submitting.value=false}
+      }
       async function submit(){
         if(busy.value||!data.value.enabled)return
+        if(modal.value.action==='dismiss')return dismiss(modal.value)
         const {action,items,before}=modal.value
         const params={action:action==='correct'?'retry':action,ids:items.map(r=>r.id).join(','),before,limit:12}
         if(action==='correct'){
@@ -1306,7 +1407,7 @@ return function render(_ctx, _cache) {
       onMounted(async()=>{await refresh();if(data.value&&!data.value.issue_total)go('history')})
       onUnmounted(()=>{closed=true;clearTimeout(timer);clearTimeout(debounce)})
       return {plan,previewing,reasons,phases,previewLtx,data,section,query,state,posters,chosen,loading,busy,modal,number,error,submitting,tabs,filters,actions,details,
-        cards,hints,filteredServices,bo,rows,checked,eligible,canRetry,reportLine,missing,tasks,when,short,page,total,
+        cards,hints,filteredServices,bo,rows,checked,eligible,canRetry,retryable,localIssue,canDeleteFile,reportLine,missing,tasks,when,short,page,total,
         refresh,go,search,next,open,submit,all,root,notice,updated,cancelOffline,...testTools(api)}
     }
   }

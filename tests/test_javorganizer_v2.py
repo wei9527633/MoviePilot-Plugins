@@ -63,6 +63,105 @@ class TestOrganizerV2(unittest.TestCase):
         with patch("time.time", return_value=time.time()+600):
             return self.p.run_qb_cleanup()
 
+    def remove_issue(self, row, files=True):
+        return self.p.api_maintenance("delete_source" if files else "dismiss", ids=str(row["id"]), stamps=row["stamp"])
+
+    def test_dismiss_selected_issues_survives_reload(self):
+        p = self.p
+        w = p._watcher
+        w.mark_processed("old", "/old", "", "skipped_no_meta")
+        w.report("old", "/old", "no_meta")
+        w.report("other", "/other", "verify")
+        w.report("keep", "/keep", "number")
+        rows = p.api_feed()["items"]
+        self.assertNotIn("file_key", rows[0])
+        self.assertFalse(p.api_maintenance("dismiss", ids=str(rows[0]["id"]))["success"])
+        self.assertTrue(p.api_maintenance("dismiss", ids=",".join(str(r["id"]) for r in rows[1:]),
+            stamps=",".join(r["stamp"] for r in rows[1:]))["success"])
+        self.assertEqual([r["src"] for r in Cloud115Watcher(w.db_path).issues()], ["/keep"])
+        self.assertTrue(w.is_processed("old"))
+        self.qb.delete_torrents.assert_not_called()
+
+    def test_issue_changed_or_busy(self):
+        p = self.p
+        p._watcher.report("u115:55", "/云下载/a.mp4", "network")
+        row = p.api_feed()["items"][0]
+        p._watcher.retry([row["id"]])
+        self.assertFalse(self.remove_issue(row, False)["success"])
+        row = p.api_feed()["items"][0]
+        self.assertFalse(self.remove_issue(row)["success"])
+        with p._scan_lock:
+            self.assertFalse(self.remove_issue(row)["success"])
+        self.assertEqual(p._watcher.issue_count(), 1)
+
+    def test_delete_cloud_checks_ownership_and_identity(self):
+        from javorganizer.cloud115 import PLUS
+        p = self.p
+        p._config.update(target_storage=PLUS)
+        p._watcher.same_account = True
+        p._detect_115_risk_cooldown = lambda: 0
+        op = MagicMock()
+        p._get_cloud_oper = MagicMock(return_value=op)
+        src = "/云下载/demo.mp4"
+        p._watcher.report("u115:50", src, "no_meta")
+        row = p.api_feed()["items"][0]
+        item = NS(path=src, type="file", name="demo.mp4", storage=PLUS, fileid="51")
+        op.get_item_strict.return_value = item
+        with patch("javorganizer.StorageChain"):
+            self.assertFalse(self.remove_issue(row)["success"])
+            item.fileid = "50"
+            item.path = "/云下载/other.mp4"
+            self.assertFalse(self.remove_issue(row)["success"])
+            item.path = src
+            item.type = "dir"
+            self.assertFalse(self.remove_issue(row)["success"])
+            item.type = "file"
+            op.delete.assert_not_called()
+            op.delete.return_value = False
+            self.assertFalse(self.remove_issue(row)["success"])
+            self.assertEqual(p._watcher.issue_count(), 1)
+            op.delete.return_value = True
+            self.assertTrue(self.remove_issue(row)["success"])
+            op.delete.assert_called_with(item)
+            self.assertFalse(p._watcher.issue_count())
+
+    def test_local_issue_lifecycle_and_single_torrent(self):
+        from javorganizer import issue_ops
+        p = self.p
+        src = self.watch / "TEST-101.mp4"
+        src.write_bytes(b"clip")
+        self.t.content_path = str(src)
+        self.t.state = "stoppedUP"
+        self.qb.get_files.return_value = [NS(name=src.name, progress=1, size=4)]
+        def fail():
+            issue_ops.record_local(p._watcher, src, {"success": False, "reason": "upload_failed"})
+            return p.api_feed(state="review")["items"][0]
+        issue_ops.report_timeout(p._watcher, src)
+        row = p.api_feed(state="review")["items"][0]
+        self.assertEqual(row["reason"], "qb_timeout")
+        self.assertFalse(self.remove_issue(row)["success"])
+        row = fail()
+        self.assertEqual(p._watcher.issue_count(), 1)
+        self.assertEqual(row["reason"], "qb_failed")
+        issue_ops.record_local(p._watcher, src, {"success": True})
+        self.assertFalse(p._watcher.issue_count())
+        row = fail()
+        extra = self.watch / "extra.srt"
+        extra.write_bytes(b"s")
+        self.qb.get_files.return_value.append(NS(name=extra.name, progress=1, size=1))
+        self.assertFalse(self.remove_issue(row)["success"])
+        self.qb.get_files.return_value.pop()
+        p._rescue_inflight.add(str(src))
+        self.assertFalse(self.remove_issue(row)["success"])
+        p._rescue_inflight.clear()
+        src.unlink()
+        src.write_bytes(b"data")
+        self.assertFalse(self.remove_issue(row)["success"])
+        self.qb.delete_torrents.assert_not_called()
+        row = fail()
+        self.assertTrue(self.remove_issue(row)["success"])
+        self.qb.delete_torrents.assert_called_once_with(delete_file=True, ids=[self.h])
+
     def test_multifile_waits_for_entire_manifest(self):
         self.video("TEST-101.mp4")
         self.video("TEST-102.mp4", False)

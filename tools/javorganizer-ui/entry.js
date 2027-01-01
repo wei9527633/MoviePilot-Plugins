@@ -116,8 +116,9 @@ function create(Vue) {
       const filters=computed(()=>section.value==='issues'?
         [['','全部状态'],['number','需改番号'],['no_meta','未找到资料'],['network','来源异常'],['review','需复核'],['scheduled','已安排']]:
         [['','全部记录'],['today','今日成功'],['成功','整理成功'],['missing','附件缺失'],['complete','附件齐全'],['失败','失败'],['跳过','跳过']])
-      const actions={cancelOffline:'取消 115 批量离线任务',retry:'安排重试',correct:'修正并重试',review:'标记已复核',repair:'补缺失附件',subtitle:'只补字幕',audit:'检查附件',translate:'重新翻译',poster:'更换封面',rescrape:'重新刮削'}
+      const actions={dismiss:'删除待处理记录',cancelOffline:'取消 115 批量离线任务',retry:'安排重试',correct:'修正并重试',review:'标记已复核',repair:'补缺失附件',subtitle:'只补字幕',audit:'检查附件',translate:'重新翻译',poster:'更换封面',rescrape:'重新刮削'}
       const hints={
+        qb_timeout:'尚未确认整理结果，可能仍在排队或上传。成功入库后自动移除。',qb_review:'请核对文件清单、番号和分盘。',qb_failed:'整理未完成，请检查来源和目标。',
         number:'未识别出有效番号，请核对文件名并填写正确番号。',
         network:'连接或刮削源异常。首次失败后最多自动重试两次，分别等待 5 和 10 分钟。手动重试只执行一次。',
         no_meta:'未匹配到资料，已停止自动重试。可修改番号或在资料上线后手动重试。',
@@ -126,6 +127,7 @@ function create(Vue) {
         subtitle:'请核对字幕是否已正确匹配和转存。'
       }
       const details={
+        dismiss:'删除所选记录并取消尚未执行的 115 重试。默认保留所有文件，已在执行的任务不会中断。',
         retry:'只重试所选任务，下一轮 115 监控时处理。',correct:'修改本条识别结果，不更改源文件名。下一轮 115 监控时处理。',
         review:'请先核对来源和目标。确认后从待处理列表移除，保留文件，不再自动处理这条记录。',
         audit:'只读取视频、封面、NFO 和外置字幕的状态，不修改文件。',
@@ -164,8 +166,11 @@ function create(Vue) {
       const tasks=computed(()=>data.value?.report||{})
       const bo=computed(()=>data.value?.offline||{})
       const canRetry=r=>['network','no_meta'].includes(r.reason)&&r.retry_at!==0
-      const eligible=computed(()=>rows.value.filter(r=>section.value==='issues'?canRetry(r):r.status==='成功'))
+      const eligible=computed(()=>rows.value.filter(r=>section.value==='issues'||r.status==='成功'))
       const checked=computed(()=>eligible.value.filter(r=>chosen.value.includes(r.id)))
+      const retryable=computed(()=>checked.value.filter(canRetry))
+      const localIssue=r=>r.reason?.startsWith('qb_')
+      const canDeleteFile=r=>r.retry_at!==0&&['number','no_meta','network','conflict','qb_failed'].includes(r.reason)
       const busy=computed(()=>data.value?.busy||submitting.value)
       const missing=r=>['nfo','poster','subtitle'].filter(k=>r[k]===false).map(k=>({nfo:'NFO',poster:'封面',subtitle:'字幕'})[k]).join('、')
       const reportLine=r=>r.error || (r.written?.length?'已写入 '+r.written.join('、'):r.video===false?'视频缺失':missing(r)?'缺少 '+missing(r):r.video?'附件齐全':'')
@@ -213,7 +218,7 @@ function create(Vue) {
       function open(action,items=[],before=0){
         if(!modal.value)priorFocus=document.activeElement
         number.value=items[0]?.corrected||''
-        modal.value={action,items,before,row:items[0],offline:bo.value}
+        modal.value={action,items,before,files:false,row:items[0],offline:bo.value}
       }
       async function cancelOffline(){
         if(submitting.value)return
@@ -230,8 +235,34 @@ function create(Vue) {
         } catch {dialog.error='请求未确认，请关闭提示并刷新查看任务状态'}
         finally{submitting.value=false}
       }
+      async function dismiss(dialog){
+        const items=dialog.items
+        const files=dialog.files
+        const groups=files?items.map(r=>[r]):[items]
+        const failed=[]
+        let removed=0
+        submitting.value=true
+        try{
+          for(const group of groups){
+            const params={action:files?'delete_source':'dismiss',ids:group.map(r=>r.id).join(','),stamps:group.map(r=>r.stamp).join(',')}
+            try{
+              const res=unwrap(await api.post(root+'maintenance',null,{params}))
+              if(res?.success&&res.removed===group.length)removed+=res.removed
+              else failed.push({row:group[0],reason:res?.message||'记录已变化，请刷新核对'})
+            }catch{
+              failed.push({row:group[0],reason:'未确认操作结果，已停止后续删除，请刷新核对'})
+              break
+            }
+          }
+          notice.value='已删除 '+removed+' 条记录'+(files?'及对应源文件':'，保留源文件')
+          if(failed.length)modal.value={action:'dismiss',results:failed,items:[],summary:notice.value}
+          else modal.value=null
+          await refresh()
+        }finally{submitting.value=false}
+      }
       async function submit(){
         if(busy.value||!data.value.enabled)return
+        if(modal.value.action==='dismiss')return dismiss(modal.value)
         const {action,items,before}=modal.value
         const params={action:action==='correct'?'retry':action,ids:items.map(r=>r.id).join(','),before,limit:12}
         if(action==='correct'){
@@ -252,7 +283,7 @@ function create(Vue) {
       onMounted(async()=>{await refresh();if(data.value&&!data.value.issue_total)go('history')})
       onUnmounted(()=>{closed=true;clearTimeout(timer);clearTimeout(debounce)})
       return {plan,previewing,reasons,phases,previewLtx,data,section,query,state,posters,chosen,loading,busy,modal,number,error,submitting,tabs,filters,actions,details,
-        cards,hints,filteredServices,bo,rows,checked,eligible,canRetry,reportLine,missing,tasks,when,short,page,total,
+        cards,hints,filteredServices,bo,rows,checked,eligible,canRetry,retryable,localIssue,canDeleteFile,reportLine,missing,tasks,when,short,page,total,
         refresh,go,search,next,open,submit,all,root,notice,updated,cancelOffline,...testTools(api)}
     }
   }
