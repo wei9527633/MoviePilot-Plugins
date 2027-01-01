@@ -1,4 +1,4 @@
-"""Verified replacements for automatic transfers. Never reuse or delete an old movie folder."""
+"""Verified replacements for automatic transfers. Keep old media until playback and attachments are verified."""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -21,7 +21,7 @@ from app.chain.storage import StorageChain
 from app.log import logger
 from app.schemas import FileItem
 
-from . import upload_limit
+from . import upload_limit, replacement_files
 from . import subtitles
 from .cloud115 import PROVIDERS, stream_url
 from .parser import parse_file, is_video_file
@@ -344,6 +344,7 @@ def stage(plugin, chain, op, row, video, mapping, cloud=None, meta=None):
         require(src_stat == (cloud_stat(op.get_item_strict(video)) if cloud else plugin._source_stat(video)),
                 "来源变化")
         row.update(phase="staging", proofs=proofs, badges=parsed.watermark_badges,
+                   remove_old=plugin._config.get("replace_delete_verified") is True,
                    subs=list(copied), digests={n: hashlib.sha256(p.read_bytes()).hexdigest()
                                              for n, p in copied.items()})
         save(plugin._mteam_store, number, row)
@@ -376,7 +377,8 @@ def stage(plugin, chain, op, row, video, mapping, cloud=None, meta=None):
                 readback = chain.download_file(uploaded, check) if uploaded else None
                 require(readback and Path(readback).read_bytes() == path.read_bytes(), "字幕回读不一致")
         plugin._post_process_item("验证替换", parsed, None if cloud else video, item, folder,
-                                  pre_scraped_meta=meta, sub_searched=bool(copied), sync_emby=False)
+                                  pre_scraped_meta=meta, sub_searched=bool(copied), sync_emby=False,
+                                  reuse_folder=folders[0])
         if plugin._config.get("emby_refresh_enabled"):
             plugin._refresh_emby(item)
         row.update(phase="verify", since=time.time())
@@ -442,34 +444,66 @@ def finish(plugin, chain, op, row, source):
             require(hashlib.sha256(path.read_bytes()).hexdigest() == digest, "字幕内容变化")
     if not emby(plugin, target, row.get("code"), required):
         return False
-    moves = []
-    for path, expected in row["proofs"].items():
-        folder = Path(path)
-        remote, proof, old, subs = snapshot(chain, op, folder, number)
-        require(proof == expected, "旧目录已变化")
-        hidden = folder.with_name("." + folder.name + ".rollback-" + row["tid"])
-        archive = ARCHIVE / row["tid"] / str(len(moves)) / folder.name if not local else hidden
-        require(not hidden.exists() and not hidden.is_symlink()
-                and (local or not op.get_item_strict(archive)), "回退目录已存在")
-        moves.append((folder, remote, archive, hidden))
-    require(set(row["proofs"]) == {str(p) for p in check_scope(plugin, row)}, "旧版清单已变化")
-    row.update(phase="archiving", rollback=[[str(p), str(b), "" if local else str(h)] for p, _, b, h in moves])
-    save(plugin._mteam_store, number, row)
-    for folder, remote, archive, hidden in moves:
-        require(enabled(plugin), "替换已关闭")
-        if not local:
-            require(plugin._ensure_cloud_folder(chain, str(archive.parent))
-                    and op.move(remote, archive.parent, folder.name), "旧片归档未确认，勿重复移动")
-            restored = op.get_item_strict(archive)
-            require(restored and restored.fileid == remote.fileid, "归档身份未确认")
-        folder.rename(hidden)
-        for strm in hidden.glob("*.strm"):
-            strm.rename(strm.with_suffix(".strm.bak"))
+    folders = check_scope(plugin, row)
+    if row.get("remove_old"):
+        require(plugin._config.get("replace_delete_verified") is True, "旧版清理设置变化，已保留")
+        require(set(row["proofs"]) == {str(p) for p in folders}, "旧版目录变化")
+        if row["phase"] == "switching":
+            plan = row["cleanup_plan"]
+            archive = ARCHIVE / row["tid"] / "0" / folders[0].name
+            require(len(folders) == 1 and folders[0] == target.parent == Path(plan["path"])
+                    and str(archive) == row["holding"] and not local, "切换记录变化")
+            replacement_files.discard(plugin, chain, op, row, plan, archive)
+        else:
+            plans = []
+            for folder in folders:
+                require(folder != target.parent, "新旧目录重叠")
+                remote, proof, video, _ = snapshot(chain, op, folder, number)
+                require(proof == row["proofs"][str(folder)], "旧目录已变化")
+                plans.append(replacement_files.plan(chain, remote, folder, video, row))
+            # Single compatible STRM paths are switched in place, then verified again.
+            same = (not local and len(plans) == 1 and folders[0].parent == target.parent.parent
+                    and Path(plans[0]["name"]).stem == target.stem)
+            row.update(phase="archiving", rollback=[])
+            save(plugin._mteam_store, number, row)
+            if same:
+                archive = ARCHIVE / row["tid"] / "0" / folders[0].name
+                row.update(holding=str(archive))
+                save(plugin._mteam_store, number, row)
+                replacement_files.switch(plugin, chain, op, row, plans[0], target, archive)
+                return False
+            for plan in plans:
+                replacement_files.discard(plugin, chain, op, row, plan)
+        row.update(removed=True, reason="旧片和旧镜像已清理")
+    else:
+        moves = []
+        for path, expected in row["proofs"].items():
+            folder = Path(path)
+            remote, proof, old, subs = snapshot(chain, op, folder, number)
+            require(proof == expected, "旧目录已变化")
+            hidden = folder.with_name("." + folder.name + ".rollback-" + row["tid"])
+            archive = ARCHIVE / row["tid"] / str(len(moves)) / folder.name if not local else hidden
+            require(not hidden.exists() and not hidden.is_symlink()
+                    and (local or not op.get_item_strict(archive)), "回退目录已存在")
+            moves.append((folder, remote, archive, hidden))
+        require(set(row["proofs"]) == {str(p) for p in check_scope(plugin, row)}, "旧版清单已变化")
+        row.update(phase="archiving", rollback=[[str(p), str(b), "" if local else str(h)] for p, _, b, h in moves])
+        save(plugin._mteam_store, number, row)
+        for folder, remote, archive, hidden in moves:
+            require(enabled(plugin), "替换已关闭")
+            if not local:
+                require(plugin._ensure_cloud_folder(chain, str(archive.parent))
+                        and op.move(remote, archive.parent, folder.name), "旧片归档未确认，勿重复移动")
+                restored = op.get_item_strict(archive)
+                require(restored and restored.fileid == remote.fileid, "归档身份未确认")
+            folder.rename(hidden)
+            for strm in hidden.glob("*.strm"):
+                strm.rename(strm.with_suffix(".strm.bak"))
     row.update(phase="done")
     save(plugin._mteam_store, number, row)
     plugin._add_history(row.get("origin", "馒头") + "替换", number, number, str(source), str(target),
                         row["badges"], "保留旧字幕" if row["subs"] else "", "成功",
-                        "旧片已归档，可回退", row.get("storage", "u115"))
+                        "旧版已清理" if row.get("removed") else "旧片已归档，可回退", row.get("storage", "u115"))
     if row.get("key"):
         plugin._watcher.mark_processed(row["key"], str(source), str(target), "done")
     else:
@@ -545,7 +579,7 @@ def accept(plugin, parsed, video, post_lock, cloud_lock, *, cloud=None, key="", 
             return held
         rows = ledger(store, history=True)
         previous = rows.get(number)
-        if previous and previous["phase"] != "done":
+        if previous and previous["phase"] not in ("done", "duplicate"):
             return held
         if not cloud and any(r.get("target") == str(video) for r in rows.values()):
             return held
@@ -587,6 +621,11 @@ def mteam_video(plugin, row):
     if failed:
         return None
     found = [t for t in tasks if "JO-Upgrade-" + row["tid"] in {v.strip() for v in t.tags.split(",")}]
+    if (len(found) == 1 and row["phase"] == "submitted"
+            and plugin._mteam_store.previously_ingested(str(found[0].hash))):
+        row.update(phase="duplicate", reason="与已入库种子相同，跳过替换")
+        save(plugin._mteam_store, row["number"], row)
+        return None
     if not found or any(t.progress != 1 or str(t.state).lower().startswith(
             ("paused", "stopped", "checking", "error", "missing")) for t in found):
         return None
@@ -605,7 +644,7 @@ def process(plugin, cloud_lock, post_lock):
     store = plugin._mteam_store
     checked = 0
     for num, row in reversed(list(ledger(store).items())):
-        if row["phase"] not in ("submitted", "verify"):
+        if row["phase"] not in ("submitted", "verify", "switching"):
             continue
         if row["phase"] == "submitted":
             ahead = getattr(plugin, "_lookahead", None)

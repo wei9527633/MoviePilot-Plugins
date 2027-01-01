@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import tempfile
 
 from javorganizer import JavOrganizer, upgrades, guard
-from javorganizer.mteam import MTeamStore, MTeamRateLimitError
+from javorganizer.mteam import MTeamStore, MTeamRateLimitError, torrent_hashes
 
 
 class UpgradeTest(TestCase):
@@ -32,16 +32,16 @@ class UpgradeTest(TestCase):
                         size=6 * guard.GIB)
         self.sub = self.root / "LTX字幕" / "TEST-101"
         self.sub.mkdir(parents=True)
-        self.p._mteam_store.record_pushed("123", "TEST-101", status="done")
+        self.p._mteam_store.record_pushed("122", "TEST-101", status="done")
 
     def batch(self, rows, free=118, dry=True):
         with patch("shutil.disk_usage", return_value=NS(free=free*guard.GIB)), \
                 patch("javorganizer.MTeamClient.search_adult", return_value=(rows, 1)), \
-                patch("javorganizer.MTeamClient.fetch_torrent_bytes", return_value=b"test"), \
+                patch("javorganizer.MTeamClient.fetch_torrent_bytes", return_value=b"d4:infod6:pieces20:01234567890123456789ee"), \
                 patch("time.sleep"):
             return self.p.run_mteam_batch(dry_run=dry)
 
-    def test_preview_ignores_old_done_but_does_not_write(self):
+    def test_preview_accepts_different_torrent_but_does_not_write(self):
         before = self.p._mteam_store.db_path.read_bytes()
         result = self.batch([self.row, self.row])
         self.assertEqual(result["upgrade"], 1)
@@ -49,6 +49,44 @@ class UpgradeTest(TestCase):
         self.assertEqual(result["skipped"]["dup"], 1)
         self.assertEqual(self.p._mteam_store.db_path.read_bytes(), before)
         self.qb.add_torrent.assert_not_called()
+
+    def test_completed_torrent_never_resubmitted(self):
+        same = dict(self.row, id="122")
+        for dry in (True, False):
+            self.assertEqual(self.batch([same], dry=dry)["skipped"]["dup"], 1)
+        self.qb.add_torrent.assert_not_called()
+
+    def test_torrent_hash_matches_original_encoded_info(self):
+        import hashlib
+        info = b"d6:pieces20:01234567890123456789e"
+        expected = {hashlib.sha1(info).hexdigest()}
+        self.assertEqual(torrent_hashes(b"d8:announce3:url4:info"+info+b"e"), expected)
+        self.assertEqual(torrent_hashes(b"d4:info"+info+b"e"), expected)
+        v2 = b"d12:meta versioni2ee"
+        full = hashlib.sha256(v2).hexdigest()
+        self.assertEqual(torrent_hashes(b"d4:info"+v2+b"e"), {full,full[:40]})
+        for bad in (b"", b"de", b"d4:info", b"d4:infode4:infodee", b"d4:infod6:pieces50:abee"):
+            self.assertFalse(torrent_hashes(bad))
+
+    def test_different_torrent_id_same_payload_blocked(self):
+        h, = torrent_hashes(b"d4:infod6:pieces20:01234567890123456789ee")
+        store = self.p._mteam_store
+        store.enqueue_cleanup("TEST-101", str(self.root/"old.mp4"), 5, h, "qb")
+        store.mark_cleanup(store.list_pending_cleanups()[0]["id"], "deleted")
+        self.assertEqual(self.batch([self.row],dry=False)["skipped"]["dup"], 1)
+        self.qb.add_torrent.assert_not_called()
+        self.assertFalse(upgrades.ledger(store))
+
+    def test_duplicate_stopped_before_staging(self):
+        h = "a"*40
+        store = self.p._mteam_store
+        store.enqueue_cleanup("TEST-101", str(self.root/"first.mp4"), 5, h, "qb")
+        store.mark_cleanup(store.list_pending_cleanups()[0]["id"], "deleted")
+        self.qb.get_torrents.return_value = ([NS(hash=h, tags="JO-Upgrade-121",state="stoppedUP")],False)
+        row = dict(phase="submitted", downloader="qb", number="TEST-101",tid="121")
+        self.assertIsNone(upgrades.mteam_video(self.p, row))
+        self.assertEqual(row["phase"], "duplicate")
+        self.qb.delete_torrents.assert_not_called()
 
     def test_reservation_and_per_torrent_debit(self):
         self.qb.get_torrents.return_value = ([NS(name="other", hash="b"*40, progress=.4,
@@ -223,6 +261,132 @@ class UpgradeTest(TestCase):
         p._post_process_item = post
         p._add_history("本地整理", "TEST-101", "", "old", str(self.sub/src.name), [], "", "成功", "", "local")
         return src
+
+    def test_cleanup_local_verified_only(self):
+        p = self.p
+        p._config["replace_delete_verified"] = True
+        src = self.local_example()
+        with patch.object(upgrades,"aligned"):
+            result = p._direct_transfer_local_file(src)
+        with patch.object(upgrades,"emby",return_value=False):
+            p.run_ltx()
+        self.assertTrue((self.sub/src.name).exists())
+        with patch.object(upgrades,"emby",return_value=True):
+            p.run_ltx()
+        row = upgrades.ledger(p._mteam_store)["TEST-101"]
+        self.assertEqual(row["phase"],"done",row.get("reason"))
+        self.assertTrue(row["removed"])
+        self.assertFalse(self.sub.exists())
+        self.assertFalse(any(self.sub.parent.glob(".*rollback*")))
+        self.assertTrue(src.exists())
+        self.assertEqual(Path(result["dest"]).read_bytes(),b"new")
+
+    def test_cleanup_rejects_unexpected_files(self):
+        p = self.p
+        p._config["replace_delete_verified"] = True
+        src = self.local_example()
+        unknown = self.sub/"personal.txt"
+        unknown.write_text("keep")
+        with patch.object(upgrades,"aligned"),patch.object(upgrades,"emby",return_value=True):
+            p._direct_transfer_local_file(src)
+            p.run_ltx()
+        self.assertEqual(upgrades.ledger(p._mteam_store)["TEST-101"]["phase"],"review")
+        self.assertEqual(unknown.read_text(),"keep")
+        self.assertTrue((self.sub/src.name).exists())
+
+    def test_cleanup_rejects_nested_symlink(self):
+        from javorganizer import replacement_files as rf
+        extra = self.sub/"extrafanart"
+        extra.mkdir()
+        victim = self.root/"unrelated"
+        victim.write_text("keep")
+        (extra/"fanart1.jpg").symlink_to(victim)
+        with self.assertRaises(upgrades.Review):
+            rf.local_files(self.sub,Path("TEST-101.mp4"),True)
+        self.assertEqual(victim.read_text(),"keep")
+
+    def test_reuse_images_and_refresh_changed_nfo(self):
+        from PIL import Image
+        from javorganizer import replacement_files as rf
+        from javorganizer.models import JavMetadata
+        from javorganizer.nfo import write_nfo
+        stem = "TEST-101-LTX"
+        parsed = upgrades.parse_file(stem+".mp4")
+        meta = JavMetadata(number=parsed.number,title="Old",source="jav321")
+        write_nfo(self.sub,stem,meta,parsed)
+        for ext in rf.ART:
+            Image.new("RGB",(120,120)).save(self.sub/(stem+ext))
+        work = self.root/"tmp"
+        work.mkdir()
+        files, old = rf.reuse(self.sub,work,stem,parsed,parsed.watermark_badges,self.p)
+        self.assertEqual(len(files),3)
+        self.assertEqual(rf.nfo_file(old,work,stem,meta,parsed).read_bytes(),old.read_bytes())
+        meta.title = "New"
+        self.assertIn("New",rf.nfo_file(old,work,stem,meta,parsed).read_text())
+        parsed.has_chinese_sub = True
+        images, _ = rf.reuse(self.sub,work,stem,parsed,parsed.watermark_badges,self.p)
+        self.assertEqual(set(images),{stem+"-fanart.jpg"})
+
+    def test_same_path_switch_waits_for_emby_and_retains_matching_images(self):
+        p = self.p
+        p._config.update(replace_delete_verified=True, qb_auto_delete_enabled=False)
+        p._refresh_emby=Mock()
+        p._ensure_cloud_folder=Mock(return_value=True)
+        source = self.root/"src.mp4"
+        source.write_bytes(b"new")
+        old = self.sub
+        stage = old.parent/"TEST-101-JO123"
+        stage.mkdir()
+        name="TEST-101.mp4"
+        target=stage/name
+        old_video=NS(name=name, type="file",size=9,fileid="11",pickcode="old")
+        new_video=NS(name=name, type="file",size=3,fileid="22",pickcode="new")
+        old_dir=NS(fileid="1",type="dir")
+        new_dir=NS(fileid="2",type="dir")
+        folders={old:old_dir,stage:new_dir}
+        objects={old/name:old_video,stage/name:new_video}
+        assets=[]
+        for folder, pc in [(old,"old"),(stage,"new")]:
+            (folder/"TEST-101.strm").write_text("?pc="+pc)
+            for ext in [".nfo","-thumb.jpg","-poster.jpg"]:
+                (folder/("TEST-101"+ext)).write_text("keep")
+        for i,ext in enumerate([".nfo","-thumb.jpg","-poster.jpg"]):
+            assets.append(NS(name="TEST-101"+ext, type="file",size=4,fileid=str(i+33)))
+        inode=(old/"TEST-101-poster.jpg").stat().st_ino
+        op,chain=Mock(),Mock()
+        op.get_item_strict.side_effect=lambda path: folders.get(path) or objects.get(path)
+        chain.list_files.side_effect=lambda f,recursion: [old_video if f==old_dir else new_video]+assets
+        def move(folder,parent,leaf):
+            folders[parent/leaf]=folders.pop(old)
+            objects[parent/leaf/name]=objects.pop(old/name)
+            return True
+        def rename(folder,leaf):
+            folders[old]=folders.pop(stage)
+            objects[old/name]=objects.pop(stage/name)
+            return True
+        def delete(folder):
+            self.assertEqual(folder,old_dir)
+            folders.pop(upgrades.ARCHIVE/"123"/"0"/old.name)
+            return True
+        op.move.side_effect=move
+        op.rename.side_effect=rename
+        op.delete.side_effect=delete
+        proof=upgrades.snapshot(chain,op,old,"TEST-101")[1]
+        row=dict(phase="verify",remove_old=True,storage="u115",number="TEST-101",old=[str(old)],
+                 source=str(source),stat=p._source_stat(source),target=str(target),destination=str(stage.parent),
+                 tid="123",code="new",fileid="22",size=3,proofs={str(old):proof},badges=[],subs=[],digests={})
+        with patch.object(upgrades,"emby",side_effect=[True,False,True]):
+            self.assertFalse(upgrades.finish(p,chain,op,row,source))
+            self.assertEqual(row["phase"],"switching")
+            self.assertEqual((old/"TEST-101.strm").read_text(),"?pc=new")
+            self.assertEqual(inode,(old/"TEST-101-poster.jpg").stat().st_ino)
+            self.assertFalse(upgrades.finish(p,chain,op,row,source))
+            op.delete.assert_not_called()
+            self.assertTrue(upgrades.finish(p,chain,op,row,source))
+        self.assertFalse(stage.exists())
+        self.assertTrue((old/"TEST-101.strm").exists())
+        op.delete.assert_called_once_with(old_dir)
+        self.assertEqual(row["target"],str(old/name))
 
     def test_local_no_mteam_archive_and_repeated_source(self):
         p = self.p

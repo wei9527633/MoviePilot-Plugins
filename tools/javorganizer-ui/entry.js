@@ -103,7 +103,7 @@ function create(Vue) {
       const chosen=ref([]), modal=ref(null), number=ref(''), loading=ref(false), error=ref(''), submitting=ref(false)
       const previewing=ref(false), plan=ref(null)
       const reasons={not_free:'非免费',no_number:'无番号',seeders:'做种不足',size:'超体积',no_sub:'无中字',dup:'重复或下载中',space:'预留空间不足',review:'版本需复核',handled:'已有升级记录'}
-      const phases={submitted:'等待下载',staging:'准备新版',verify:'等待核验',archiving:'归档旧版',done:'已完成',review:'需复核'}
+      const phases={submitted:'已提交，等待下载或整理',duplicate:'已跳过重复种子',switching:'复核原播放路径',staging:'准备新版',verify:'等待核验',archiving:'处理旧版',done:'已完成',review:'需复核'}
       async function previewLtx(){
         if(previewing.value)return
         previewing.value=true

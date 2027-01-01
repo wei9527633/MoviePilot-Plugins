@@ -38,7 +38,7 @@ except Exception:  # pragma: no cover
 
     NotificationType = None  # type: ignore
 
-from . import upload_limit, recovery, pipeline
+from . import upload_limit, recovery, pipeline, replacement_files
 from . import console, maintenance, guard, upgrades, issue_ops
 from .artwork import (
     WATERMARK_FONTS,
@@ -61,7 +61,7 @@ from .cloud115 import (
 )
 from .dict_pack import DEFAULT_DICT_PACK_BASE_URL, TranslationDictPack
 from .models import ActorInfo, JavMetadata, ParsedFile, SubtitleResult
-from .mteam import MTeamClient, MTeamRateLimitError, MTeamStore, detect_mteam_features, is_torrent_free
+from .mteam import MTeamClient, MTeamRateLimitError, MTeamStore, detect_mteam_features, is_torrent_free, torrent_hashes
 from .nfo import write_nfo
 from .parser import apply_forced_feature_tag, is_video_file, parse_file
 from .router import (
@@ -108,7 +108,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "番号刮削助手"
     plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer-v2.png"
-    plugin_version = "2.4.7"
+    plugin_version = "2.4.8"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -2452,6 +2452,7 @@ class JavOrganizer(_PluginBase):
         pre_sub_res: Optional[SubtitleResult] = None,
         sub_searched: bool = False,
         prepared=None,
+        reuse_folder=None,
     ) -> str:
         is_local = target_item.storage == "local"
         storagechain = None if is_local else StorageChain()
@@ -2657,6 +2658,8 @@ class JavOrganizer(_PluginBase):
                 )
             else:
                 # 3. Artwork + Watermark
+                reuse, prior_nfo = replacement_files.reuse(reuse_folder, tmp / "existing", stem, parsed, badges, self)
+                have_art = all(stem + ext in reuse for ext in replacement_files.ART)
                 art_files = (
                     generate_artwork_files(
                         out_dir=tmp,
@@ -2676,12 +2679,15 @@ class JavOrganizer(_PluginBase):
                         download_extrafanart=bool(self._config.get("extrafanart_enabled", False)),
                         extrafanart_max=int(self._config.get("extrafanart_max", 6) or 6),
                     )
-                    if refresh_artwork
+                    if refresh_artwork and not have_art
                     else {}
                 )
+                art_files = {p.name:p for p in art_files.values()}
+                art_files.update(reuse)
 
                 # 4. NFO
-                nfo_path = write_nfo(tmp, stem=stem, meta=meta, parsed=parsed)
+                nfo_path = (replacement_files.nfo_file(prior_nfo, tmp, stem, meta, parsed)
+                            if prior_nfo else write_nfo(tmp, stem=stem, meta=meta, parsed=parsed))
 
                 # Collect all files to upload or copy locally
                 generated_files.append(nfo_path)
@@ -2774,7 +2780,7 @@ class JavOrganizer(_PluginBase):
                         else:
                             self._update_pending_115_upload(target_folder, add=False)
 
-                if entry_type == "qB整理" and (not target_diritem or upload_failed_files):
+                if entry_type in ("qB整理", "验证替换") and (not target_diritem or upload_failed_files):
                     raise recovery.Pending("115 附件上传未完成")
 
                 # 6. Local /媒体库 mirror write (for OneSTRM where download_other_files=no)
@@ -3835,6 +3841,7 @@ class JavOrganizer(_PluginBase):
             ledger = upgrades.ledger(self._mteam_store)
             with sqlite3.connect(self._mteam_store.db_path) as conn:
                 current = {k[6:] for k, in conn.execute("SELECT key FROM mteam_state WHERE key LIKE 'mt240:%'")}
+            seen_hashes = self._mteam_store.seen_hashes().union(*previous.values())
             examples = []
             seen_batch: set[str] = set()
             items_out: List[Dict[str, Any]] = []
@@ -3931,7 +3938,8 @@ class JavOrganizer(_PluginBase):
                     old = library.get(num, [])
                     upgrade = bool(old)
                     reason = ""
-                    if not tid or num in seen_batch or num in qb_numbers:
+                    advertised = {str(item[k]).lower() for k in ("infoHash", "info_hash", "hash") if item.get(k)}
+                    if not tid or num in seen_batch or num in qb_numbers or advertised & seen_hashes:
                         reason = "dup"
                     elif num in ledger or num in current:
                         reason = "handled"
@@ -3981,6 +3989,13 @@ class JavOrganizer(_PluginBase):
                         logger.warn(f"[JavOrganizer] 获取馒头种子文件失败: {num} (id={tid})")
                         continue
 
+                    identities = torrent_hashes(torrent_bytes)
+                    if not identities:
+                        skipped["review"] += 1
+                        continue
+                    if identities & seen_hashes or self._mteam_store.pending(tid, num):
+                        skipped["dup"] += 1
+                        continue
                     target_name, target_qb = min(
                         qb_services,
                         key=lambda pair: (active_per_qb.get(pair[0], 0), total_per_qb.get(pair[0], 0)),
@@ -4012,6 +4027,9 @@ class JavOrganizer(_PluginBase):
                         tag=tags,
                     )
                     if ok:
+                        seen_hashes.update(identities)
+                        for identity in identities:
+                            self._mteam_store.set_state("infohash:" + identity, tid)
                         reserved += size_bytes
                         if not upgrade and feat["is_ltx"]:
                             self._mteam_store.set_state("mt240:" + num, tid)
@@ -4021,7 +4039,7 @@ class JavOrganizer(_PluginBase):
                         # Only independently acknowledged new hashes may own a cleanup.
                         if isinstance(added, (list, tuple)) and len(added) == 1 and target_name in previous:
                             tid_hash = str(added[0]).lower()
-                            if re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", tid_hash) and tid_hash not in previous[target_name]:
+                            if tid_hash in identities and tid_hash not in previous[target_name]:
                                 self._mteam_store.set_state(f"owner:{target_name}:{tid_hash}", num)
                         self._mteam_store.record_pushed(
                             torrent_id=tid,
@@ -8628,7 +8646,7 @@ class JavOrganizer(_PluginBase):
                         {"title": "同大小移入指定目录(未填则跳过)，不同大小保留 Emby 多版本", "value": "rename_diff_size"},
                         {"title": "总是重命名保留 Emby 多版本 ( - 画质/版本2)", "value": "rename"},
                         {"title": "跳过入库并将源文件移至指定目录", "value": "move_dup"},
-                        {"title": "同番号验证后替换（跨目录，旧版可回退）", "value": "verified_replace"},
+                        {"title": "同番号验证后替换（支持跨目录）", "value": "verified_replace"},
                         {"title": "本地同名直接覆盖，115 自动转存冲突转人工复核", "value": "overwrite"},
                     ],
                     hint="适用于 qB、本地和 115 自动整理。验证替换按目录匹配同番号，手动重刮另设。",
@@ -8644,6 +8662,8 @@ class JavOrganizer(_PluginBase):
                     persistentHint=True,
                 ),
             ),
+            _row(_switch("replace_delete_verified", "验证通过后删除旧片和旧镜像", md=12,
+                         tip="仅适用于同番号验证后替换。开启后不保留回退副本，本地旧片将直接删除。")),
             _row(_field("VTextarea", "dest_replace_dirs", "自定义替换目录", md=12, rows=4,
                         hint="仅同番号验证后替换生效。旧目录 => 新版目录，每行一组，首条优先。", persistentHint=True)),
             {"component": "VDivider", "props": {"class": "my-3"}},
@@ -10073,6 +10093,7 @@ class JavOrganizer(_PluginBase):
             "batch_offline_cooldown": 60,
             "batch_offline_action": "none",
             "mteam_enabled": False,
+            "replace_delete_verified": False,
             "dest_replace_dirs": (getattr(self, "_config", None) or {}).get("mteam_ltx_dirs", upgrades.DEFAULT),
             "mteam_run_once": False,
             "mteam_keyword": "LTX",

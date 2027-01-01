@@ -1,6 +1,7 @@
 """M-Team adult LTX batch searcher, SQLite push/feature store, and qB cleanup queue."""
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
 import time
@@ -74,6 +75,63 @@ def detect_mteam_features(item: Dict[str, Any]) -> Dict[str, bool]:
         "is_cracked": is_cracked,
         "has_chinese_sub": has_chinese_sub,
     }
+
+
+def torrent_hashes(data: bytes):
+    """Hash the exact bencoded info dictionary, never the private tracker envelope."""
+    if not isinstance(data, bytes) or not data.startswith(b"d") or len(data) > 64 * 1024**2:
+        return set()
+
+    def string(i):
+        sep = data.index(b":", i, i+11)
+        size = data[i:sep]
+        if not size.isdigit():
+            raise ValueError
+        end = sep + 1 + int(size)
+        if end > len(data):
+            raise ValueError
+        return end, data[sep+1:min(sep+33, end)]
+
+    info, fields = [], set()
+
+    def scan(i, depth, root=False, inside=False):
+        if depth > 64:
+            raise ValueError
+        token = data[i:i+1]
+        if token == b"i":
+            stop = data.index(b"e", i+1, i+32)
+            int(data[i+1:stop])
+            return stop+1
+        if token not in (b"d", b"l"):
+            return string(i)[0]
+        i += 1
+        while data[i:i+1] != b"e":
+            key = None
+            if token == b"d":
+                i, key = string(i)
+                if inside:
+                    fields.add(key)
+            record = root and key == b"info"
+            start = i
+            i = scan(i, depth+1, inside=record)
+            if record:
+                if data[start:start+1] != b"d":
+                    raise ValueError
+                info.append(memoryview(data)[start:i])
+        return i+1
+
+    try:
+        if scan(0, 0, root=True) != len(data) or len(info) != 1:
+            return set()
+    except (ValueError, IndexError):
+        return set()
+    hashes = set()
+    if b"pieces" in fields:
+        hashes.add(hashlib.sha1(info[0]).hexdigest())
+    if b"meta version" in fields:
+        v2 = hashlib.sha256(info[0]).hexdigest()
+        hashes.update((v2, v2[:40]))
+    return hashes
 
 
 class MTeamStore:
@@ -181,9 +239,21 @@ class MTeamStore:
     def pending(self, torrent_id, number):
         with sqlite3.connect(self.db_path) as conn:
             return bool(conn.execute(
-                "SELECT 1 FROM mteam_pushed WHERE (torrent_id=? AND number<>?) OR "
+                "SELECT 1 FROM mteam_pushed WHERE torrent_id=? OR "
                 "(number=? AND status='pushed') LIMIT 1",
-                (torrent_id, number, number)).fetchone())
+                (str(torrent_id), number.upper())).fetchone())
+
+    def seen_hashes(self):
+        with sqlite3.connect(self.db_path) as conn:
+            return {str(h).lower() for h, in conn.execute(
+                "SELECT torrent_hash FROM qb_cleanup_queue WHERE torrent_hash<>'' "
+                "UNION SELECT substr(key,10) FROM mteam_state WHERE key LIKE 'infohash:%'")}
+
+    def previously_ingested(self, torrent_hash):
+        with sqlite3.connect(self.db_path) as conn:
+            return bool(conn.execute(
+                "SELECT 1 FROM qb_cleanup_queue WHERE torrent_hash=? COLLATE NOCASE "
+                "AND status IN ('deleted','pending') LIMIT 1", (torrent_hash,)).fetchone())
 
     def is_already_pushed(self, torrent_id: str, number: str) -> bool:
         with sqlite3.connect(self.db_path) as conn:

@@ -1253,7 +1253,7 @@ return function render(_ctx, _cache) {
       const chosen=ref([]), modal=ref(null), number=ref(''), loading=ref(false), error=ref(''), submitting=ref(false)
       const previewing=ref(false), plan=ref(null)
       const reasons={not_free:'非免费',no_number:'无番号',seeders:'做种不足',size:'超体积',no_sub:'无中字',dup:'重复或下载中',space:'预留空间不足',review:'版本需复核',handled:'已有升级记录'}
-      const phases={submitted:'等待下载',staging:'准备新版',verify:'等待核验',archiving:'归档旧版',done:'已完成',review:'需复核'}
+      const phases={submitted:'已提交，等待下载或整理',duplicate:'已跳过重复种子',switching:'复核原播放路径',staging:'准备新版',verify:'等待核验',archiving:'处理旧版',done:'已完成',review:'需复核'}
       async function previewLtx(){
         if(previewing.value)return
         previewing.value=true
@@ -1470,7 +1470,7 @@ return function render(_ctx, _cache) {
   ]
   const names={base:'常规',naming:'输出命名',ingest:'入库管理',scrape_ai:'刮削与翻译',artwork_sub:'封面与字幕',mteam:'馒头与删种',offline:'115 批量离线',external:'外部联动',tools:'手动工具'}
   const basic={
-    base:['enabled','target_115_root','dest_on_exists','dest_replace_dirs','preserve_suffix','mirror_local_media','use_mp_proxy'],
+    base:['enabled','target_115_root','dest_on_exists','dest_replace_dirs','replace_delete_verified','preserve_suffix','mirror_local_media','use_mp_proxy'],
     ingest:['target_storage','cloud115_same_account','qb_downloaders','watch_local_dirs','local_transfer_mode','local_watch_enabled','cloud115_watch_dirs','cloud115_enabled','cloud115_mode','cloud115_clean_empty'],
     scrape_ai:['ai_provider','sakura_worker','ai_model','ai_api_key','ai_base_url','plot_translate_mode','dict_pack_enabled'],
     mteam:['mteam_enabled','mteam_min_free_gb','mteam_keyword','mteam_interval','mteam_batch_limit','mteam_only_free','qb_limit_115_upload','qb_auto_delete_enabled','qb_auto_delete_delay'],
@@ -1919,11 +1919,12 @@ return function render(_ctx, _cache) {
           attr.modelValue=model[key]
           attr['onUpdate:modelValue']=v=>{model[key]=v}
         }
+        if(key==='replace_delete_verified'&&model.dest_on_exists!=='verified_replace')return null
         if(key==='dest_replace_dirs'){
           if(model.dest_on_exists!=='verified_replace')return highlight.value===key?h('p',{class:'jo-highlight'},'先在「自动整理目标已存在处理」中选择「同番号验证后替换」'):null
           return h('div',{class:['jo-map',attr.class]},[
             h('b','自定义替换目录'),
-            h('p','适用于所有自动来源，仅替换下列目录中的同番号影片。按首条匹配决定去向。填写完整路径或相对破解分区上级的目录名。需通过字幕、附件与 Emby 播放来源核验，旧版归档可回退。'),
+            h('p','适用于所有自动来源，仅替换下列目录中的同番号影片。按首条匹配决定去向。填写完整路径或相对破解分区上级的目录名。需通过字幕、附件与 Emby 播放来源核验，按下方清理开关删除或归档旧版。'),
             ...mappings.value.map((pair,i)=>h('div',{class:'jo-pair',key:i},[
               ...['旧目录','新版入库目录'].map((label,j)=>h(resolveComponent('VTextField'),{
                 label, density:'compact', variant:'outlined', hideDetails:true, modelValue:pair[j]||'',
@@ -1970,7 +1971,8 @@ return function render(_ctx, _cache) {
         if(model.batch_offline_upload_b64)runs.push('上传离线文件 '+model.batch_offline_upload_name)
         if(model.batch_offline_action && model.batch_offline_action!=='none')runs.push('115 离线队列 · '+({start:'启动',import:'导入',pause:'暂停',reset:'重置'}[model.batch_offline_action]||model.batch_offline_action))
         if(model.quota_resume&&!p.initialConfig.quota_resume)runs.push('允许自动续传之前暂停的额度任务')
-        if(model.dest_on_exists==='verified_replace'&&p.initialConfig.dest_on_exists!=='verified_replace')runs.push('允许所有自动整理来源按目录规则替换同番号影片，核验通过后归档旧片')
+        if(model.dest_on_exists==='verified_replace'&&p.initialConfig.dest_on_exists!=='verified_replace')runs.push('允许所有自动整理来源按目录规则替换同番号影片')
+        if(model.dest_on_exists==='verified_replace'&&model.replace_delete_verified&&(!p.initialConfig.replace_delete_verified||p.initialConfig.dest_on_exists!=='verified_replace'))runs.push('播放来源和附件核验通过后删除旧片与旧镜像，本地旧片不可恢复')
         return runs
       })
       function save(){
