@@ -601,11 +601,16 @@ def mteam_video(plugin, row):
 
 
 def process(plugin, cloud_lock, post_lock):
+    from . import pipeline
     store = plugin._mteam_store
     checked = 0
     for num, row in reversed(list(ledger(store).items())):
         if row["phase"] not in ("submitted", "verify"):
             continue
+        if row["phase"] == "submitted":
+            ahead = getattr(plugin, "_lookahead", None)
+            if pipeline.lane.defer_stage(ahead and ahead.status()["state"] != "idle"):
+                continue
         if checked >= 5 or not enabled(plugin):
             return
         try:
@@ -627,6 +632,9 @@ def process(plugin, cloud_lock, post_lock):
             with post_lock, cloud_lock:
                 chain, op = storage(plugin, row)
                 if row["phase"] == "submitted":
+                    if pipeline.lane.defer_stage(False):
+                        continue
+                    pipeline.lane.staged()
                     stage(plugin, chain, op, row, video, rules(plugin))
                     break
                 if finish(plugin, chain, op, row, video):

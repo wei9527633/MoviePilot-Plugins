@@ -429,9 +429,20 @@ return function render(_ctx, _cache) {
                   role: "status"
                 }, _toDisplayString(_ctx.notice), 1 /* TEXT */))
               : _createCommentVNode("v-if", true),
-            (_ctx.data.manual.running || _ctx.data.retranslate.running)
+            (_ctx.data.subtitle_prefetch && (_ctx.data.subtitle_prefetch.hits || _ctx.data.subtitle_prefetch.state!=='idle'))
               ? (_openBlock(), _createElementBlock("div", {
                   key: 3,
+                  class: "jo-note"
+                }, [
+                  (_ctx.data.subtitle_prefetch.state!=='idle')
+                    ? (_openBlock(), _createElementBlock("span", { key: 0 }, _toDisplayString(_ctx.data.subtitle_prefetch.state==='ready'?'下一部字幕已就绪':'正在提前匹配下一部字幕') + " · ", 1 /* TEXT */))
+                    : _createCommentVNode("v-if", true),
+                  _createTextVNode("本次运行已复用 " + _toDisplayString(_ctx.data.subtitle_prefetch.hits) + " 部字幕 ", 1 /* TEXT */)
+                ]))
+              : _createCommentVNode("v-if", true),
+            (_ctx.data.manual.running || _ctx.data.retranslate.running)
+              ? (_openBlock(), _createElementBlock("div", {
+                  key: 4,
                   class: "jo-note jo-work"
                 }, [
                   (_ctx.data.manual.running)
@@ -456,7 +467,7 @@ return function render(_ctx, _cache) {
               : _createCommentVNode("v-if", true),
             (_ctx.busy || _ctx.tasks.error || _ctx.tasks.message)
               ? (_openBlock(), _createElementBlock("p", {
-                  key: 4,
+                  key: 5,
                   role: "status",
                   class: "jo-note"
                 }, _toDisplayString(_ctx.busy?'任务执行中，完成后自动更新':_ctx.tasks.error||_ctx.tasks.message), 1 /* TEXT */))
@@ -1345,7 +1356,7 @@ return function render(_ctx, _cache) {
             notice.value=info.offline.queue_id===data.value.offline.queue_id?'任务已停止，归档失败，请重新取消':'已取消离线任务，队列和断点已备份'
           data.value=info;error.value='';updated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})
           if(full||finished||(section.value==='issues'&&rows.value.some(r=>r.inflight)&&!chosen.value.length&&!modal.value))await loadRows()
-          if(!closed&&token===request&&(info.busy||rows.value.some(r=>r.inflight)||info.manual?.running||info.offline.cancelling||info.offline.running||info.retranslate?.running))
+          if(!closed&&token===request&&(info.busy||(info.subtitle_prefetch && info.subtitle_prefetch.state!=='idle')||rows.value.some(r=>r.inflight)||info.manual?.running||info.offline.cancelling||info.offline.running||info.retranslate?.running))
             timer=setTimeout(()=>refresh(false),(info.busy||info.offline.cancelling)?1500:8000)
         } catch {error.value='读取插件状态失败，请刷新重试'}
       }

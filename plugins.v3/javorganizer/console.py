@@ -27,6 +27,7 @@ def overview(plugin, busy):
     state["stats"] = plugin._get_history_summary()
     state["enabled"] = plugin._enabled
     state["version"] = plugin.plugin_version
+    state["subtitle_prefetch"] = plugin._lookahead.status()
     state["pending"] = len(plugin._get_pending_115_uploads())
     state["busy"] = busy
     state["offline"] = plugin._batch_offline.get_status()

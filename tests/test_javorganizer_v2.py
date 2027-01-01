@@ -341,6 +341,163 @@ class TestOrganizerV2(unittest.TestCase):
         chain.upload_file.assert_not_called()
         self.assertFalse(self.p._mteam_store.list_pending_cleanups())
 
+    def ahead_fixture(self):
+        from javorganizer.models import SubtitleResult
+        src, item, chain, entries = self.cloud_retry()
+        p = self.p
+        p._config["sub_enabled"] = True
+        p._scraper.scrape = MagicMock(return_value=p._scraper.get_cached.return_value)
+        p._sub_finder = MagicMock(local_sub_dir="")
+        def match(**kw):
+            if kw["source_video"] != src or kw["cid_provider"] is not None:
+                raise AssertionError("wrong source")
+            candidate = kw["out_dir"] / "test.chs.srt"
+            candidate.write_text("prepared")
+            return SubtitleResult(str(candidate), source="test", synced=True)
+        p._sub_finder.find_and_prepare.side_effect = match
+        return src, item, chain
+
+    def test_lookahead_local_and_single_use(self):
+        src, item, chain = self.ahead_fixture()
+        a = self.p._lookahead
+        self.assertTrue(a.start(self.p, src))
+        job = a.take(self.p, src, parse_file(src))
+        self.assertIsNotNone(job)
+        self.assertIsNone(a.take(self.p, src, parse_file(src)))
+        self.assertFalse(self.p._sub_finder.find_and_prepare.call_args.kwargs["out_dir"].exists())
+        result = a.materialize(self.p, job, src, parse_file(src), self.library, "renamed")
+        self.assertTrue(result.synced)
+        self.assertEqual(Path(result.local_path).name, "renamed.chs.srt")
+        self.assertEqual(Path(result.local_path).read_text(), "prepared")
+        self.assertEqual(a.status(), {"state":"idle", "hits":1})
+        chain.upload_file.assert_not_called()
+        self.qb.delete_torrents.assert_not_called()
+        self.assertFalse(self.p._mteam_store.list_pending_cleanups())
+
+    def test_lookahead_overlaps_without_acquiring_cloud_or_post_locks(self):
+        import threading
+        from javorganizer import _U115_LOCK, _POST_LOCK
+        src, item, chain = self.ahead_fixture()
+        a = self.p._lookahead
+        entered, release = threading.Event(), threading.Event()
+        match = self.p._sub_finder.find_and_prepare.side_effect
+        def block(**kw):
+            entered.set()
+            release.wait(3)
+            return match(**kw)
+        self.p._sub_finder.find_and_prepare.side_effect = block
+        with _POST_LOCK, _U115_LOCK:
+            try:
+                self.assertTrue(a.start(self.p, src))
+                self.assertTrue(entered.wait(2))
+                self.assertTrue(a.start(self.p, src))
+                self.assertEqual(a.status()["state"], "running")
+                self.assertFalse(a.start(self.p, self.watch / "TEST-102.mp4"))
+            finally:
+                release.set()
+        self.assertIsNotNone(a.take(self.p, src, parse_file(src)))
+        self.p._sub_finder.find_and_prepare.assert_called_once()
+        chain.upload_file.assert_not_called()
+
+    def test_lookahead_rechecks_source_and_sidecars(self):
+        src, item, chain = self.ahead_fixture()
+        a = self.p._lookahead
+        for modified in (src.with_suffix(".chs.srt"), src):
+            self.assertTrue(a.start(self.p, src))
+            job = a.take(self.p, src, parse_file(src))
+            self.assertIsNotNone(job)
+            modified.write_text("new!")
+            self.assertIsNone(a.materialize(self.p, job, src, parse_file(src), self.library, "test"))
+        self.assertEqual(a.status()["hits"], 0)
+
+    def test_lookahead_excludes_unowned_and_partial_downloads(self):
+        src, item, chain = self.ahead_fixture()
+        a = self.p._lookahead
+        for progress, owner in [(0.6, "TEST-101"), (1, ""), (1,"TEST-102")]:
+            self.p._mteam_store.set_state("owner:qb:"+self.h, owner)
+            self.t.progress = progress
+            self.assertTrue(a.start(self.p, src))
+            self.assertIsNone(a.take(self.p, src, parse_file(src)))
+        self.p._sub_finder.find_and_prepare.assert_not_called()
+        self.p._scraper.scrape.assert_not_called()
+
+    def test_lookahead_failure_and_disabled_fallback(self):
+        src, item, chain = self.ahead_fixture()
+        a = self.p._lookahead
+        self.p._config["sub_enabled"] = False
+        self.assertFalse(a.start(self.p, src))
+        self.p._config["sub_enabled"] = True
+        self.p._sub_finder.find_and_prepare.side_effect = TimeoutError()
+        self.assertTrue(a.start(self.p, src))
+        self.assertIsNone(a.take(self.p, src, parse_file(src)))
+        self.assertEqual(a.status()["state"], "idle")
+        self.assertFalse(self.p._mteam_store.list_pending_cleanups())
+
+    def test_lookahead_drops_stale_or_changed_ownership(self):
+        src, item, chain = self.ahead_fixture()
+        a = self.p._lookahead
+        self.assertTrue(a.start(self.p, src))
+        self.assertTrue(a.job["done"].wait(3))
+        self.qb.get_torrents.return_value = ([], False)
+        self.assertIsNone(a.take(self.p, src, parse_file(src)))
+        self.qb.get_torrents.return_value = ([self.t], False)
+        self.assertTrue(a.start(self.p, src))
+        self.assertTrue(a.job["done"].wait(3))
+        with patch("time.monotonic", return_value=time.monotonic()+1300):
+            self.assertIsNone(a.take(self.p, src, parse_file(src)))
+            self.assertEqual(a.status()["state"], "idle")
+
+    def test_post_process_reuses_subtitle_with_target_name(self):
+        src, item, chain = self.ahead_fixture()
+        a = self.p._lookahead
+        a.start(self.p, src)
+        job = a.take(self.p, src, parse_file(src))
+        folder = str(Path(item.path).parent)
+        self.p._config.update(qb_auto_delete_enabled=False, cloud115_upload_delay=0)
+        with patch("javorganizer.StorageChain", return_value=chain), patch(
+                "javorganizer.build_target_paths", return_value=(folder, item.path, None)), patch(
+                "javorganizer.generate_artwork_files", return_value={}):
+            self.assertTrue(self.p._safe_post_process("qB整理", parse_file(src), src, item,
+                chain.get_item.return_value, prepared=job, meta=self.p._scraper.scrape.return_value))
+        self.p._sub_finder.find_and_prepare.assert_called_once()
+        self.assertIn("TEST-101-LTX.chs.srt", [c.args[-1] for c in chain.upload_file.call_args_list])
+        self.assertEqual(a.status()["hits"], 1)
+
+    def test_rescue_next_number_only_hints_never_submits(self):
+        import threading
+        first = self.watch / "TEST-101.mp4"
+        second = self.watch / "TEST-102.mp4"
+        first.write_bytes(b"data")
+        second.write_bytes(b"file")
+        signal = threading.Event()
+        with patch.object(self.p, "_direct_transfer_local_file", side_effect=lambda *a, **kw:signal.set()) as call:
+            out = self.p.api_rescue_local("TEST-101", "TEST-102")
+            self.assertTrue(signal.wait(2))
+            self.assertEqual(out["count"], 1)
+            call.assert_called_once_with(first, backlog=True, following=second)
+            self.assertNotIn(str(second), self.p._rescue_inflight)
+
+    def test_priority_lane_serial_fair_and_nonpreemptive(self):
+        from javorganizer.pipeline import Lane
+        import threading
+        lane = Lane()
+        order = []
+        def task(i):
+            with lane.turn(i > 0):
+                order.append(i)
+        threads = [threading.Thread(target=task, args=(i,)) for i in range(4)]
+        with lane.turn(False):
+            for i, thread in enumerate(threads):
+                thread.start()
+                with lane.cv:
+                    self.assertTrue(lane.cv.wait_for(lambda:len(lane.waiting) == i+1, 2))
+            self.assertEqual(order, [])
+            self.assertTrue(lane.defer_stage(False))
+        for thread in threads:
+            thread.join(2)
+        self.assertEqual(order, [1, 2, 0, 3])
+        self.assertFalse(lane.defer_stage(False))
+
     def test_retry_local_single_and_busy(self):
         from javorganizer import issue_ops
         p = self.p

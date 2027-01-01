@@ -38,7 +38,7 @@ except Exception:  # pragma: no cover
 
     NotificationType = None  # type: ignore
 
-from . import upload_limit, recovery
+from . import upload_limit, recovery, pipeline
 from . import console, maintenance, guard, upgrades, issue_ops
 from .artwork import (
     WATERMARK_FONTS,
@@ -108,7 +108,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "番号刮削助手"
     plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer-v2.png"
-    plugin_version = "2.4.6"
+    plugin_version = "2.4.7"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -137,6 +137,7 @@ class JavOrganizer(_PluginBase):
         self._ltx_lock = _RT.setdefault("ltx", threading.Lock())
         self._cleanup_lock = _RT.setdefault("qb_cleanup", threading.Lock())
         self._rescue_lock = _RT.setdefault("rescue_lock", threading.Lock())
+        self._lookahead = pipeline.Lookahead()
         self._rescue_exec_lock = _RT.setdefault("rescue_exec", threading.Lock())
         self._stranded_rescue_lock = threading.Lock()
         self._manual_rescrape_lock = threading.Lock()
@@ -2071,7 +2072,8 @@ class JavOrganizer(_PluginBase):
             done.difference_update(upgrades.library(self))
         return done
 
-    def _direct_transfer_local_file(self, local_file: Path, replacement_only=False) -> Dict[str, Any]:
+    def _direct_transfer_local_file(self, local_file: Path, replacement_only=False, *,
+                                    backlog=False, following=None) -> Dict[str, Any]:
         src_path = str(local_file)
         res_out: Dict[str, Any] = {"success": False, "reason": "unknown"}
         timer = None
@@ -2080,7 +2082,7 @@ class JavOrganizer(_PluginBase):
                 timer = threading.Timer(45 * 60, issue_ops.report_timeout, (self._watcher, local_file))
                 timer.daemon = True
                 timer.start()
-            with self._rescue_exec_lock:
+            with pipeline.lane.turn(backlog), self._rescue_exec_lock:
                 if not local_file.is_file() or not self._is_in_local_watch(src_path):
                     res_out = {"success": False, "reason": "invalid_local_file"}
                     return res_out
@@ -2091,6 +2093,15 @@ class JavOrganizer(_PluginBase):
                 if self._target_storage() in PROVIDERS and self._detect_115_risk_cooldown():
                     res_out = {"success": False, "reason": "storage_cooldown"}
                     return res_out
+                prepared = None
+                if backlog and self._target_storage() in PROVIDERS:
+                    recovery.PROGRESS[src_path] = "核对提前匹配的字幕"
+                    prepared = self._lookahead.take(self, local_file, self._enrich_parsed_from_mteam(parse_file(local_file)))
+                    if following and following != local_file:
+                        try:
+                            self._lookahead.start(self, following)
+                        except Exception as exc:
+                            logger.info(f"[JavOrganizer] 暂不提前匹配 ({type(exc).__name__})")
                 recovery.PROGRESS[src_path] = "检查原始上传记录"
                 prior = recovery.plan(self, local_file, parsed.number) if not replacement_only else None
                 if prior:
@@ -2258,7 +2269,8 @@ class JavOrganizer(_PluginBase):
                     self._reconcile_mp_transfer_history(local_file, parsed, meta, target_item, dest_dir)
                     return res_out
                 recovery.PROGRESS[src_path] = "生成并核验附件"
-                if not self._safe_post_process("qB整理", parsed, local_file, target_item, dest_dir):
+                if not self._safe_post_process("qB整理", parsed, local_file, target_item, dest_dir,
+                                               prepared=prepared, meta=meta):
                     raise recovery.Pending("视频已传，附件或同步未完成，可继续重试")
                 self._reconcile_mp_transfer_history(local_file, parsed, meta, target_item, dest_dir)
                 res_out = {"success": True, "number": parsed.number, "dest": file_abs, "storage": self._cloud_storage_name()}
@@ -2364,6 +2376,7 @@ class JavOrganizer(_PluginBase):
         target_item: FileItem,
         target_diritem: Optional[FileItem],
         raw_event_data: Optional[Dict[str, Any]] = None,
+        *, prepared=None, meta=None,
     ) -> bool:
         with _POST_LOCK:
             tracked = entry_type == "qB整理" and source_video and target_item.storage in PROVIDERS
@@ -2377,6 +2390,8 @@ class JavOrganizer(_PluginBase):
                     target_item=target_item,
                     target_diritem=target_diritem,
                     raw_event_data=raw_event_data,
+                    prepared=prepared,
+                    pre_scraped_meta=meta,
                 )
                 if not completed:
                     raise recovery.Pending("后处理未完成")
@@ -2436,6 +2451,7 @@ class JavOrganizer(_PluginBase):
         src_path_override: str = "",
         pre_sub_res: Optional[SubtitleResult] = None,
         sub_searched: bool = False,
+        prepared=None,
     ) -> str:
         is_local = target_item.storage == "local"
         storagechain = None if is_local else StorageChain()
@@ -2457,7 +2473,12 @@ class JavOrganizer(_PluginBase):
 
             sub_finder = getattr(self, "_sub_finder", None)
             # 1. Subtitles first (domestic skips online foreign/JAV sub search; reuse prefetched subtitle if ready)
-            if pre_sub_res and pre_sub_res.local_path and Path(pre_sub_res.local_path).exists():
+            if prepared and not sub_searched and not cloud_sibling_subs and self._config.get("sub_enabled", True):
+                sub_res = self._lookahead.materialize(self, prepared, source_video, parsed, tmp, stem)
+            if sub_res:
+                if sub_res.language == "chs" and self._config.get("sub_auto_badge", True):
+                    parsed.has_chinese_sub = True
+            elif pre_sub_res and pre_sub_res.local_path and Path(pre_sub_res.local_path).exists():
                 ext = pre_sub_res.ext or Path(pre_sub_res.local_path).suffix.lower() or ".srt"
                 lang = pre_sub_res.language or "chs"
                 copied_sub = tmp / f"{stem}.{lang}{ext}"
@@ -4587,9 +4608,11 @@ class JavOrganizer(_PluginBase):
             "file_path": target_item.path,
         }
 
-    def api_rescue_local(self, number: str = ""):
+    def api_rescue_local(self, number: str = "", next_number: str = ""):
         done = self._auto_skip_numbers()
         target_num = number.strip().upper()
+        following_num = next_number.strip().upper() if target_num else ""
+        following = set()
         candidates: List[Path] = []
         for wdir in self._watch_local_dirs():
             root = Path(wdir)
@@ -4601,9 +4624,11 @@ class JavOrganizer(_PluginBase):
                 p = parse_file(f)
                 if not p:
                     continue
-                if target_num and p.number.upper() != target_num:
-                    continue
                 if ".jo-ltx" in f.parts or p.number.upper() in done:
+                    continue
+                if target_num and p.number.upper() != target_num:
+                    if following_num == p.number.upper() and str(f) not in self._rescue_inflight:
+                        following.add(f)
                     continue
                 candidates.append(f)
 
@@ -4620,8 +4645,10 @@ class JavOrganizer(_PluginBase):
             to_run.append(f)
 
         def _worker(files: List[Path]):
-            for fp in files:
-                self._direct_transfer_local_file(fp)
+            hint = next(iter(following)) if len(following) == 1 else None
+            for i, fp in enumerate(files):
+                nxt = files[i + 1] if i + 1 < len(files) else hint
+                self._direct_transfer_local_file(fp, backlog=True, following=nxt)
 
         if to_run:
             threading.Thread(target=_worker, args=(to_run,), daemon=True).start()
@@ -10540,6 +10567,8 @@ class JavOrganizer(_PluginBase):
 
     def stop_service(self):
         self._enabled = False
+        if getattr(self, "_lookahead", None):
+            self._lookahead.reset()
         tg_bot = getattr(self, "_tg_bot", None)
         if tg_bot is not None:
             try:

@@ -51,6 +51,9 @@
         </div>
       </div>
       <div class="jo-note" role="status" v-if="notice">{{notice}}</div>
+      <div class="jo-note" v-if="data.subtitle_prefetch && (data.subtitle_prefetch.hits || data.subtitle_prefetch.state!=='idle')">
+        <span v-if="data.subtitle_prefetch.state!=='idle'">{{data.subtitle_prefetch.state==='ready'?'下一部字幕已就绪':'正在提前匹配下一部字幕'}} · </span>本次运行已复用 {{data.subtitle_prefetch.hits}} 部字幕
+      </div>
       <div class="jo-note jo-work" v-if="data.manual.running || data.retranslate.running">
         <span v-if="data.manual.running">手动整理　{{data.manual.done}} / {{data.manual.total}}　{{data.manual.current}}<progress :max="data.manual.total||1" :value="data.manual.done"></progress></span>
         <span v-if="data.retranslate.running">批量重译　{{data.retranslate.done}} / {{data.retranslate.total}}<progress :max="data.retranslate.total||1" :value="data.retranslate.done"></progress></span>

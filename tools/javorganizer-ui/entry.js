@@ -206,7 +206,7 @@ function create(Vue) {
             notice.value=info.offline.queue_id===data.value.offline.queue_id?'任务已停止，归档失败，请重新取消':'已取消离线任务，队列和断点已备份'
           data.value=info;error.value='';updated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})
           if(full||finished||(section.value==='issues'&&rows.value.some(r=>r.inflight)&&!chosen.value.length&&!modal.value))await loadRows()
-          if(!closed&&token===request&&(info.busy||rows.value.some(r=>r.inflight)||info.manual?.running||info.offline.cancelling||info.offline.running||info.retranslate?.running))
+          if(!closed&&token===request&&(info.busy||(info.subtitle_prefetch && info.subtitle_prefetch.state!=='idle')||rows.value.some(r=>r.inflight)||info.manual?.running||info.offline.cancelling||info.offline.running||info.retranslate?.running))
             timer=setTimeout(()=>refresh(false),(info.busy||info.offline.cancelling)?1500:8000)
         } catch {error.value='读取插件状态失败，请刷新重试'}
       }
