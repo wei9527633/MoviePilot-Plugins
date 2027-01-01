@@ -15,6 +15,7 @@ from pathlib import Path
 from app.chain.storage import StorageChain
 from app.schemas import FileItem
 
+from . import upload_limit
 from .artwork import generate_artwork_files
 from .nfo import write_nfo
 from .parser import is_video_file, parse_file
@@ -143,7 +144,7 @@ def _publish_file(plugin, chain, storage, video, generated, mirror=False, expect
     if not op:
         raise ValueError("存储不可用")
     temp_name = f"{name}.{token}.tmp"
-    if not chain.upload_file(folder, generated, temp_name):
+    if not upload_limit.upload(plugin, chain.upload_file, folder, generated, temp_name):
         raise IOError("上传失败")
     def lookup(filename):
         return chain.get_item(FileItem(storage=storage, path=str(video.parent / filename)))
@@ -263,7 +264,7 @@ def audit(plugin, lock, action, ids, limit, before):
                             with f.open("rb") as src, (path.parent / f.name).open("xb") as dst:
                                 shutil.copyfileobj(src, dst)
                         else:
-                            if not chain.upload_file(folder, f, f.name):
+                            if not upload_limit.upload(plugin, chain.upload_file, folder, f, f.name):
                                 continue
                             time.sleep(0.5)
                         rec["written"].append(f.name)

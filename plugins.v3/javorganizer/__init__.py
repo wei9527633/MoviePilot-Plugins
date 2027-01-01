@@ -38,6 +38,7 @@ except Exception:  # pragma: no cover
 
     NotificationType = None  # type: ignore
 
+from . import upload_limit
 from . import console, maintenance, guard, upgrades, issue_ops
 from .artwork import (
     WATERMARK_FONTS,
@@ -107,7 +108,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "番号刮削助手"
     plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer-v2.png"
-    plugin_version = "2.4.3"
+    plugin_version = "2.4.4"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -747,7 +748,9 @@ class JavOrganizer(_PluginBase):
                     "kwargs": {},
                 }
             )
-        if self._config.get("mteam_enabled") or getattr(getattr(self, "_translator", None), "mac_url", ""):
+        if (self._config.get("mteam_enabled") or getattr(getattr(self, "_translator", None), "mac_url", "")
+                or self._config.get("qb_limit_115_upload") or
+                (getattr(self, "_mteam_store", None) and self._mteam_store.get_state(upload_limit.KEY, "{}") != "{}")):
             services.append({"id": "JavOrganizerSpace", "name": "下载空间检查与翻译保活",
                              "trigger": IntervalTrigger(seconds=30), "func": self.check_queue, "kwargs": {}})
         if self._config.get("dest_on_exists") == "verified_replace":
@@ -2213,7 +2216,7 @@ class JavOrganizer(_PluginBase):
                         return res_out
                     else:
                         logger.info(f"[JavOrganizer] 接管上传本地影片到 115: {local_file.name} -> {file_abs}")
-                        uploaded = sc.upload_file(dest_dir, local_file, dest_name)
+                        uploaded = upload_limit.upload(self, sc.upload_file, dest_dir, local_file, dest_name)
                         if plus:
                             target_item = op.get_item_strict(Path(file_abs))
                             if not (uploaded and target_item and target_item.fileid and
@@ -2683,7 +2686,7 @@ class JavOrganizer(_PluginBase):
                                             time.sleep(1.5)
                                     except Exception:
                                         pass
-                                up_res = storagechain.upload_file(cur_diritem, gf, gf.name)
+                                up_res = upload_limit.upload(self, storagechain.upload_file, cur_diritem, gf, gf.name)
                                 if not up_res:
                                     upload_failed_files.append(gf.name)
                                     logger.warn(f"[JavOrganizer] 上传 {gf.name} 到 115 失败（返回空，可能受 403 风控拦截），已加入待补传队列: {target_folder}")
@@ -3603,6 +3606,7 @@ class JavOrganizer(_PluginBase):
         return svcs[0][1] if svcs else None
 
     def check_queue(self):
+        upload_limit.recover(self)
         guard.check(self)
 
     def run_ltx(self):
@@ -4673,14 +4677,14 @@ class JavOrganizer(_PluginBase):
                                     u115_oper.delete(ef_existing[gf.name])
                                 except Exception:
                                     pass
-                            sc.upload_file(ef_dir_item, gf, gf.name)
+                            upload_limit.upload(self, sc.upload_file, ef_dir_item, gf, gf.name)
                         else:
                             if gf.name in existing and u115_oper:
                                 try:
                                     u115_oper.delete(existing[gf.name])
                                 except Exception:
                                     pass
-                            sc.upload_file(dir_item, gf, gf.name)
+                            upload_limit.upload(self, sc.upload_file, dir_item, gf, gf.name)
 
             if bool(self._config.get("mirror_local_media", True)) and folder_clean.startswith("/媒体库"):
                 local_dir = Path(folder_clean)
@@ -6364,7 +6368,7 @@ class JavOrganizer(_PluginBase):
                                                     u115_oper.delete(old_s)
                                             except Exception as de:
                                                 logger.warn(f"[JavOrganizer] 删除 115 旧字幕失败 ({getattr(old_s, 'name', '')}): {de}")
-                                    u115_oper.upload(target_dir, sub_file_p, sub_file_p.name)
+                                    upload_limit.upload(self, u115_oper.upload, target_dir, sub_file_p, sub_file_p.name)
                                 if bool(self._config.get("mirror_local_media", True)) and src_folder.startswith("/媒体库"):
                                     try:
                                         mirror_p = Path(src_folder)
@@ -6945,14 +6949,14 @@ class JavOrganizer(_PluginBase):
                                         dest_stem = PurePosixPath(dest_name).stem
                                         dest_file_abs = f"{dest_folder.rstrip('/')}/{dest_name}"
                                         logger.info(f"[JavOrganizer] 手动整理上传本地影片到 115: {src_local_path.name} -> {dest_file_abs}")
-                                        uploaded_item = sc.upload_file(dest_dir_item, src_local_path, dest_name) or sc.get_item(
+                                        uploaded_item = upload_limit.upload(self, sc.upload_file, dest_dir_item, src_local_path, dest_name) or sc.get_item(
                                             FileItem(storage=self._cloud_storage_name(), path=dest_file_abs)
                                         )
                                         if not uploaded_item:
                                             err_reason = "upload_failed"
                                 else:
                                     logger.info(f"[JavOrganizer] 手动整理上传本地影片到 115: {src_local_path.name} -> {dest_file_abs}")
-                                    uploaded_item = sc.upload_file(dest_dir_item, src_local_path, dest_name) or sc.get_item(
+                                    uploaded_item = upload_limit.upload(self, sc.upload_file, dest_dir_item, src_local_path, dest_name) or sc.get_item(
                                         FileItem(storage=self._cloud_storage_name(), path=dest_file_abs)
                                     )
                                     if not uploaded_item:
@@ -7395,7 +7399,7 @@ class JavOrganizer(_PluginBase):
                                                 u115_oper.delete(existing[nfo_path.name])
                                             except Exception:
                                                 pass
-                                        sc.upload_file(dir_item, nfo_path, nfo_path.name)
+                                        upload_limit.upload(self, sc.upload_file, dir_item, nfo_path, nfo_path.name)
                                         if fill_missing_extrafanart:
                                             if "extrafanart" in existing:
                                                 with _ckpt_lock:
@@ -7436,7 +7440,7 @@ class JavOrganizer(_PluginBase):
                                                     ok_up = False
                                                     for attempt in range(2):
                                                         try:
-                                                            sc.upload_file(ef_dir_item, ep, ep.name)
+                                                            upload_limit.upload(self, sc.upload_file, ef_dir_item, ep, ep.name)
                                                             ok_up = True
                                                             break
                                                         except Exception as ue:
@@ -7752,7 +7756,7 @@ class JavOrganizer(_PluginBase):
                                 if dir_item:
                                     for cf in copied_files:
                                         try:
-                                            sc.upload_file(dir_item, cf, cf.name)
+                                            upload_limit.upload(self, sc.upload_file, dir_item, cf, cf.name)
                                         except Exception as ue:
                                             logger.warning(f"[JavOrganizer] 多版本配套上传失败 ({u_num}/{cf.name}): {ue}")
                                         time.sleep(0.3)
@@ -7843,7 +7847,7 @@ class JavOrganizer(_PluginBase):
                                         for jp in jpg_paths:
                                             for attempt in range(2):
                                                 try:
-                                                    sc.upload_file(dir_item, jp, jp.name)
+                                                    upload_limit.upload(self, sc.upload_file, dir_item, jp, jp.name)
                                                     break
                                                 except Exception as ue:
                                                     if attempt == 0:
@@ -7956,7 +7960,7 @@ class JavOrganizer(_PluginBase):
                                                 ok_up = False
                                                 for attempt in range(2):
                                                     try:
-                                                        sc.upload_file(ef_dir_item, ep, ep.name)
+                                                        upload_limit.upload(self, sc.upload_file, ef_dir_item, ep, ep.name)
                                                         ok_up = True
                                                         break
                                                     except Exception as ue:
@@ -9085,6 +9089,8 @@ class JavOrganizer(_PluginBase):
                             ),
                             {"component": "VDivider", "props": {"class": "my-3"}},
                             _row(
+                                _switch("qb_limit_115_upload", "115 实际上传时限制 qB 上传", md=6,
+                                        tip="实际分片上传时将 qB 上传限制为 100 KiB/s，完成或失败后恢复。秒传和更低的上限保持不变。"),
                                 _switch("qb_auto_delete_enabled", "整理完成后自动删种", md=6, tip="JavOrganizer 推送的种子整理入库成功并做种达到延迟分钟后自动从 qB 移除"),
                             ),
                         ],
@@ -9984,6 +9990,7 @@ class JavOrganizer(_PluginBase):
             "mteam_interval": 5,
             "mteam_max_pages": 20,
             "qb_auto_delete_enabled": True,
+            "qb_limit_115_upload": False,
             "qb_auto_delete_delay": 5,
         }
 

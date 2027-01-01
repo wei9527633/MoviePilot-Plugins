@@ -21,6 +21,7 @@ from app.chain.storage import StorageChain
 from app.log import logger
 from app.schemas import FileItem
 
+from . import upload_limit
 from . import subtitles
 from .cloud115 import PROVIDERS, stream_url
 from .parser import parse_file, is_video_file
@@ -362,13 +363,13 @@ def stage(plugin, chain, op, row, video, mapping, cloud=None, meta=None):
             if cloud:
                 require(op.copy(cloud, dest, target.name), "115 新版复制未确认")
             else:
-                require(chain.upload_file(folder, video, target.name), "新版上传未确认")
+                require(upload_limit.upload(plugin, chain.upload_file, folder, video, target.name), "新版上传未确认")
             item = op.get_item_strict(target)
             require(item and item.fileid and item.pickcode and (same_cloud_file(cloud, item, False)
                     if cloud else item.size == video.stat().st_size), "新版文件核验失败")
             row.update(fileid=str(item.fileid), code=item.pickcode, size=item.size)
             for name, path in copied.items():
-                require(chain.upload_file(folder, path, name), "字幕回传未确认")
+                require(upload_limit.upload(plugin, chain.upload_file, folder, path, name), "字幕回传未确认")
                 check = Path(tmp) / "check"
                 check.mkdir(exist_ok=True)
                 uploaded = op.get_item_strict(dest / name)

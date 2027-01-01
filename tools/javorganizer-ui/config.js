@@ -12,7 +12,7 @@
     base:['enabled','target_115_root','dest_on_exists','dest_replace_dirs','preserve_suffix','mirror_local_media','use_mp_proxy'],
     ingest:['target_storage','cloud115_same_account','qb_downloaders','watch_local_dirs','local_transfer_mode','local_watch_enabled','cloud115_watch_dirs','cloud115_enabled','cloud115_mode','cloud115_clean_empty'],
     scrape_ai:['ai_provider','sakura_worker','ai_model','ai_api_key','ai_base_url','plot_translate_mode','dict_pack_enabled'],
-    mteam:['mteam_enabled','mteam_min_free_gb','mteam_keyword','mteam_interval','mteam_batch_limit','mteam_only_free','qb_auto_delete_enabled','qb_auto_delete_delay'],
+    mteam:['mteam_enabled','mteam_min_free_gb','mteam_keyword','mteam_interval','mteam_batch_limit','mteam_only_free','qb_limit_115_upload','qb_auto_delete_enabled','qb_auto_delete_delay'],
     external:['emby_refresh_enabled','webhook_url','tg_bot_enabled','tg_bot_token','tg_bot_chat_ids'],
     tools:['manual_rescrape_dir','manual_rescrape_number','manual_rescrape_in_place','manual_rescrape_refresh_artwork','manual_rescrape_on_exists','manual_rescrape_run_once','maintenance_action','maintenance_ids','maintenance_number','maintenance_before','maintenance_run','quota_alert','quota_resume','daily_summary']
   }

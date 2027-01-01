@@ -66,6 +66,74 @@ class TestOrganizerV2(unittest.TestCase):
     def remove_issue(self, row, files=True):
         return self.p.api_maintenance("delete_source" if files else "dismiss", ids=str(row["id"]), stamps=row["stamp"])
 
+    def upload_fixture(self, before=0):
+        from javorganizer import upload_limit
+        self.p._config["qb_limit_115_upload"] = True
+        caps = []
+        qb = self.qb
+        qb._host = "fixture"
+        qb._port = 10
+        qb.qbc.transfer_speed_limits_mode.return_value = "0"
+        qb.qbc.transfer_upload_limit.side_effect = lambda: caps[-1] if caps else before
+        qb.qbc.transfer_set_upload_limit.side_effect = lambda limit: caps.append(limit)
+        ns = {"__name__": "oss2.api"}
+        exec("def upload_part(): return True", ns)
+        def run(action, storage="u115"):
+            return upload_limit.upload(self.p, lambda *_: action(), NS(storage=storage), "demo", "demo")
+        return caps, ns["upload_part"], run
+
+    def test_upload_rapid_and_unrelated_no_limit(self):
+        caps, part, run = self.upload_fixture()
+        self.assertEqual(run(lambda: 100), 100)
+        self.assertTrue(run(part, "local"))
+        self.p._config["qb_limit_115_upload"] = False
+        self.assertTrue(run(part))
+        self.assertEqual(caps, [])
+        self.qb.qbc.transfer_upload_limit.assert_not_called()
+
+    def test_upload_part_restore_even_on_failure(self):
+        from javorganizer import upload_limit
+        caps, part, run = self.upload_fixture(350000)
+        def fail():
+            self.assertFalse(caps)
+            part()
+            part()
+            self.assertEqual(caps, [102400])
+            self.assertTrue(json.loads(self.p._mteam_store.get_state(upload_limit.KEY)))
+            raise OSError("transfer")
+        with self.assertRaises(OSError):
+            run(fail, "115网盘Plus")
+        self.assertEqual(caps, [102400, 350000])
+        self.assertIsNone(sys.getprofile())
+        self.assertEqual(json.loads(self.p._mteam_store.get_state(upload_limit.KEY)), {})
+
+    def test_upload_concurrency_preserves_lower_and_manual_caps(self):
+        caps, part, run = self.upload_fixture(81920)
+        run(part)
+        self.assertFalse(caps)
+        caps, part, run = self.upload_fixture()
+        def outer():
+            part()
+            run(part)
+            self.assertEqual(caps, [102400])
+        run(outer)
+        self.assertEqual(caps, [102400, 0])
+        run(lambda: (part(), caps.append(45000)))
+        self.assertEqual(caps[-1], 45000)
+
+    def test_restore_interrupted_limit_only_on_matching_downloader(self):
+        from javorganizer import upload_limit
+        caps, part, run = self.upload_fixture()
+        caps.append(102400)
+        self.p._mteam_store.set_state(upload_limit.KEY, json.dumps({"qb":dict(
+            host=upload_limit._identity(self.qb), previous=0, mode="0")}))
+        self.qb._port += 1
+        upload_limit.recover(self.p)
+        self.assertEqual(caps, [102400])
+        self.qb._port -= 1
+        upload_limit.recover(self.p)
+        self.assertEqual(caps, [102400, 0])
+
     def test_dismiss_selected_issues_survives_reload(self):
         p = self.p
         w = p._watcher
