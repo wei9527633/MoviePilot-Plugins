@@ -112,7 +112,7 @@ function create(Vue) {
         finally{previewing.value=false}
       }
       const notice=ref(''),updated=ref('—')
-      const tabs=[['issues','待处理'],['history','入库记录'],['services','服务状态'],['report','维护结果'],['ltx','馒头预览']]
+      const tabs=[['issues','待处理'],['history','入库记录'],['services','服务状态'],['report','维护结果'],['replacements','替换记录'],['ltx','馒头预览']]
       const filters=computed(()=>section.value==='issues'?
         [['','全部状态'],['number','需改番号'],['no_meta','未找到资料'],['network','来源异常'],['review','需复核'],['scheduled','已安排']]:
         [['','全部记录'],['today','今日成功'],['成功','整理成功'],['missing','附件缺失'],['complete','附件齐全'],['失败','失败'],['跳过','跳过']])

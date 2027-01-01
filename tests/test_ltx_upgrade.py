@@ -18,7 +18,7 @@ class UpgradeTest(TestCase):
         self.p = p = JavOrganizer()
         p._enabled = True
         p._config = dict(target_storage="u115", watch_local_dirs=str(self.root), mteam_enabled=True,
-                         mteam_replace_ltx=True, routing_rules=f"cracked => {self.root}/ltx",
+                         dest_on_exists="verified_replace", routing_rules=f"cracked => {self.root}/ltx",
                          mteam_min_free_gb=100)
         p._history_db = self.root/"history.db"
         p._init_history_db()
@@ -178,3 +178,171 @@ class UpgradeTest(TestCase):
         self.assertEqual(row["phase"],"done")
         self.assertEqual((Path(row["rollback"][0][2])/srt.name).read_text(),"kept")
         self.assertTrue(source.exists())
+
+    def test_global_off_and_legacy_flag_do_not_expand_scope(self):
+        p = self.p
+        p._config.update(mteam_enabled=False, mteam_replace_ltx=True, dest_on_exists="skip")
+        self.assertNotIn("JavOrganizerLtx", [s["id"] for s in p.get_service()])
+        self.assertIsNone(upgrades.accept(p, None, None, None, None))
+        p._config.update(dest_on_exists="verified_replace", manual_rescrape_on_exists="skip")
+        self.assertIn("JavOrganizerLtx", [s["id"] for s in p.get_service()])
+        self.assertEqual(p._config["manual_rescrape_on_exists"], "skip")
+        p._config.update(dest_replace_dirs="LTX字幕 => Custom", mteam_ltx_dirs="other => other")
+        self.assertEqual(upgrades.rules(p)[self.sub.parent], self.root/"Custom")
+
+    def test_non_ltx_batch_and_no_invented_tag(self):
+        result = self.batch([dict(self.row, name="TEST-101")], dry=False)
+        self.assertEqual(result["pushed"], 1)
+        self.assertNotIn("LTX", self.qb.add_torrent.call_args.kwargs["tag"])
+        self.assertFalse(upgrades.ledger(self.p._mteam_store)["TEST-101"]["is_ltx"])
+
+    def test_event_scope(self):
+        p = self.p
+        p._start_local_transfer = Mock()
+        for num, expected in [("TEST-101", True), ("TEST-202", False)]:
+            item = NS(path=str(self.root/(num+".mp4")), storage="local")
+            ed = NS(fileitem=item, cancel=False)
+            p.handle_verified_transfer(NS(event_data=ed))
+            self.assertEqual(ed.cancel, expected)
+        p._start_local_transfer.assert_called_once_with(self.root/"TEST-101.mp4", replacement_only=True)
+
+    def local_example(self):
+        p = self.p
+        p._config.update(target_storage="local", mteam_enabled=False, qb_auto_delete_enabled=False)
+        src = self.root / "TEST-101.mp4"
+        src.write_bytes(b"new")
+        p._is_file_settled = Mock(return_value=True)
+        (self.sub/src.name).write_bytes(b"old")
+        (self.sub/"TEST-101.chs.srt").write_bytes(b"subtitle")
+        p._scrape_and_translate = Mock(return_value=NS(source="online"))
+        def post(kind, parsed, video, item, folder, **kwargs):
+            self.assertEqual(kind, "验证替换")
+            self.assertNotIn("LTX", item.name)
+            for ext in [".nfo","-thumb.jpg","-poster.jpg"]:
+                Path(item.path).with_name(Path(item.path).stem+ext).write_text("data")
+        p._post_process_item = post
+        p._add_history("本地整理", "TEST-101", "", "old", str(self.sub/src.name), [], "", "成功", "", "local")
+        return src
+
+    def test_local_no_mteam_archive_and_repeated_source(self):
+        p = self.p
+        src = self.local_example()
+        self.assertNotIn("TEST-101", p._auto_skip_numbers())
+        with patch.object(upgrades, "aligned") as align:
+            result = p._direct_transfer_local_file(src)
+            self.assertTrue(result["success"], result)
+            self.assertEqual(align.call_args.args[1], src)
+        self.assertTrue(self.sub.is_dir())
+        target = Path(result["dest"])
+        self.assertEqual(target.read_bytes(), b"new")
+        self.assertEqual(target.parent.parent, self.sub.parent)
+        with patch.object(upgrades, "emby", return_value=True):
+            p.run_ltx()
+        row = upgrades.ledger(p._mteam_store)["TEST-101"]
+        self.assertEqual(row["phase"], "done", row.get("reason"))
+        self.assertEqual((Path(row["rollback"][0][1])/src.name).read_bytes(), b"old")
+        self.assertTrue(src.exists())
+        self.assertEqual(p._direct_transfer_local_file(src)["reason"], "already_verified")
+        src.rename(src.with_name("kept.mp4"))
+        src.write_bytes(b"next")
+        with patch.object(upgrades, "aligned"), patch.object(upgrades, "emby", return_value=True):
+            self.assertTrue(p._direct_transfer_local_file(src)["success"])
+            p.run_ltx()
+        self.assertEqual(len(upgrades.ledger(p._mteam_store, history=True)),2)
+        self.assertEqual(upgrades.ledger(p._mteam_store)["TEST-101"]["phase"],"done")
+
+    def test_changed_old_subtitle_blocks_archive(self):
+        src = self.local_example()
+        with patch.object(upgrades, "aligned"), patch.object(upgrades, "emby", return_value=True):
+            self.p._direct_transfer_local_file(src)
+            (self.sub/"TEST-101.chs.srt").write_text("updated text")
+            self.p.run_ltx()
+        self.assertEqual(upgrades.ledger(self.p._mteam_store)["TEST-101"]["phase"], "review")
+        self.assertTrue(self.sub.exists())
+
+    def test_paused_qb_never_staged(self):
+        src = self.local_example()
+        self.qb.get_torrents.return_value = ([NS(save_path=str(self.root), hash="task", progress=1,
+                                                   state="stoppedUP")], False)
+        self.qb.get_files.return_value = [NS(name=src.name, progress=1, size=3)]
+        self.assertFalse(self.p._direct_transfer_local_file(src)["success"])
+        self.assertFalse(upgrades.ledger(self.p._mteam_store))
+        self.assertTrue(self.sub.exists())
+
+    def test_cloud_copy_before_verification(self):
+        p = self.p
+        p._config.update(mteam_enabled=False, cloud115_enabled=True, cloud115_watch_dirs="/incoming",
+                         dest_replace_dirs="ltx => ltx")
+        old = self.root/"ltx"/"TEST-101"
+        old.mkdir(parents=True)
+        (old/"TEST-101.strm").write_text("?pc=old")
+        src = Path("/incoming/TEST-101.mp4")
+        cloud = NS(name=src.name, type="file", path=str(src), fileid="src", size=20)
+        p._watcher = Mock()
+        p._post_process_item = Mock()
+        old_folder = NS(type="dir", fileid="old")
+        old_item = NS(type="file",fileid="one",name="TEST-101.mp4",pickcode="old",size=12)
+        op, chain = Mock(), Mock()
+        lookup = {src:cloud, old:old_folder}
+        op.get_item_strict.side_effect = lambda path: lookup.get(path)
+        chain.list_files.side_effect = lambda f,recursion: [old_item] if f==old_folder else []
+        p._ensure_cloud_folder = Mock(return_value=NS(type="dir",fileid="new"))
+        def copy(item, dest, name):
+            lookup[dest/name] = NS(type="file",fileid="two",name=name,pickcode="new",size=20)
+            return True
+        op.copy.side_effect = copy
+        import threading
+        with patch.object(upgrades, "storage", return_value=(chain,op)):
+            result = upgrades.accept(p, upgrades.parse_file(src), src, threading.Lock(), threading.Lock(),
+                                     cloud=cloud, key="test", meta=NS(source="online"))
+        row = upgrades.ledger(p._mteam_store)["TEST-101"]
+        self.assertTrue(result["success"], row.get("reason"))
+        op.copy.assert_called_once()
+        op.move.assert_not_called()
+        chain.upload_file.assert_not_called()
+        p._watcher.mark_processed.assert_not_called()
+        self.assertTrue(old.exists())
+        self.assertEqual(row["phase"], "verify")
+        target = Path(row["target"])
+        target.parent.mkdir()
+        target.with_suffix(".strm").write_text("?pc=new")
+        folder = p._ensure_cloud_folder.return_value
+        lookup[target.parent] = folder
+        items = [lookup[target]]
+        for ext in (".nfo", "-poster.jpg", "-thumb.jpg"):
+            file = target.with_name(target.stem + ext)
+            file.write_text("test")
+            items.append(NS(name=file.name, size=4))
+        chain.list_files.side_effect = lambda f,recursion: [old_item] if f==old_folder else items
+        def archive(item, destination, name):
+            self.assertEqual(item, old_folder)
+            lookup[destination/name] = item
+            return True
+        op.move.side_effect = archive
+        with patch.object(upgrades, "storage", return_value=(chain,op)), \
+                patch.object(upgrades, "emby", return_value=True):
+            p.run_ltx()
+        p._watcher.mark_processed.assert_called_once_with("test", str(src), str(target), "done")
+        self.assertEqual(upgrades.ledger(p._mteam_store)["TEST-101"]["phase"], "done")
+        self.assertEqual(lookup[src], cloud)
+        op.move.assert_called_once()
+
+    def test_disabling_while_verifying_keeps_old(self):
+        src = self.local_example()
+        with patch.object(upgrades, "aligned"):
+            result = self.p._direct_transfer_local_file(src)
+        self.assertTrue(result["success"])
+        self.p._config["dest_on_exists"] = "skip"
+        self.p.run_ltx()
+        self.assertTrue(self.sub.is_dir())
+        self.assertEqual(upgrades.ledger(self.p._mteam_store)["TEST-101"]["phase"], "verify")
+
+    def test_ambiguous_old_never_transferred(self):
+        src = self.local_example()
+        second = self.sub.parent/"TEST-101-LTX"
+        second.mkdir()
+        (second/"TEST-101-LTX.mp4").write_bytes(b"old")
+        result = self.p._direct_transfer_local_file(src)
+        self.assertFalse(result["success"])
+        self.assertTrue(self.sub.is_dir() and second.is_dir())
+        self.assertEqual(upgrades.ledger(self.p._mteam_store)["TEST-101"]["phase"], "review")

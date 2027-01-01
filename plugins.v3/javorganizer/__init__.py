@@ -6,6 +6,7 @@ import json
 import os
 import queue as _queue_mod
 import re
+import secrets
 import shutil
 import sqlite3
 import sys
@@ -106,7 +107,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "番号刮削助手"
     plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer-v2.png"
-    plugin_version = "2.4.0"
+    plugin_version = "2.4.1"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -748,15 +749,15 @@ class JavOrganizer(_PluginBase):
         if self._config.get("mteam_enabled") or getattr(getattr(self, "_translator", None), "mac_url", ""):
             services.append({"id": "JavOrganizerSpace", "name": "下载空间检查与翻译保活",
                              "trigger": IntervalTrigger(seconds=30), "func": self.check_queue, "kwargs": {}})
-        if self._config.get("mteam_enabled") and self._config.get("mteam_replace_ltx"):
-            services.append({"id": "JavOrganizerLtx", "name": "馒头新版入库核验",
+        if self._config.get("dest_on_exists") == "verified_replace":
+            services.append({"id": "JavOrganizerLtx", "name": "同番号替换核验",
                              "trigger": IntervalTrigger(minutes=2), "func": self.run_ltx, "kwargs": {}})
         if bool(self._config.get("mteam_enabled", False)):
             mt_mins = max(1, int(self._config.get("mteam_interval", 5) or 5))
             services.append(
                 {
                     "id": "JavOrganizerMTeamBatch",
-                    "name": "馒头 LTX 滚动批量下载",
+                    "name": "馒头滚动批量下载",
                     "trigger": IntervalTrigger(minutes=mt_mins),
                     "func": self.run_mteam_batch,
                     "kwargs": {},
@@ -1854,6 +1855,28 @@ class JavOrganizer(_PluginBase):
             "vote_average": meta.rating,
         }
 
+    @eventmanager.register(ChainEventType.TransferIntercept)
+    def handle_verified_transfer(self, event: Event):
+        ed = getattr(event, "event_data", None)
+        item = getattr(ed, "fileitem", None)
+        if (not upgrades.enabled(self) or getattr(ed, "cancel", False)
+                or getattr(item, "storage", "") != "local"):
+            return
+        path = Path(item.path)
+        if not is_video_file(path) or not self._is_in_local_watch(str(path)):
+            return
+        parsed = parse_file(path)
+        if not parsed:
+            return
+        try:
+            if not upgrades.library(self, parsed.number.upper()):
+                return
+        except Exception:
+            ed.cancel, ed.source, ed.reason = True, "JavOrganizer", "无法核对替换目录"
+            return
+        ed.cancel, ed.source, ed.reason = True, "JavOrganizer", "插件接管同番号验证替换"
+        self._start_local_transfer(path, replacement_only=True)
+
     @eventmanager.register(ChainEventType.TransferRename)
     def handle_transfer_rename(self, event: Event):
         if not self._enabled or not event or not event.event_data:
@@ -1964,16 +1987,26 @@ class JavOrganizer(_PluginBase):
         parsed = parse_file(local_file)
         if not parsed:
             return
-        if parsed.number.upper() in self._done_numbers_from_history():
+        if parsed.number.upper() in self._auto_skip_numbers():
             return
+        self._start_local_transfer(local_file)
+
+    def _start_local_transfer(self, local_file, replacement_only=False):
+        src_path = str(local_file)
         with self._rescue_lock:
             if src_path in self._rescue_inflight:
                 return
             self._rescue_inflight.add(src_path)
-        logger.info(f"[JavOrganizer] 捕获到 MP 原生整理失败（疑被 TMDB 误判），启动插件自动接管: {parsed.number} ({src_path})")
-        threading.Thread(target=self._direct_transfer_local_file, args=(local_file,), daemon=True).start()
+        threading.Thread(target=self._direct_transfer_local_file,
+                         args=(local_file, replacement_only), daemon=True).start()
 
-    def _direct_transfer_local_file(self, local_file: Path) -> Dict[str, Any]:
+    def _auto_skip_numbers(self):
+        done = self._done_numbers_from_history()
+        if upgrades.enabled(self):
+            done.difference_update(upgrades.library(self))
+        return done
+
+    def _direct_transfer_local_file(self, local_file: Path, replacement_only=False) -> Dict[str, Any]:
         src_path = str(local_file)
         res_out: Dict[str, Any] = {"success": False, "reason": "unknown"}
         try:
@@ -1984,6 +2017,10 @@ class JavOrganizer(_PluginBase):
                 parsed = parse_file(local_file)
                 if not parsed:
                     res_out = {"success": False, "reason": "not_jav"}
+                    return res_out
+                result = upgrades.accept(self, parsed, local_file, _POST_LOCK, _U115_LOCK)
+                if result is not None or replacement_only:
+                    res_out = result or {"success": False, "reason": "replacement_changed"}
                     return res_out
                 parsed = self._enrich_parsed_from_mteam(parsed)
                 meta = self._scrape_and_translate(parsed)
@@ -2017,7 +2054,7 @@ class JavOrganizer(_PluginBase):
                         except OSError:
                             same_inode = False
                         if not same_inode:
-                            if on_exists_mode == "skip" or (dup_in_lib is not None and on_exists_mode == "rename_diff_size"):
+                            if on_exists_mode in ("skip", "verified_replace") or (dup_in_lib is not None and on_exists_mode == "rename_diff_size"):
                                 if dup_in_lib is not None and on_exists_mode == "rename_diff_size" and str(self._config.get("dup_move_dir") or "").strip():
                                     moved_dup = self._move_local_dup_to_dir(local_file, parsed_number=parsed.number)
                                     res_out = {"success": True, "skipped": True, "reason": "moved_to_dup_dir" if moved_dup else "dest_exists_same_size", "number": parsed.number, "dest": moved_dup or str(conflict_target), "storage": "local"}
@@ -2264,7 +2301,8 @@ class JavOrganizer(_PluginBase):
     ) -> str:
         is_local = target_item.storage == "local"
         storagechain = None if is_local else StorageChain()
-        parsed = self._enrich_parsed_from_mteam(parsed)
+        if entry_type != "验证替换":
+            parsed = self._enrich_parsed_from_mteam(parsed)
         target_path = PurePosixPath(target_item.path)
         target_folder = str(target_path.parent)
         stem = target_path.stem
@@ -2608,7 +2646,7 @@ class JavOrganizer(_PluginBase):
             threading.Timer(delay_sec, self._refresh_emby, args=(target_item, meta.actors, meta)).start()
 
         sub_src = sub_res.source if sub_res else ("cloud_sibling" if cloud_sibling_subs else "")
-        if entry_type == "馒头升级":
+        if entry_type == "验证替换":
             return str(target_item.path)  # Record only after STRM and Emby verification.
         self._add_history(
             entry_type=entry_type,
@@ -2966,7 +3004,10 @@ class JavOrganizer(_PluginBase):
             video_item.path, extra_context=parent_dir_item.name if parent_dir_item else "")
         if not parsed:
             return None, None, None, None
-        parsed = self._enrich_parsed_from_mteam(parsed)
+        replacing = upgrades.enabled(self) and bool(upgrades.library(
+            self, parsed.number.upper(), self._cloud_storage_name()))
+        if not replacing:
+            parsed = self._enrich_parsed_from_mteam(parsed)
         self._apply_sibling_sub_badge(parsed, sibling_subs)
 
         try:
@@ -2984,6 +3025,7 @@ class JavOrganizer(_PluginBase):
         if (
             bool(self._config.get("sub_enabled", True))
             and sub_finder
+            and not replacing
             and not sibling_subs
             and parsed.category != "domestic"
         ):
@@ -3113,6 +3155,12 @@ class JavOrganizer(_PluginBase):
                         continue
                     if self._watcher.is_processed(fkey):
                         continue
+                    result = upgrades.accept(self, parsed, Path(video_item.path), _POST_LOCK, _U115_LOCK,
+                                             cloud=video_item, key=fkey, meta=meta, siblings=sibling_subs)
+                    if result is not None:
+                        if not result["success"]:
+                            summary["errors"] += 1
+                        continue
 
                     folder_abs, file_abs, _ = build_target_paths(
                         parsed=parsed,
@@ -3144,7 +3192,7 @@ class JavOrganizer(_PluginBase):
                             dest_existing_115.get(video_item.name) if video_item.name != dest_name else None
                         )
                         if conflict_115 is not None:
-                            if on_exists_115 == "skip":
+                            if on_exists_115 in ("skip", "verified_replace"):
                                 logger.info(f"[JavOrganizer] 115 监控目标已存在，跳过 ({parsed.number}): {file_abs}")
                                 self._watcher.mark_processed(fkey, video_item.path, conflict_115.path, "skipped_exists")
                                 continue
@@ -3473,8 +3521,7 @@ class JavOrganizer(_PluginBase):
         guard.check(self)
 
     def run_ltx(self):
-        if (not self._enabled or not self._config.get("mteam_enabled")
-                or not self._config.get("mteam_replace_ltx") or not self._ltx_lock.acquire(False)):
+        if not upgrades.enabled(self) or not self._ltx_lock.acquire(False):
             return
         try:
             upgrades.process(self, _U115_LOCK, _POST_LOCK)
@@ -3603,7 +3650,7 @@ class JavOrganizer(_PluginBase):
                 bool(cfg.get("use_mp_proxy", True)),
             ) if site_use_proxy else None
 
-            replacing = bool(cfg.get("mteam_replace_ltx")) or dry_run
+            replacing = upgrades.enabled(self) or dry_run
             try:
                 library = upgrades.library(self) if replacing else {}
                 mapping = upgrades.rules(self) if library else {}
@@ -3707,7 +3754,7 @@ class JavOrganizer(_PluginBase):
                         continue
 
                     old = library.get(num, [])
-                    upgrade = bool(old and feat["is_ltx"])
+                    upgrade = bool(old)
                     reason = ""
                     if not tid or num in seen_batch or num in qb_numbers:
                         reason = "dup"
@@ -3773,10 +3820,16 @@ class JavOrganizer(_PluginBase):
                     target_dir = download_dir
                     if upgrade:
                         target_dir = download_dir + ".jo-ltx/" + tid + "/"
-                        tags = ["JavOrganizer", "LTX", "JO-Upgrade-" + tid]
-                        upgrades.save(self._mteam_store, num, dict(
-                            phase="submitted", tid=tid, downloader=target_name, old=entry["old"],
-                            root=target_dir, destination=entry["destination"], number=num, at=time.time()))
+                        tags = ["JavOrganizer", "JO-Upgrade-" + tid] + (["LTX"] if feat["is_ltx"] else [])
+                        with self._ltx_lock:
+                            if not upgrades.enabled(self) or num in upgrades.ledger(self._mteam_store):
+                                skipped["handled"] += 1
+                                continue
+                            upgrades.save(self._mteam_store, num, dict(
+                                phase="submitted", tid=tid, downloader=target_name, old=entry["old"],
+                                token=secrets.token_hex(8),
+                                origin="馒头", storage=self._target_storage(), is_ltx=feat["is_ltx"],
+                                root=target_dir, destination=entry["destination"], number=num, at=time.time()))
                     ok, added = target_qb.add_torrent(
                         content=torrent_bytes,
                         is_paused=False,
@@ -3844,7 +3897,7 @@ class JavOrganizer(_PluginBase):
                 "skipped": skipped,
                 "items": items_out,
                 "examples": examples,
-                "replacement_enabled": bool(cfg.get("mteam_replace_ltx")),
+                "replacement_enabled": upgrades.enabled(self),
                 "add": sum(i["action"] == "add" for i in items_out),
                 "upgrade": sum(i["action"] == "upgrade" for i in items_out),
             }
@@ -3933,7 +3986,7 @@ class JavOrganizer(_PluginBase):
                                 store.mark_cleanup(row["id"], "review")
                         continue
                     if any(".jo-ltx" in path.parts for path in files) and not (
-                            self._config.get("mteam_enabled") and self._config.get("mteam_replace_ltx")):
+                            self._config.get("mteam_enabled") and upgrades.enabled(self)):
                         held += 1
                         continue
                     if self._enabled and self._config.get("qb_auto_delete_enabled", True) and qb.delete_torrents(delete_file=True, ids=[h]):
@@ -3985,14 +4038,14 @@ class JavOrganizer(_PluginBase):
 
         summary: Dict[str, Any] = {"success": True, "scanned": 0, "processed": 0, "failed": 0, "items": []}
         try:
-            done_nums = self._done_numbers_from_history()
+            done_nums = self._auto_skip_numbers()
             candidates: List[Path] = []
             for wdir in self._watch_local_dirs():
                 root = Path(wdir)
                 if not root.exists():
                     continue
                 for f in sorted(root.rglob("*")):
-                    if not f.is_file() or not is_video_file(f) or not self._is_file_settled(f):
+                    if ".jo-ltx" in f.parts or not f.is_file() or not is_video_file(f) or not self._is_file_settled(f):
                         continue
                     parsed = parse_file(f)
                     if not parsed or parsed.number.upper() in done_nums:
@@ -4046,7 +4099,7 @@ class JavOrganizer(_PluginBase):
 
         summary: Dict[str, Any] = {"success": True, "scanned": 0, "processed": 0, "failed": 0, "items": []}
         try:
-            done_nums = self._done_numbers_from_history()
+            done_nums = self._auto_skip_numbers()
             fail_ts = getattr(self, "_rescue_fail_ts", None)
             if not isinstance(fail_ts, dict):
                 fail_ts = {}
@@ -4059,7 +4112,7 @@ class JavOrganizer(_PluginBase):
                 if not root.exists():
                     continue
                 for f in sorted(root.rglob("*")):
-                    if not f.is_file() or not is_video_file(f) or not self._is_file_settled(f, min_age_sec=min_age_sec):
+                    if ".jo-ltx" in f.parts or not f.is_file() or not is_video_file(f) or not self._is_file_settled(f, min_age_sec=min_age_sec):
                         continue
                     parsed = parse_file(f)
                     if not parsed or parsed.number.upper() in done_nums:
@@ -4377,7 +4430,7 @@ class JavOrganizer(_PluginBase):
         }
 
     def api_rescue_local(self, number: str = ""):
-        done = self._done_numbers_from_history()
+        done = self._auto_skip_numbers()
         target_num = number.strip().upper()
         candidates: List[Path] = []
         for wdir in self._watch_local_dirs():
@@ -4392,7 +4445,7 @@ class JavOrganizer(_PluginBase):
                     continue
                 if target_num and p.number.upper() != target_num:
                     continue
-                if p.number.upper() in done:
+                if ".jo-ltx" in f.parts or p.number.upper() in done:
                     continue
                 candidates.append(f)
 
@@ -5820,7 +5873,7 @@ class JavOrganizer(_PluginBase):
 
     def _dest_on_exists_mode(self) -> str:
         raw = str(self._config.get("dest_on_exists", "rename_diff_size") or "rename_diff_size").strip().lower()
-        return raw if raw in ("skip", "rename_diff_size", "rename", "move_dup", "overwrite") else "skip"
+        return raw if raw in ("skip", "rename_diff_size", "rename", "move_dup", "overwrite", "verified_replace") else "skip"
 
     def _save_manual_status(self, **fields: Any) -> None:
         st = dict(getattr(self, "_manual_rescrape_status", {}) or {})
@@ -8389,9 +8442,10 @@ class JavOrganizer(_PluginBase):
                         {"title": "同大小移入指定目录(未填则跳过)，不同大小保留 Emby 多版本", "value": "rename_diff_size"},
                         {"title": "总是重命名保留 Emby 多版本 ( - 画质/版本2)", "value": "rename"},
                         {"title": "跳过入库并将源文件移至指定目录", "value": "move_dup"},
-                        {"title": "本地覆盖替换，115 自动转存冲突转人工复核", "value": "overwrite"},
+                        {"title": "同番号验证后替换（跨目录，旧版可回退）", "value": "verified_replace"},
+                        {"title": "本地同名直接覆盖，115 自动转存冲突转人工复核", "value": "overwrite"},
                     ],
-                    hint="qB / 本地 / 115 自动整理遇目标目录已有同名视频时的处理方式",
+                    hint="适用于 qB、本地和 115 自动整理。验证替换按目录匹配同番号，手动重刮另设。",
                     persistentHint=True,
                 ),
                 _field(
@@ -8404,6 +8458,8 @@ class JavOrganizer(_PluginBase):
                     persistentHint=True,
                 ),
             ),
+            _row(_field("VTextarea", "dest_replace_dirs", "自定义替换目录", md=12, rows=4,
+                        hint="仅同番号验证后替换生效。旧目录 => 新版目录，每行一组，首条优先。", persistentHint=True)),
             {"component": "VDivider", "props": {"class": "my-3"}},
             {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "特征自动分流规则（115 与本地通用）"},
             _row(
@@ -8917,8 +8973,6 @@ class JavOrganizer(_PluginBase):
                             {"component": "VDivider", "props": {"class": "my-3"}},
                             {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "过滤与推种开关（鼠标悬停 ? 可查看说明）"},
                             _row(
-                                _field("VTextarea", "mteam_ltx_dirs", "自定义替换目录", md=12, rows=4, hint="旧目录 => 新版目录，每行一组。按顺序匹配。", persistentHint=True),
-                                _switch("mteam_replace_ltx", "馒头 LTX 替换旧版", md=6, tip="仅限 115。同番号旧版包括 LTX，保留 LTX字幕 分区。先在详情页预览，核验后旧片移到回退目录。"),
                                 _switch("mteam_enabled", "启用自动滚动拉取", md=6, tip="按轮询间隔自动检索馒头站点并推种至 qB 下载队列"),
                                 _switch("mteam_only_free", "仅限 Free / 站免", md=6, tip="跳过不免费的种子以保护分享率"),
                             ),
@@ -9828,8 +9882,7 @@ class JavOrganizer(_PluginBase):
             "batch_offline_cooldown": 60,
             "batch_offline_action": "none",
             "mteam_enabled": False,
-            "mteam_replace_ltx": False,
-            "mteam_ltx_dirs": upgrades.DEFAULT,
+            "dest_replace_dirs": (getattr(self, "_config", None) or {}).get("mteam_ltx_dirs", upgrades.DEFAULT),
             "mteam_run_once": False,
             "mteam_keyword": "LTX",
             "mteam_only_free": True,

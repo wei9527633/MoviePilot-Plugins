@@ -123,8 +123,8 @@
           </footer>
         </template>
         <template v-if="section==='ltx'">
-          <div class="jo-tools"><strong>馒头 LTX 升级预览</strong><button class="jo-primary" @click="previewLtx" :disabled="previewing">{{previewing?'正在查询…':'查询候选'}}</button></div>
-          <p class="jo-note">按保存的目录规则试算前 10 部。只查询，不推种。旧片以历史和本地镜像为线索，入库时再核对 115。到设置 → 自动任务调整目录。</p>
+          <div class="jo-tools"><strong>馒头下载预览</strong><button class="jo-primary" @click="previewLtx" :disabled="previewing">{{previewing?'正在查询…':'查询候选'}}</button></div>
+          <p class="jo-note">按保存的目录规则试算前 10 部。只查询，不推种。旧片以历史和本地镜像为线索，入库时再核对实物。全局替换在设置 → 基础设置 → 自动整理目标已存在处理。</p>
           <p class="jo-note warn" v-if="plan&&!plan.success">{{plan.error||plan.reason||'查询未完成'}}</p>
           <div v-else-if="plan" class="jo-upgrades">
             <b>新增 {{plan.add}}　升级 {{plan.upgrade}}　跳过 {{Object.values(plan.skipped).reduce((a,b)=>a+b,0)}}</b>
@@ -135,8 +135,11 @@
               <p v-for="path in item.old">{{path}} → {{item.destination}}</p></div>
             <details v-if="plan.examples?.length"><summary>查看跳过示例</summary><p v-for="r in plan.examples">{{r.number}} · {{reasons[r.reason]}}</p></details>
           </div>
-          <div class="jo-upgrades" v-if="data.upgrades?.length"><b>最近升级</b>
-            <div v-for="r in data.upgrades">{{r.number}} · {{phases[r.phase]}} {{r.reason}}<p v-for="move in r.rollback">{{move[0]}} → {{move[1]}} · 镜像 {{move[2]}}</p></div>
+        </template>
+        <template v-if="section==='replacements'">
+          <p v-if="!data.upgrades?.length" class="jo-empty">暂无替换记录。可在基础设置的「自动整理目标已存在处理」中开启。</p>
+          <div class="jo-upgrades" v-else><b>所有来源的替换记录</b>
+            <div v-for="r in data.upgrades">{{r.number}} · {{r.origin||"馒头"}} · {{phases[r.phase]}} {{r.reason}}<p v-for="move in r.rollback">{{move[0]}} → {{move[1]}}<span v-if="move[2]"> · 镜像 {{move[2]}}</span></p></div>
           </div>
         </template>
         <template v-if="section==='services'">

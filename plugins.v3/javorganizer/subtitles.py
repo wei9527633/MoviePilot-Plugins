@@ -467,7 +467,7 @@ def _extract_audio_speech_envelope(
     frame_hz: int = 10,
     timeout: int = 120,
 ) -> Optional[List[float]]:
-    """Stream bandpass-filtered speech envelope from local video via ffmpeg."""
+    """Read a local video or an authenticated loopback relay via ffmpeg."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         logger.warning("[JavOrganizer] 未检测到 ffmpeg，跳过音轨校轴")
@@ -505,7 +505,7 @@ def _extract_audio_speech_envelope(
     env: List[float] = []
     proc = None
     try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         buf = b""
         while True:
             assert proc.stdout is not None
@@ -533,7 +533,7 @@ def _extract_audio_speech_envelope(
         if proc.wait(timeout=timeout) != 0:
             return None
     except Exception as e:
-        logger.warning(f"[JavOrganizer] 提取音轨包络失败 ({video_path.name}): {e}")
+        logger.warning(f"[JavOrganizer] 提取音轨包络失败 ({getattr(video_path, 'name', '115')}): {type(e).__name__}")
         if proc:
             try:
                 proc.kill()
