@@ -1838,6 +1838,7 @@ return function render(_ctx, _cache) {
           const windows=flatten(result.conf).filter(n=>n.component==='VWindowItem')
           for(const w of windows)tabs.value[w.props.value.replace(/_tab$/,'')]=w.content
           if(!Object.keys(names).every(k=>tabs.value[k]?.length))throw Error()
+          if(!Object.hasOwn(model,'replace_delete_verified'))model.replace_delete_verified=result.model.replace_delete_verified===true
           mappings.value=String(model.dest_replace_dirs??model.mteam_ltx_dirs??result.model.dest_replace_dirs??'').split('\n').filter(x=>x.trim()).map(x=>x.split('=>').map(v=>v.trim()))
           ready.value=true
         }catch{error.value='设置加载不完整，已阻止保存。请刷新后重试。'}

@@ -108,7 +108,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "番号刮削助手"
     plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer-v2.png"
-    plugin_version = "2.4.8"
+    plugin_version = "2.4.9"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -8663,7 +8663,7 @@ class JavOrganizer(_PluginBase):
                 ),
             ),
             _row(_switch("replace_delete_verified", "验证通过后删除旧片和旧镜像", md=12,
-                         tip="仅适用于同番号验证后替换。开启后不保留回退副本，本地旧片将直接删除。")),
+                         tip="仅同番号验证后替换生效，默认开启。核验通过后直接删除本地旧片和旧镜像。关闭可保留回退副本。")),
             _row(_field("VTextarea", "dest_replace_dirs", "自定义替换目录", md=12, rows=4,
                         hint="仅同番号验证后替换生效。旧目录 => 新版目录，每行一组，首条优先。", persistentHint=True)),
             {"component": "VDivider", "props": {"class": "my-3"}},
@@ -10093,7 +10093,7 @@ class JavOrganizer(_PluginBase):
             "batch_offline_cooldown": 60,
             "batch_offline_action": "none",
             "mteam_enabled": False,
-            "replace_delete_verified": False,
+            "replace_delete_verified": replacement_files.DELETE_VERIFIED_DEFAULT,
             "dest_replace_dirs": (getattr(self, "_config", None) or {}).get("mteam_ltx_dirs", upgrades.DEFAULT),
             "mteam_run_once": False,
             "mteam_keyword": "LTX",

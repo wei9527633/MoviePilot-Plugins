@@ -344,7 +344,7 @@ def stage(plugin, chain, op, row, video, mapping, cloud=None, meta=None):
         require(src_stat == (cloud_stat(op.get_item_strict(video)) if cloud else plugin._source_stat(video)),
                 "来源变化")
         row.update(phase="staging", proofs=proofs, badges=parsed.watermark_badges,
-                   remove_old=plugin._config.get("replace_delete_verified") is True,
+                   remove_old=replacement_files.delete_verified(plugin),
                    subs=list(copied), digests={n: hashlib.sha256(p.read_bytes()).hexdigest()
                                              for n, p in copied.items()})
         save(plugin._mteam_store, number, row)
@@ -445,8 +445,11 @@ def finish(plugin, chain, op, row, source):
     if not emby(plugin, target, row.get("code"), required):
         return False
     folders = check_scope(plugin, row)
-    if row.get("remove_old"):
-        require(plugin._config.get("replace_delete_verified") is True, "旧版清理设置变化，已保留")
+    if row.get("remove_old") is True:
+        if local:
+            require(target.is_file() and target.resolve() == target
+                    and plugin._source_stat(target) == row["target_stat"], "播放核验期间新版文件变化")
+        require(replacement_files.delete_verified(plugin), "旧版清理设置变化，已保留")
         require(set(row["proofs"]) == {str(p) for p in folders}, "旧版目录变化")
         if row["phase"] == "switching":
             plan = row["cleanup_plan"]

@@ -157,7 +157,7 @@ class UpgradeTest(TestCase):
 
     def test_two_phase_transfer_and_archive(self):
         p = self.p
-        p._config.update(qb_auto_delete_enabled=False, emby_refresh_enabled=False)
+        p._config.update(replace_delete_verified=False, qb_auto_delete_enabled=False, emby_refresh_enabled=False)
         source = self.root/"TEST-101.mp4"
         source.write_bytes(b"film")
         old = self.sub/"TEST-101.strm"
@@ -262,9 +262,36 @@ class UpgradeTest(TestCase):
         p._add_history("本地整理", "TEST-101", "", "old", str(self.sub/src.name), [], "", "成功", "", "local")
         return src
 
+    def test_cleanup_default_and_explicit_opt_out(self):
+        from javorganizer import replacement_files as rf
+        self.assertTrue(rf.delete_verified(self.p))
+        for value in (False, None, "false", "true", 1):
+            self.p._config["replace_delete_verified"] = value
+            self.assertFalse(rf.delete_verified(self.p))
+
+    def test_cleanup_opt_out_during_verification(self):
+        src = self.local_example()
+        with patch.object(upgrades, "aligned"):
+            self.p._direct_transfer_local_file(src)
+        self.p._config["replace_delete_verified"] = False
+        with patch.object(upgrades, "emby", return_value=True):
+            self.p.run_ltx()
+        self.assertEqual(upgrades.ledger(self.p._mteam_store)["TEST-101"]["phase"], "review")
+        self.assertEqual((self.sub/src.name).read_bytes(), b"old")
+
+    def test_disappearing_new_video_keeps_old(self):
+        src = self.local_example()
+        with patch.object(upgrades, "aligned"):
+            result = self.p._direct_transfer_local_file(src)
+        def disappear(*args):
+            Path(result["dest"]).unlink()
+            return True
+        with patch.object(upgrades, "emby", side_effect=disappear):
+            self.p.run_ltx()
+        self.assertEqual((self.sub/src.name).read_bytes(), b"old")
+
     def test_cleanup_local_verified_only(self):
         p = self.p
-        p._config["replace_delete_verified"] = True
         src = self.local_example()
         with patch.object(upgrades,"aligned"):
             result = p._direct_transfer_local_file(src)
@@ -390,6 +417,7 @@ class UpgradeTest(TestCase):
 
     def test_local_no_mteam_archive_and_repeated_source(self):
         p = self.p
+        p._config["replace_delete_verified"] = False
         src = self.local_example()
         self.assertNotIn("TEST-101", p._auto_skip_numbers())
         with patch.object(upgrades, "aligned") as align:
@@ -435,7 +463,7 @@ class UpgradeTest(TestCase):
 
     def test_cloud_copy_before_verification(self):
         p = self.p
-        p._config.update(mteam_enabled=False, cloud115_enabled=True, cloud115_watch_dirs="/incoming",
+        p._config.update(replace_delete_verified=False, mteam_enabled=False, cloud115_enabled=True, cloud115_watch_dirs="/incoming",
                          dest_replace_dirs="ltx => ltx")
         old = self.root/"ltx"/"TEST-101"
         old.mkdir(parents=True)

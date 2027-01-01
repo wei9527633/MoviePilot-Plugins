@@ -14,6 +14,13 @@ from .subtitles import SUB_EXTS
 ART = ("-poster.jpg", "-thumb.jpg", "-fanart.jpg")
 
 
+DELETE_VERIFIED_DEFAULT = True
+
+
+def delete_verified(plugin):
+    return plugin._config.get("replace_delete_verified", DELETE_VERIFIED_DEFAULT) is True
+
+
 def reuse(folder, work, stem, parsed, badges, plugin):
     """Prepare local copies only. Old files stay untouched until playback is verified."""
     from PIL import Image
@@ -206,7 +213,7 @@ def switch(plugin, chain, op, row, plan, target, archive):
 
 def discard(plugin, chain, op, row, plan, archive=None):
     from .upgrades import require, enabled
-    require(enabled(plugin) and plugin._config.get("replace_delete_verified") is True,
+    require(enabled(plugin) and delete_verified(plugin),
             "删除设置已变化")
     old = Path(plan["path"])
     if not archive:
