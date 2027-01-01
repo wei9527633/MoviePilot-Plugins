@@ -1,4 +1,6 @@
-"""One local subtitle lookahead, independent of the serialized transfer path."""
+"""Local subtitle preparation independent of the serialized transfer path."""
+from concurrent.futures import Future
+from copy import copy
 import sys
 import tempfile
 import threading
@@ -96,6 +98,94 @@ def signature(plugin, src, parsed):
             parsed.has_chinese_sub, siblings, library)
 
 
+# Current uploads never evict the next title or depend on qB ownership.
+# An upload has already been admitted by its caller. Only read its local input.
+_upload_slots = vars(sys).setdefault("_javorganizer_upload_sub_slots", threading.BoundedSemaphore(2))
+
+
+def prepare(plugin, job, parsed, meta, stamp, stem):
+    src = job["src"]
+    with tempfile.TemporaryDirectory(prefix="jav-sub-") as work:
+        folder = Path(work).resolve()
+        if parsed.category == "domestic":
+            result = job["finder"]._from_local_sibling(src, folder, stem, parsed.number)
+        else:
+            runtime = int(getattr(meta, "runtime", 0) or 0)
+            result = job["finder"].find_and_prepare(
+                parsed=parsed, out_dir=folder, stem=stem, source_video=src,
+                expected_duration_sec=runtime*60 if runtime > 0 else None, cid_provider=None, meta=meta)
+        if signature(plugin, src, parsed) != stamp:
+            return False
+        job["stamp"] = stamp
+        if not result:
+            job["result"] = None
+            return False
+        p = Path(result.local_path)
+        if (p.resolve() != p or p.parent != folder or p.suffix.lower() not in SUB_EXTS
+                or not p.is_file() or not 0 < p.stat().st_size <= 8 * 1024 * 1024):
+            return False
+        job.update(data=p.read_bytes(), result=replace(result, local_path=""))
+        return True
+
+
+def during_upload(plugin, src, parsed, meta, filename, prepared=None):
+    """Start exactly one task for this local upload, including first-time downloads."""
+    if prepared is not None:
+        return prepared
+    finder = getattr(plugin, "_sub_finder", None)
+    cfg = plugin._config
+    if not (plugin._enabled and finder and cfg.get("sub_enabled", True)
+            and src.is_file() and src.resolve() == src and _upload_slots.acquire(False)):
+        return None
+    future = Future()
+    job = dict(src=src, config=cfg, finder=finder)
+    def run():
+        try:
+            if prepare(plugin, job, parsed_copy, meta, stamp, Path(filename).stem) or "result" in job:
+                future.set_result(job)
+            else:
+                future.set_result(None)
+        except Exception as exc:
+            logger.info(f"[JavOrganizer] 上传期间字幕准备失败，转入常规匹配 ({type(exc).__name__})")
+            future.set_result(None)
+        finally:
+            _upload_slots.release()
+    try:
+        parsed_copy = copy(parsed)
+        stamp = signature(plugin, src, parsed_copy)
+        logger.info(f"[JavOrganizer] 上传同时准备本地字幕 {parsed.number}")
+        threading.Thread(target=run, name="JavOrganizerUploadSub", daemon=True).start()
+        return future
+    except Exception:
+        _upload_slots.release()
+        return None
+
+
+def collect(prepared):
+    if not isinstance(prepared, Future):
+        return prepared
+    try:
+        return prepared.result(timeout=600)
+    except TimeoutError:
+        return None
+
+
+def consume(plugin, prepared, src, parsed, folder, stem):
+    """A completed search with no match is distinct from a failed or stale search."""
+    job = collect(prepared)
+    if not job or not plugin._enabled or not plugin._config.get("sub_enabled", True):
+        return False, None
+    if job["result"] is None:
+        try:
+            valid = (src == job["src"] and job["config"] is plugin._config
+                     and job["finder"] is plugin._sub_finder and job["stamp"] == signature(plugin, src, parsed))
+            return valid, None
+        except OSError:
+            return False, None
+    result = plugin._lookahead.materialize(plugin, job, src, parsed, folder, stem)
+    return bool(result), result
+
+
 class Lookahead:
     """Keep at most one result in RAM. Never store video, raw audio or signed playback URLs."""
 
@@ -171,21 +261,7 @@ class Lookahead:
                 return
             if not plugin._enabled or job["config"] is not plugin._config or job is not self.job:
                 return
-            with tempfile.TemporaryDirectory(prefix="jav-next-") as work:
-                folder = Path(work).resolve()
-                result = job["finder"].find_and_prepare(
-                    parsed=parsed, out_dir=folder, stem=parsed.output_stem, source_video=src,
-                    expected_duration_sec=(meta.runtime or 0) * 60 or None, cid_provider=None, meta=meta)
-                if not result:
-                    return
-                p = Path(result.local_path)
-                if (p.resolve() != p or p.parent != folder or p.suffix.lower() not in SUB_EXTS
-                        or not 0 < p.stat().st_size <= 8 * 1024 * 1024 or not p.is_file()):
-                    return
-                if signature(plugin, src, parsed) != stamp:
-                    return
-                job.update(stamp=stamp, data=p.read_bytes(), result=replace(result, local_path=""))
-                ok = True
+            ok = prepare(plugin, job, parsed, meta, stamp, parsed.output_stem)
         except Exception as exc:
             logger.info(f"[JavOrganizer] 提前匹配未完成，整理时重新匹配 ({type(exc).__name__})")
         finally:
@@ -201,6 +277,34 @@ class Lookahead:
                         timer.start()
                     else:
                         self._discard()
+
+    def claim(self, plugin, src, parsed, following=None):
+        """An unfinished prefetch must not postpone the start of a video upload."""
+        def take_and_continue():
+            job = self.take(plugin, src, parsed)
+            if following and following != src:
+                try:
+                    self.start(plugin, following)
+                except Exception as exc:
+                    logger.info(f"[JavOrganizer] 暂不提前匹配 ({type(exc).__name__})")
+            return job
+
+        with self.lock:
+            job = self._current()
+            pending = job and job["src"] == src and not job["done"].is_set()
+        if not pending:
+            return take_and_continue()
+        future = Future()
+        def wait():
+            try:
+                future.set_result(take_and_continue())
+            except Exception:
+                future.set_result(None)
+        try:
+            threading.Thread(target=wait, name="JavOrganizerClaim", daemon=True).start()
+        except RuntimeError:
+            return take_and_continue()
+        return future
 
     def take(self, plugin, src, parsed):
         with self.lock:

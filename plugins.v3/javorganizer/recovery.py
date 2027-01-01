@@ -11,7 +11,7 @@ from pathlib import Path
 from app.chain.storage import StorageChain
 from app.schemas import FileItem
 
-from . import maintenance, upgrades, upload_limit
+from . import maintenance, pipeline, upgrades, upload_limit
 from .artwork import generate_artwork_files
 from .cloud115 import PLUS, PROVIDERS
 from .nfo import write_nfo
@@ -135,7 +135,7 @@ def verify(plugin, src, parsed, row, chain):
     return folder, item, files
 
 
-def reupload(plugin, src, parsed, row, chain):
+def reupload(plugin, src, parsed, row, chain, meta, prepared=None):
     path = Path(row["path"])
     require(row["fileid"] and row["storage"] == PLUS and plugin._target_storage() == PLUS,
             "旧记录无法核实目标，未重新上传")
@@ -148,6 +148,9 @@ def reupload(plugin, src, parsed, row, chain):
             and op.get_item_strict(path) is None and plugin._source_stat(src) == row["stamp"]
             and plugin._enabled, "原视频状态变化，未重新上传")
     PROGRESS[str(src)] = "重新上传缺失视频"
+    if not any(Path(f.name).suffix.lower() in SUB_EXTS for f in current) and not (
+            path.parent.is_dir() and any(f.suffix.lower() in SUB_EXTS for f in path.parent.iterdir())):
+        prepared = pipeline.during_upload(plugin, src, parsed, meta, path.name, prepared)
     uploaded = upload_limit.upload(plugin, chain.upload_file, parent, src, path.name)
     item = op.get_item_strict(path)
     require(uploaded and item and item.fileid and str(uploaded.fileid) == str(item.fileid)
@@ -156,7 +159,7 @@ def reupload(plugin, src, parsed, row, chain):
     checkpoint(plugin, src, parsed.number, item)
     result = verify(plugin, src, parsed, plan(plugin, src, parsed.number), chain)
     require(result, "视频重传后无法确认，保留下载")
-    return result
+    return result, prepared
 
 
 def missing_art(plugin, tmp, meta, badges, path):
@@ -183,7 +186,7 @@ def mirror(source, target):
         os.link(staged, target)
 
 
-def repair(plugin, src, parsed, meta, chain, folder, item, files):
+def repair(plugin, src, parsed, meta, chain, folder, item, files, prepared=None):
     cfg = plugin._config
     path = Path(item.path)
     stem = path.stem
@@ -231,9 +234,10 @@ def repair(plugin, src, parsed, meta, chain, folder, item, files):
                     names.append(name)
         if not remote_subs and not local_subs and cfg.get("sub_enabled", True) and getattr(plugin, "_sub_finder", None):
             PROGRESS[str(src)] = "匹配缺失字幕"
-            if parsed.category == "domestic":
+            searched, sub = pipeline.consume(plugin, prepared, src, parsed, tmp, stem)
+            if not searched and parsed.category == "domestic":
                 sub = plugin._sub_finder._from_local_sibling(src, tmp, stem, parsed.number)
-            else:
+            elif not searched:
                 sub = plugin._sub_finder.find_and_prepare(parsed=parsed, out_dir=tmp, stem=stem,
                     source_video=src, cid_provider=None, expected_duration_sec=(meta.runtime or 0)*60 or None, meta=meta)
             if sub and sub.local_path:
@@ -291,7 +295,7 @@ def repair(plugin, src, parsed, meta, chain, folder, item, files):
     return badges
 
 
-def resume(plugin, src, parsed, row, post_lock, cloud_lock):
+def resume(plugin, src, parsed, row, post_lock, cloud_lock, prepared=None):
     name = str(src)
     PROGRESS[name] = "核对原视频和附件"
     chain = StorageChain()
@@ -299,16 +303,16 @@ def resume(plugin, src, parsed, row, post_lock, cloud_lock):
     with post_lock, cloud_lock:
         require(plugin._enabled and config is plugin._config, "设置已变化，请重试")
         inventory = verify(plugin, src, parsed, row, chain)
-        if inventory is None:
-            inventory = reupload(plugin, src, parsed, row, chain)
-        folder, item, entries = inventory
-        path = Path(item.path)
-        checkpoint(plugin, src, parsed.number, item)
         parsed = plugin._enrich_parsed_from_mteam(parsed)
         meta = plugin._scraper.get_cached(parsed.number) or plugin._scrape_and_translate(parsed)
         require(meta and meta.number == parsed.number and meta.source != "local", "未匹配到原视频资料")
+        if inventory is None:
+            inventory, prepared = reupload(plugin, src, parsed, row, chain, meta, prepared)
+        folder, item, entries = inventory
+        path = Path(item.path)
+        checkpoint(plugin, src, parsed.number, item)
         PROGRESS[name] = "补齐缺失的 NFO 和图片"
-        badges = repair(plugin, src, parsed, meta, chain, folder, item, entries)
+        badges = repair(plugin, src, parsed, meta, chain, folder, item, entries, prepared)
         webhook = plugin._config.get("webhook_url")
         if webhook and not stream_ok(path, item):
             require(not path.with_suffix(".strm").exists(), "STRM 指向其他视频，已保留文件")

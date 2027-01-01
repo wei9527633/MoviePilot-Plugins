@@ -21,7 +21,7 @@ from app.chain.storage import StorageChain
 from app.log import logger
 from app.schemas import FileItem
 
-from . import upload_limit, replacement_files
+from . import pipeline, upload_limit, replacement_files
 from . import subtitles
 from .cloud115 import PROVIDERS, stream_url
 from .parser import parse_file, is_video_file
@@ -348,6 +348,7 @@ def stage(plugin, chain, op, row, video, mapping, cloud=None, meta=None):
                    subs=list(copied), digests={n: hashlib.sha256(p.read_bytes()).hexdigest()
                                              for n, p in copied.items()})
         save(plugin._mteam_store, number, row)
+        prepared = None
         if local:
             dest.mkdir(parents=True)
             require(plugin._transfer_local_file(video, target, mode="link") in ("link", "copy")
@@ -364,6 +365,8 @@ def stage(plugin, chain, op, row, video, mapping, cloud=None, meta=None):
             if cloud:
                 require(op.copy(cloud, dest, target.name), "115 新版复制未确认")
             else:
+                if not copied:
+                    prepared = pipeline.during_upload(plugin, video, parsed, meta, target.name)
                 require(upload_limit.upload(plugin, chain.upload_file, folder, video, target.name), "新版上传未确认")
             item = op.get_item_strict(target)
             require(item and item.fileid and item.pickcode and (same_cloud_file(cloud, item, False)
@@ -378,7 +381,7 @@ def stage(plugin, chain, op, row, video, mapping, cloud=None, meta=None):
                 require(readback and Path(readback).read_bytes() == path.read_bytes(), "字幕回读不一致")
         plugin._post_process_item("验证替换", parsed, None if cloud else video, item, folder,
                                   pre_scraped_meta=meta, sub_searched=bool(copied), sync_emby=False,
-                                  reuse_folder=folders[0])
+                                  reuse_folder=folders[0], prepared=pipeline.collect(prepared))
         if plugin._config.get("emby_refresh_enabled"):
             plugin._refresh_emby(item)
         row.update(phase="verify", since=time.time())
@@ -643,7 +646,6 @@ def mteam_video(plugin, row):
 
 
 def process(plugin, cloud_lock, post_lock):
-    from . import pipeline
     store = plugin._mteam_store
     checked = 0
     for num, row in reversed(list(ledger(store).items())):

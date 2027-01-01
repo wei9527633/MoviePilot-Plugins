@@ -357,6 +357,120 @@ class TestOrganizerV2(unittest.TestCase):
         p._sub_finder.find_and_prepare.side_effect = match
         return src, item, chain
 
+    def upload_overlap(self, retry=False, fail=False):
+        import threading
+        from javorganizer import recovery
+        src, item, chain = self.ahead_fixture()
+        p = self.p
+        recovery.clear(p, src)
+        entries = chain.list_files()
+        entries.remove(item)
+        entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+        match = p._sub_finder.find_and_prepare.side_effect
+        def block(**kw):
+            entered.set()
+            try:
+                self.assertTrue(release.wait(3))
+                return match(**kw)
+            finally:
+                finished.set()
+        p._sub_finder.find_and_prepare.side_effect = block
+        overlapping = []
+        def upload(folder, path, name):
+            if path == src:
+                overlapping.append(entered.wait(2) and not finished.is_set())
+                release.set()
+                if fail:
+                    return None
+                entries.append(item)
+                return item
+            rec = NS(name=name, type="file", fileid="20", size=path.stat().st_size)
+            entries.append(rec)
+            return rec
+        chain.list_files.side_effect = lambda *a,**k:list(entries)
+        chain.upload_file.side_effect = upload
+        p._get_cloud_oper.return_value.get_item_strict.side_effect = lambda path: item if item in entries else None
+        p._ensure_cloud_folder = MagicMock(return_value=chain.get_item.return_value)
+        p._scrape_and_translate = MagicMock(return_value=p._scraper.get_cached.return_value)
+        folder = str(Path(item.path).parent)
+        with patch("javorganizer.StorageChain",return_value=chain), patch(
+                "javorganizer.build_target_paths",return_value=(folder,item.path,None)), patch(
+                "javorganizer.upgrades.accept",return_value=None), patch.object(p,"_reconcile_mp_transfer_history"), patch(
+                "javorganizer.recovery.is_retry",return_value=retry), patch(
+                "javorganizer.generate_artwork_files",return_value={}):
+            result = p._direct_transfer_local_file(src)
+        self.assertEqual(overlapping,[True],result)
+        self.assertTrue(finished.wait(3))
+        self.assertEqual(result["success"],not fail,result)
+        p._sub_finder.find_and_prepare.assert_called_once()
+        self.assertEqual(sum(call.args[1]==src for call in chain.upload_file.call_args_list),1)
+        if fail:
+            self.assertFalse(p._mteam_store.list_pending_cleanups())
+            chain.upload_file.assert_called_once()
+        else:
+            self.assertEqual(sum(call.args[-1].endswith(".srt") for call in chain.upload_file.call_args_list),1)
+
+    def test_new_download_subtitles_overlap_upload(self):
+        self.upload_overlap()
+
+    def test_retry_subtitles_overlap_upload(self):
+        self.upload_overlap(retry=True)
+
+    def test_failed_upload_never_publishes_prepared_subtitle(self):
+        self.upload_overlap(fail=True)
+
+    def test_upload_worker_no_match_or_error(self):
+        from javorganizer import pipeline
+        src, item, chain = self.ahead_fixture()
+        parsed = parse_file(src)
+        p = self.p
+        for effect, searched in [(lambda **kw:None,True),(TimeoutError(),False)]:
+            p._sub_finder.find_and_prepare.side_effect = effect
+            result = pipeline.during_upload(p,src,parsed,None,item.name)
+            self.assertEqual(pipeline.consume(p,result,src,parsed,self.library,"test"),(searched,None))
+        p._config["sub_enabled"] = False
+        self.assertIsNone(pipeline.during_upload(p,src,parsed,None,item.name))
+        chain.upload_file.assert_not_called()
+
+    def test_current_upload_invalidated_by_sidecar_or_settings(self):
+        from javorganizer import pipeline
+        src, item, chain = self.ahead_fixture()
+        p = self.p
+        parsed = parse_file(src)
+        for change in ("subtitle","config","video"):
+            job = pipeline.collect(pipeline.during_upload(p,src,parsed,None,item.name))
+            self.assertTrue(job and job["result"])
+            if change=="config":
+                p._config = p._config.copy()
+            elif change=="video":
+                src.write_bytes(b"replaced")
+            else:
+                src.with_suffix(".srt").write_text("new")
+            self.assertEqual(pipeline.consume(p,job,src,parsed,self.library,"test"),(False,None))
+
+    def test_running_lookahead_claim_does_not_block_or_duplicate(self):
+        import threading
+        from javorganizer import pipeline
+        src, item, chain = self.ahead_fixture()
+        p, parsed = self.p, parse_file(src)
+        entered, release = threading.Event(), threading.Event()
+        match = p._sub_finder.find_and_prepare.side_effect
+        def block(**kw):
+            entered.set()
+            release.wait(3)
+            return match(**kw)
+        p._sub_finder.find_and_prepare.side_effect = block
+        self.assertTrue(p._lookahead.start(p,src))
+        self.assertTrue(entered.wait(2))
+        try:
+            pending = p._lookahead.claim(p,src,parsed)
+            self.assertFalse(pending.done())
+            self.assertIs(pipeline.during_upload(p,src,parsed,None,item.name,pending),pending)
+        finally:
+            release.set()
+        self.assertTrue(pipeline.consume(p,pending,src,parsed,self.library,"test")[1].synced)
+        p._sub_finder.find_and_prepare.assert_called_once()
+
     def test_lookahead_local_and_single_use(self):
         src, item, chain = self.ahead_fixture()
         a = self.p._lookahead

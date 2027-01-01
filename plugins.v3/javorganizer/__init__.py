@@ -108,7 +108,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "番号刮削助手"
     plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer-v2.png"
-    plugin_version = "2.4.9"
+    plugin_version = "2.4.10"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -138,6 +138,7 @@ class JavOrganizer(_PluginBase):
         self._cleanup_lock = _RT.setdefault("qb_cleanup", threading.Lock())
         self._rescue_lock = _RT.setdefault("rescue_lock", threading.Lock())
         self._lookahead = pipeline.Lookahead()
+        self._mp_ahead = pipeline.Lookahead()
         self._rescue_exec_lock = _RT.setdefault("rescue_exec", threading.Lock())
         self._stranded_rescue_lock = threading.Lock()
         self._manual_rescrape_lock = threading.Lock()
@@ -1991,6 +1992,12 @@ class JavOrganizer(_PluginBase):
         ed.updated_str = rename_str
         ed.source = "JavOrganizer"
         logger.info(f"[JavOrganizer] 整理重命名分流: {source_path} -> {rename_str}")
+        # MoviePilot controls native uploads. Rename is the last pre-transfer event.
+        if in_watch and self._target_storage() in PROVIDERS and is_video_file(source_path):
+            try:
+                self._mp_ahead.start(self, Path(source_path))
+            except Exception as exc:
+                logger.info(f"[JavOrganizer] 原生整理暂不预匹配 ({type(exc).__name__})")
 
     @eventmanager.register(EventType.TransferComplete)
     def handle_transfer_complete(self, event: Event):
@@ -2096,16 +2103,14 @@ class JavOrganizer(_PluginBase):
                 prepared = None
                 if backlog and self._target_storage() in PROVIDERS:
                     recovery.PROGRESS[src_path] = "核对提前匹配的字幕"
-                    prepared = self._lookahead.take(self, local_file, self._enrich_parsed_from_mteam(parse_file(local_file)))
-                    if following and following != local_file:
-                        try:
-                            self._lookahead.start(self, following)
-                        except Exception as exc:
-                            logger.info(f"[JavOrganizer] 暂不提前匹配 ({type(exc).__name__})")
+                    prepared = self._lookahead.claim(
+                        self, local_file, self._enrich_parsed_from_mteam(parse_file(local_file)), following)
+                elif self._target_storage() in PROVIDERS:
+                    prepared = self._mp_ahead.claim(self, local_file, self._enrich_parsed_from_mteam(parse_file(local_file)))
                 recovery.PROGRESS[src_path] = "检查原始上传记录"
                 prior = recovery.plan(self, local_file, parsed.number) if not replacement_only else None
                 if prior:
-                    res_out = recovery.resume(self, local_file, parsed, prior, _POST_LOCK, _U115_LOCK)
+                    res_out = recovery.resume(self, local_file, parsed, prior, _POST_LOCK, _U115_LOCK, prepared)
                     return res_out
                 recovery.PROGRESS[src_path] = "判断是否需要替换"
                 result = upgrades.accept(self, parsed, local_file, _POST_LOCK, _U115_LOCK)
@@ -2246,6 +2251,7 @@ class JavOrganizer(_PluginBase):
                     else:
                         logger.info(f"[JavOrganizer] 接管上传本地影片到 115: {local_file.name} -> {file_abs}")
                         recovery.PROGRESS[src_path] = "提交视频到 115"
+                        prepared = pipeline.during_upload(self, local_file, parsed, meta, dest_name, prepared)
                         uploaded = upload_limit.upload(self, sc.upload_file, dest_dir, local_file, dest_name)
                         if plus:
                             target_item = op.get_item_strict(Path(file_abs))
@@ -2261,11 +2267,12 @@ class JavOrganizer(_PluginBase):
                         res_out = {"success": False, "reason": "upload_failed", "dest": file_abs}
                         return res_out
 
+                prepared = pipeline.collect(prepared)
                 if recovery.is_retry(self, local_file):
                     recovery.checkpoint(self, local_file, parsed.number, target_item)
                     proof = recovery.plan(self, local_file, parsed.number)
                     recovery.require(proof, "视频已传，无法保存上传记录")
-                    res_out = recovery.resume(self, local_file, parsed, proof, _POST_LOCK, _U115_LOCK)
+                    res_out = recovery.resume(self, local_file, parsed, proof, _POST_LOCK, _U115_LOCK, prepared)
                     self._reconcile_mp_transfer_history(local_file, parsed, meta, target_item, dest_dir)
                     return res_out
                 recovery.PROGRESS[src_path] = "生成并核验附件"
@@ -2378,6 +2385,8 @@ class JavOrganizer(_PluginBase):
         raw_event_data: Optional[Dict[str, Any]] = None,
         *, prepared=None, meta=None,
     ) -> bool:
+        if raw_event_data is not None and source_video and entry_type == "qB整理" and not prepared:
+            prepared = self._mp_ahead.take(self, source_video, self._enrich_parsed_from_mteam(parsed))
         with _POST_LOCK:
             tracked = entry_type == "qB整理" and source_video and target_item.storage in PROVIDERS
             try:
@@ -2475,7 +2484,7 @@ class JavOrganizer(_PluginBase):
             sub_finder = getattr(self, "_sub_finder", None)
             # 1. Subtitles first (domestic skips online foreign/JAV sub search; reuse prefetched subtitle if ready)
             if prepared and not sub_searched and not cloud_sibling_subs and self._config.get("sub_enabled", True):
-                sub_res = self._lookahead.materialize(self, prepared, source_video, parsed, tmp, stem)
+                sub_searched, sub_res = pipeline.consume(self, prepared, source_video, parsed, tmp, stem)
             if sub_res:
                 if sub_res.language == "chs" and self._config.get("sub_auto_badge", True):
                     parsed.has_chinese_sub = True
@@ -7019,6 +7028,7 @@ class JavOrganizer(_PluginBase):
                     if self._target_storage() != "local":
                         if sc is None:
                             sc = StorageChain()
+                        prepared = None
                         uploaded_item: Optional[FileItem] = None
                         dest_dir_item = None
                         err_reason = ""
@@ -7063,12 +7073,14 @@ class JavOrganizer(_PluginBase):
                                         dest_stem = PurePosixPath(dest_name).stem
                                         dest_file_abs = f"{dest_folder.rstrip('/')}/{dest_name}"
                                         logger.info(f"[JavOrganizer] 手动整理上传本地影片到 115: {src_local_path.name} -> {dest_file_abs}")
+                                        prepared = pipeline.during_upload(self, src_local_path, parsed, meta, dest_name)
                                         uploaded_item = upload_limit.upload(self, sc.upload_file, dest_dir_item, src_local_path, dest_name) or sc.get_item(
                                             FileItem(storage=self._cloud_storage_name(), path=dest_file_abs)
                                         )
                                         if not uploaded_item:
                                             err_reason = "upload_failed"
                                 else:
+                                    prepared = pipeline.during_upload(self, src_local_path, parsed, meta, dest_name)
                                     logger.info(f"[JavOrganizer] 手动整理上传本地影片到 115: {src_local_path.name} -> {dest_file_abs}")
                                     uploaded_item = upload_limit.upload(self, sc.upload_file, dest_dir_item, src_local_path, dest_name) or sc.get_item(
                                         FileItem(storage=self._cloud_storage_name(), path=dest_file_abs)
@@ -7102,6 +7114,7 @@ class JavOrganizer(_PluginBase):
                             source_video=src_local_path,
                             target_item=uploaded_item,
                             target_diritem=dest_dir_item,
+                            prepared=pipeline.collect(prepared),
                             refresh_artwork=refresh_artwork,
                             sync_emby=sync_emby,
                             pre_scraped_meta=meta,
@@ -10590,6 +10603,8 @@ class JavOrganizer(_PluginBase):
         self._enabled = False
         if getattr(self, "_lookahead", None):
             self._lookahead.reset()
+        if getattr(self, "_mp_ahead", None):
+            self._mp_ahead.reset()
         tg_bot = getattr(self, "_tg_bot", None)
         if tg_bot is not None:
             try:
