@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -18,32 +21,52 @@ class GfriendsResolver:
     def __init__(self, cache_dir: Path, client: HttpClient):
         self.cache_file = cache_dir / "gfriends_tree.json"
         self.client = client
+        self._lock = threading.Lock()
         self._index: Optional[Dict[str, str]] = None
         self._simp_index: Optional[Dict[str, str]] = None
+        self._retry_after: float = 0.0
 
     def _load_index(self) -> Dict[str, str]:
         if self._index is not None:
             return self._index
-        data = None
-        if self.cache_file.exists():
-            try:
-                age = time.time() - self.cache_file.stat().st_mtime
-                if age < 7 * 86400:
-                    data = json.loads(self.cache_file.read_text(encoding="utf-8"))
-            except Exception:
-                data = None
-        if data is None:
-            data = self.client.get_json(GFRIENDS_TREE_URL)
-            if isinstance(data, dict):
+        with self._lock:
+            if self._index is not None:
+                return self._index
+            if self._retry_after > time.time():
+                return {}
+            data = None
+            if self.cache_file.exists():
                 try:
-                    self.cache_file.parent.mkdir(parents=True, exist_ok=True)
-                    self.cache_file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+                    age = time.time() - self.cache_file.stat().st_mtime
+                    if age < 7 * 86400:
+                        data = json.loads(self.cache_file.read_text(encoding="utf-8"))
                 except Exception:
-                    pass
-        idx: Dict[str, str] = {}
-        simp_idx: Dict[str, str] = {}
-        content = data.get("Content") if isinstance(data, dict) else None
-        if isinstance(content, dict):
+                    data = None
+            if data is None:
+                data = self.client.get_json(GFRIENDS_TREE_URL)
+                if isinstance(data, dict):
+                    try:
+                        self.cache_file.parent.mkdir(parents=True, exist_ok=True)
+                        fd, tmp_name = tempfile.mkstemp(prefix=".gfriends_", suffix=".tmp", dir=str(self.cache_file.parent))
+                        try:
+                            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                                json.dump(data, fh, ensure_ascii=False)
+                            os.replace(tmp_name, self.cache_file)
+                        finally:
+                            if os.path.exists(tmp_name):
+                                try:
+                                    os.unlink(tmp_name)
+                                except OSError:
+                                    pass
+                    except Exception:
+                        pass
+            if not isinstance(data, dict) or not isinstance(data.get("Content"), dict):
+                # Do not permanently cache an empty dict on transient network failure.
+                self._retry_after = time.time() + 300.0
+                return {}
+            idx: Dict[str, str] = {}
+            simp_idx: Dict[str, str] = {}
+            content = data.get("Content")
             for folder, files in content.items():
                 if not isinstance(files, dict):
                     continue
@@ -60,9 +83,9 @@ class GfriendsResolver:
                         for key in (simp, simp_nospace):
                             if key and key not in simp_idx:
                                 simp_idx[key] = url
-        self._index = idx
-        self._simp_index = simp_idx
-        return idx
+            self._index = idx
+            self._simp_index = simp_idx
+            return idx
 
     @staticmethod
     def _candidate_names(actor_name: str) -> List[str]:

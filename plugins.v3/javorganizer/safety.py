@@ -98,3 +98,94 @@ def qb_manifest(qb, torrent, roots):
             return {}
         paths[path] = int(f.size)
     return paths
+
+
+_EXTRA = re.compile(
+    r"(?i)(?<![a-z0-9])(?:omake|samples?|trailers?|previews?|bonus|extras?|promo|ads?|teaser|特典|花絮|"
+    r"附赠|附贈|赠品|广告|廣告|样片|樣片|预告片?|預告片?|おまけ)(?![a-z0-9])")
+_PART = re.compile(r"(?i)(?:^|[-_. ])(?:cd|part|disc|disk|pt)[ ._-]*\d+(?!\d)|[-_]\d(?=[-_. ]|$)")
+
+
+def _marked_extra(path):
+    return bool(_EXTRA.search(path.stem) or _EXTRA.fullmatch(path.parent.name))
+
+
+def main_videos(paths):
+    """Drop extras only when there is a unique, identifiable full-length movie."""
+    videos = sorted({Path(p) for p in paths if is_video_file(p)})
+    if len(videos) < 2:
+        return videos
+    try:
+        if any(not p.is_file() or p.resolve() != p for p in videos):
+            return videos
+        sizes = {p: p.stat().st_size for p in videos}
+    except OSError:
+        return videos
+    main = max(videos, key=sizes.get)
+    parsed = parse_file(main)
+    if (not parsed or parsed.part_suffix or _marked_extra(main) or _PART.search(main.stem)
+            or sizes[main] < 50 * 1024**2):
+        return videos
+    for other in videos:
+        if other == main:
+            continue
+        if other.parent != main.parent and not (
+                other.parent.parent == main.parent and _EXTRA.fullmatch(other.parent.name)):
+            return videos
+        if not 0 < sizes[other] * 3 < sizes[main]:
+            return videos
+        number = parse_file(other.name)
+        if number and (number.part_suffix or number.number.upper() != parsed.number.upper()):
+            return videos
+        if not _marked_extra(other):
+            return videos
+    return [main]
+
+
+def bonus_main(path):
+    """Use the same rule in native MP, watch, manual retry and qB cleanup."""
+    path = Path(path)
+    if not is_video_file(path) or not _marked_extra(path):
+        return None
+    parent = path.parent
+    root = parent.parent if _EXTRA.fullmatch(parent.name) else parent
+    try:
+        files = [p for p in root.iterdir() if is_video_file(p)]
+        if root != parent:
+            files.extend(p for p in parent.iterdir() if is_video_file(p))
+    except OSError:
+        return None
+    movies = main_videos(files)
+    return movies[0] if len(movies) == 1 and path in files and path != movies[0] else None
+
+
+def cleanup_files(files, task):
+    """Require receipts for all main videos and a closed, isolated qB file list."""
+    videos = main_videos(files)
+    if not videos:
+        return {}
+    if len(files) == len(videos):
+        return files
+    folder = Path(getattr(task, "content_path", "") or "")
+    root = Path(task.save_path)
+    if (not folder.is_absolute() or not folder.is_dir() or folder.resolve() != folder
+            or root not in folder.parents or any(folder not in p.parents for p in files)):
+        return {}
+    subdirs = {p.parent for p in files if p.parent != folder}
+    if (any(p.parent != folder or not _EXTRA.fullmatch(p.name) for p in subdirs)
+            or set(folder.rglob("*")) != set(files) | subdirs):
+        return {}
+    stems = {p.stem.casefold() for p in videos}
+    for path in set(files) - set(videos):
+        ext, name = path.suffix.lower(), path.stem.casefold()
+        if ext == ".nfo" and (name in stems or name == "movie"):
+            continue
+        if ext in (".jpg", ".jpeg", ".png", ".webp"):
+            art = r"(?:poster|thumb|fanart|landscape|folder|cover|banner|logo|clearlogo|discart)\d*"
+            if name in stems or re.fullmatch(art, name) or any(
+                    re.fullmatch(re.escape(stem) + "[-_.]" + art, name) for stem in stems):
+                continue
+        if is_video_file(path) and len(videos) == 1 and _marked_extra(path):
+            continue
+        return {}
+    return {p:files[p] for p in videos}

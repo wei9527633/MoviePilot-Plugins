@@ -88,11 +88,13 @@ def scrape(client: HttpClient, number: str) -> Optional[JavMetadata]:
                 timeout=client.timeout,
                 allow_redirects=True,
             )
+            client.track_status(r)
             if r.status_code == 200 and "/video/" in str(getattr(r, "url", "")):
                 r.encoding = "utf-8" if not r.encoding or r.encoding.lower() == "iso-8859-1" else r.encoding
                 resp = r
                 break
         except Exception:
+            client._local.failure = True
             continue
 
     if not resp:

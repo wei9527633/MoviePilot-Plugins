@@ -17,6 +17,7 @@ from app.schemas import FileItem
 
 from . import upload_limit
 from .artwork import generate_artwork_files
+from .db import connect_db, is_in_mirror_root
 from .nfo import write_nfo
 from .parser import is_video_file, parse_file
 from .router import build_target_paths
@@ -42,7 +43,7 @@ def inspect_files(video, files, number):
 
 
 def library_rows(plugin, before, limit, ids):
-    with sqlite3.connect(plugin._history_db) as db:
+    with connect_db(plugin._history_db) as db:
         db.row_factory = sqlite3.Row
         sql = """SELECT * FROM organize_history WHERE id IN
                  (SELECT max(id) FROM organize_history WHERE status='成功' AND dest_path<>'' GROUP BY dest_path,storage)"""
@@ -217,7 +218,7 @@ def audit(plugin, lock, action, ids, limit, before):
                         _publish_file(plugin, chain, storage, path, files[0], expected_size=rec["size"])
                         rec["written"].append(files[0].name)
                         rec[part] = True
-                        if storage != "local" and path.is_relative_to("/媒体库") and plugin._config.get("mirror_local_media", True):
+                        if storage != "local" and is_in_mirror_root(path, plugin._config) and plugin._config.get("mirror_local_media", True):
                             mirror = path.parent / files[0].name
                             if mirror.is_file() and not mirror.is_symlink() and path.parent.resolve() == path.parent:
                                 _publish_file(plugin, None, "local", path, files[0], mirror=True)
@@ -323,7 +324,7 @@ def dashboard(plugin):
     if store:
         data["cooldown"] = json.loads(store.get_state("cooldown", "{}"))
         data["report"] = json.loads(store.get_state("maintenance", "{}"))
-        with sqlite3.connect(store.db_path) as db:
+        with connect_db(store.db_path) as db:
             data["review"] = db.execute("SELECT count(*) FROM qb_cleanup_queue WHERE status='review'").fetchone()[0]
     return data
 
@@ -334,7 +335,7 @@ def daily(plugin):
     store = plugin._mteam_store
     if store.get_state("daily") == day or datetime.now().hour < 8:
         return
-    with sqlite3.connect(plugin._history_db) as db:
+    with connect_db(plugin._history_db) as db:
         success, failed, subs = db.execute("""SELECT sum(status='成功'),sum(status='失败'),
             sum(status='成功' AND subtitle_source<>'') FROM organize_history WHERE created_at LIKE ?""",
             (day+"%",)).fetchone()

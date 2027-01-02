@@ -171,11 +171,13 @@ def _match_condition(cond: str, parsed: ParsedFile, meta: Optional[JavMetadata] 
             return True
         if t in ("amateur", "素人") and parsed.category == "amateur":
             return True
-        if t in ("4k", "8k") and (parsed.is_4k or parsed.is_8k):
+        if t == "4k" and parsed.is_4k:
             return True
-        if t.startswith("studio:") and t[7:] in studio_text:
+        if t == "8k" and parsed.is_8k:
             return True
-        if t.startswith("tag:") and t[4:] in tags_text:
+        if t.startswith("studio:") and t[7:] and t[7:] in studio_text:
+            return True
+        if t.startswith("tag:") and t[4:] and t[4:] in tags_text:
             return True
     return False
 

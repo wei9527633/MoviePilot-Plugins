@@ -126,10 +126,28 @@ def remove_local(folder, files):
     folder.rmdir()
 
 
+def check_duplicates(items, number):
+    """115 can contain two copies of one poster. Keep both file IDs in every proof."""
+    from .upgrades import require
+    seen = {}
+    for x in items:
+        first = seen.setdefault(x.name, x)
+        if first is x:
+            continue
+        stem = x.name.removesuffix("-poster.jpg")
+        parsed = parse_file(stem + ".mp4")
+        require(stem != x.name and parsed and parsed.number.upper() == number.upper()
+                and x.type == first.type == "file" and x.size and x.size == first.size
+                and x.fileid and first.fileid and str(x.fileid) != str(first.fileid),
+                "无法核对旧目录")
+    require(len({(x.name, str(x.fileid)) for x in items}) == len(items), "旧版清单重复")
+
+
 def cloud_files(chain, folder, name):
     from .upgrades import require
     items = chain.list_files(folder, recursion=False)
-    require(items and len({x.name for x in items}) == len(items), "旧片清单无法确认")
+    require(items, "旧片清单无法确认")
+    check_duplicates(items, parse_file(name).number)
     files = {}
     for x in items:
         require(x.fileid and Path(x.name).name == x.name, "旧片文件身份异常")
@@ -143,7 +161,10 @@ def cloud_files(chain, folder, name):
         else:
             require(x.type == "file" and (x.name == name or allowed(x.name, Path(name).stem)),
                     "旧片目录包含未知文件，停止清理")
-        files[x.name] = [str(x.fileid), x.size]
+        files.setdefault(x.name, []).append([str(x.fileid), x.size])
+    for key in list(files):
+        if "/" not in key:
+            files[key] = files[key][0] if len(files[key]) == 1 else sorted(files[key])
     require(name in files, "旧片已变化")
     return files
 
@@ -157,8 +178,9 @@ def plan(chain, remote, folder, video, row):
         listing = cloud_files(chain, remote, name)
         expected = row["proofs"][str(folder)]
         require(str(remote.fileid) == expected[0] and
-                {k: v for k,v in listing.items() if "/" not in k} ==
-                {x[0]:x[1:] for x in expected[1]}, "云端目录已变化")
+                sorted([k, *entry] for k, values in listing.items() if "/" not in k
+                       for entry in (values if isinstance(values[0], list) else [values]))
+                == expected[1], "云端目录已变化")
         require(str(video.fileid) != row["fileid"], "新旧视频身份相同")
         plan.update(remote=str(remote.fileid), listing=listing)
     return plan
@@ -216,8 +238,17 @@ def discard(plugin, chain, op, row, plan, archive=None):
     require(enabled(plugin) and delete_verified(plugin),
             "删除设置已变化")
     old = Path(plan["path"])
+    staged = Path(row["staged"]) if archive else None
+    staged_present = False
     if not archive:
         require(local_files(old, Path(plan["name"]), op is not None) == plan["files"], "旧文件变化")
+    else:
+        require(staged.parent == old.parent and staged != old and staged.resolve() == staged, "临时镜像路径异常")
+        if staged.exists():
+            # Verify staged local mirror BEFORE irreversibly deleting 115 archive.
+            # If OneStrm already removed the renamed staged directory during switching, skip local removal.
+            require(local_files(staged, Path(row["target"]), True) == row["staged_files"], "临时镜像变化")
+            staged_present = True
     if op is not None:
         from .upgrades import matches
         current = Path(row["target"])
@@ -232,9 +263,7 @@ def discard(plugin, chain, op, row, plan, archive=None):
                 cloud_files(chain, remote, plan["name"]) == plan["listing"], "旧版身份变化，未删除")
         require(op.delete(remote) and not op.get_item_strict(path), "115 旧片清理未确认")
     if archive:
-        staged = Path(row["staged"])
-        require(staged.parent == old.parent and staged != old and staged.resolve() == staged
-                and local_files(staged, Path(row["target"]), True) == row["staged_files"], "临时镜像变化")
-        remove_local(staged, row["staged_files"])
+        if staged_present and staged.exists():
+            remove_local(staged, row["staged_files"])
     else:
         remove_local(old, plan["files"])

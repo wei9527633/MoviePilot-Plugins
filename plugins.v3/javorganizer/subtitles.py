@@ -15,6 +15,7 @@ import threading
 import time
 import urllib.parse
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -630,6 +631,7 @@ def _estimate_offset_sec(
             return sum(a_norm[t] * s_arr[t + off] for t in range(limit))
 
         coarse = [(lag, _dot(lag)) for lag in range(-max_lag, max_lag + 1, frame_hz)]
+        coarse_vals = [v for _, v in coarse]
         coarse.sort(key=lambda x: x[1], reverse=True)
         cand_vals: Dict[int, float] = {k: v for k, v in coarse}
         for top_lag, _ in coarse[:3]:
@@ -638,9 +640,9 @@ def _estimate_offset_sec(
                     cand_vals[lag] = _dot(lag)
         best_lag, best_corr = max(cand_vals.items(), key=lambda x: x[1])
         corr_zero = cand_vals.get(0) or _dot(0)
-        all_v = list(cand_vals.values())
-        mean_v = sum(all_v) / len(all_v)
-        std_v = math.sqrt(sum((v - mean_v) ** 2 for v in all_v) / len(all_v)) + 1e-9
+        # Compute mean/std over the uniformly sampled coarse grid so peak refinement points don't skew z-score.
+        mean_v = sum(coarse_vals) / len(coarse_vals)
+        std_v = math.sqrt(sum((v - mean_v) ** 2 for v in coarse_vals) / len(coarse_vals)) + 1e-9
 
     z_score = (best_corr - mean_v) / std_v
     offset_sec = best_lag / float(frame_hz)
@@ -1344,7 +1346,10 @@ class SubtitleFinder:
         enable_ffsubsync: Optional[bool] = None,
         meta: Optional[Any] = None,
         cid_provider=None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Optional[SubtitleResult]:
+        if cancel_event is not None and cancel_event.is_set():
+            return None
         if expected_duration_sec is None and source_video:
             expected_duration_sec = probe_video_duration_sec(source_video)
 
@@ -1366,13 +1371,21 @@ class SubtitleFinder:
             expected_duration_sec=expected_duration_sec,
         )
         if res:
-            if do_sync and source_video and source_video.exists() and source_video.is_file():
+            if (
+                do_sync
+                and not (cancel_event is not None and cancel_event.is_set())
+                and source_video
+                and source_video.exists()
+                and source_video.is_file()
+            ):
                 if sync_subtitle_with_ffsubsync(source_video, Path(res.local_path)):
                     res.synced = True
             return res
 
         # 3. Skip online download when movie already has hardcoded Chinese subs (-C / -UC / 中字)
         if skip_hard and parsed.has_chinese_sub:
+            return None
+        if cancel_event is not None and cancel_event.is_set():
             return None
 
         # Keep each provider in a separate workspace until the winner is known.
@@ -1394,30 +1407,46 @@ class SubtitleFinder:
                 fetchers.append(lambda folder, fetch=fetch: fetch(out_dir=folder, **common))
         best_online = None
         with tempfile.TemporaryDirectory(prefix="jav-candidates-") as work:
-            for index, fetch in enumerate(fetchers):
+            def _run_fetcher(index, fetch):
+                if cancel_event is not None and cancel_event.is_set():
+                    return None
                 folder = Path(work) / str(index)
-                folder.mkdir()
+                folder.mkdir(exist_ok=True)
                 try:
                     cand = fetch(folder)
                     if not cand:
-                        continue
+                        return None
                     score, result = cand
                     path = Path(result.local_path)
                     text = path.read_text(encoding="utf-8")
                     metrics = _extract_sub_metrics(text, result.ext)
                     if not metrics["is_valid"] or not metrics["is_chinese"]:
-                        continue
-                    if best_online is None or score > best_online[0]:
-                        best_online = (score, result, text)
+                        return None
+                    return (score, result, text)
                 except Exception as exc:
                     logger.debug("[JavOrganizer] 字幕候选不可用 (%s)", type(exc).__name__)
-            if not best_online:
+                    return None
+
+            if len(fetchers) > 1:
+                with ThreadPoolExecutor(max_workers=min(4, len(fetchers)), thread_name_prefix="javorg_sub") as pool:
+                    futures = [pool.submit(_run_fetcher, idx, fn) for idx, fn in enumerate(fetchers)]
+                    for fut in futures:
+                        res_item = fut.result()
+                        if res_item is not None and (best_online is None or res_item[0] > best_online[0]):
+                            best_online = res_item
+            else:
+                for idx, fn in enumerate(fetchers):
+                    res_item = _run_fetcher(idx, fn)
+                    if res_item is not None and (best_online is None or res_item[0] > best_online[0]):
+                        best_online = res_item
+            if not best_online or (cancel_event is not None and cancel_event.is_set()):
                 return None
             _, winner, text = best_online
             final_res = self._save_subtitle(out_dir, stem, text, winner.ext, winner.language,
                                             winner.source, translated=winner.translated)
         if (
             do_sync
+            and not (cancel_event is not None and cancel_event.is_set())
             and source_video
             and source_video.exists()
             and source_video.is_file()

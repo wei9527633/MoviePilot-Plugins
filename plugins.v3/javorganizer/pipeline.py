@@ -11,9 +11,9 @@ from pathlib import Path
 
 from app.log import logger
 
-from .parser import is_video_file, parse_file
-from .safety import qb_manifest
-from .subtitles import SUB_EXTS
+from .parser import parse_file
+from .safety import main_videos, qb_manifest
+from .subtitles import SUB_EXTS, probe_video_duration_sec
 
 
 class Lane:
@@ -83,7 +83,7 @@ def owned_download(plugin, src, number):
             if str(task.state).lower().startswith(("checking", "error", "missing", "moving")):
                 return False
             manifest = qb_manifest(qb, task, plugin._watch_local_dirs())
-            if src not in manifest or sum(is_video_file(p.name) for p in manifest) != 1:
+            if main_videos(manifest) != [src]:
                 return False
             found.append(plugin._mteam_store.get_state(f"owner:{name}:{str(task.hash).lower()}"))
     return found == [number]
@@ -103,7 +103,7 @@ def signature(plugin, src, parsed):
 _upload_slots = vars(sys).setdefault("_javorganizer_upload_sub_slots", threading.BoundedSemaphore(2))
 
 
-def prepare(plugin, job, parsed, meta, stamp, stem):
+def prepare(plugin, job, parsed, meta, stamp, stem, cancel_event=None):
     src = job["src"]
     with tempfile.TemporaryDirectory(prefix="jav-sub-") as work:
         folder = Path(work).resolve()
@@ -111,9 +111,21 @@ def prepare(plugin, job, parsed, meta, stamp, stem):
             result = job["finder"]._from_local_sibling(src, folder, stem, parsed.number)
         else:
             runtime = int(getattr(meta, "runtime", 0) or 0)
-            result = job["finder"].find_and_prepare(
+            probed = probe_video_duration_sec(src) if src.is_file() else None
+            expected_dur = probed or (runtime * 60 if runtime > 0 else None)
+            kwargs = dict(
                 parsed=parsed, out_dir=folder, stem=stem, source_video=src,
-                expected_duration_sec=runtime*60 if runtime > 0 else None, cid_provider=None, meta=meta)
+                expected_duration_sec=expected_dur, cid_provider=None, meta=meta,
+            )
+            if cancel_event is not None:
+                kwargs["cancel_event"] = cancel_event
+            try:
+                result = job["finder"].find_and_prepare(**kwargs)
+            except TypeError:
+                kwargs.pop("cancel_event", None)
+                result = job["finder"].find_and_prepare(**kwargs)
+        if cancel_event is not None and cancel_event.is_set():
+            return False
         if signature(plugin, src, parsed) != stamp:
             return False
         job["stamp"] = stamp
@@ -138,10 +150,12 @@ def during_upload(plugin, src, parsed, meta, filename, prepared=None):
             and src.is_file() and src.resolve() == src and _upload_slots.acquire(False)):
         return None
     future = Future()
+    cancel_event = threading.Event()
+    future._cancel_event = cancel_event  # type: ignore[attr-defined]
     job = dict(src=src, config=cfg, finder=finder)
     def run():
         try:
-            if prepare(plugin, job, parsed_copy, meta, stamp, Path(filename).stem) or "result" in job:
+            if prepare(plugin, job, parsed_copy, meta, stamp, Path(filename).stem, cancel_event=cancel_event) or "result" in job:
                 future.set_result(job)
             else:
                 future.set_result(None)
@@ -159,6 +173,13 @@ def during_upload(plugin, src, parsed, meta, filename, prepared=None):
     except Exception:
         _upload_slots.release()
         return None
+
+
+def cancel_prepared(prepared):
+    """Signal a background during_upload subtitle task to skip expensive sync if upload aborted."""
+    ev = getattr(prepared, "_cancel_event", None)
+    if ev is not None:
+        ev.set()
 
 
 def collect(prepared):

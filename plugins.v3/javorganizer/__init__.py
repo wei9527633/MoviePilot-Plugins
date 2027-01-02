@@ -17,7 +17,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 from apscheduler.triggers.interval import IntervalTrigger
@@ -40,6 +40,7 @@ except Exception:  # pragma: no cover
 
 from . import upload_limit, recovery, pipeline, replacement_files
 from . import console, maintenance, guard, upgrades, issue_ops
+from .db import connect_db, init_db_wal, is_in_mirror_root
 from .artwork import (
     WATERMARK_FONTS,
     WATERMARK_STYLES,
@@ -76,7 +77,7 @@ from .router import (
     parse_routing_rules,
     resolve_target_dir,
 )
-from .safety import assign_subs, match_subs, qb_manifest, same_cloud_file, stable_listing, subtitle_language, subtitle_name
+from .safety import assign_subs, bonus_main, cleanup_files, match_subs, qb_manifest, same_cloud_file, stable_listing, subtitle_language, subtitle_name
 from .scrapers import ScraperEngine
 from .subtitles import SUB_EXTS, SubtitleFinder, probe_video_duration_sec, stream_cid
 from .tg_bot import TgOfflineBot
@@ -108,7 +109,7 @@ class JavOrganizer(_PluginBase):
     plugin_name = "番号刮削助手"
     plugin_desc = "支持 qB / 本地 / 115 全入口刮削整理、AI 翻译、封面角标、字幕同步与 Emby 联动。"
     plugin_icon = "https://raw.githubusercontent.com/wei9527633/MoviePilot-Plugins/main/icons/javorganizer-v2.png"
-    plugin_version = "2.4.10"
+    plugin_version = "2.5.0"
     plugin_author = "wei9527633"
     author_url = "https://github.com/wei9527633/MoviePilot-Plugins"
     plugin_config_prefix = "javorganizer_"
@@ -751,13 +752,14 @@ class JavOrganizer(_PluginBase):
                 }
             )
         if (self._config.get("mteam_enabled") or getattr(getattr(self, "_translator", None), "mac_url", "")
-                or self._config.get("qb_limit_115_upload") or
+                or self._config.get("qb_limit_115_upload")
+                or str(self._config.get("target_storage") or "") in ("u115", "115网盘Plus") or
                 (getattr(self, "_mteam_store", None) and self._mteam_store.get_state(upload_limit.KEY, "{}") != "{}")):
             services.append({"id": "JavOrganizerSpace", "name": "下载空间检查与翻译保活",
                              "trigger": IntervalTrigger(seconds=30), "func": self.check_queue, "kwargs": {}})
         if self._config.get("dest_on_exists") == "verified_replace":
             services.append({"id": "JavOrganizerLtx", "name": "同番号替换核验",
-                             "trigger": IntervalTrigger(minutes=2), "func": self.run_ltx, "kwargs": {}})
+                             "trigger": IntervalTrigger(seconds=30), "func": self.run_ltx, "kwargs": {}})
         if bool(self._config.get("mteam_enabled", False)):
             mt_mins = max(1, int(self._config.get("mteam_interval", 5) or 5))
             services.append(
@@ -779,7 +781,8 @@ class JavOrganizer(_PluginBase):
                     "kwargs": {},
                 }
             )
-        progress_mins = int(self._config.get("tg_bot_progress_interval", 30) or 30)
+        raw_prog = self._config.get("tg_bot_progress_interval", 30)
+        progress_mins = 30 if raw_prog is None or raw_prog == "" else int(raw_prog)
         if (
             bool(self._config.get("tg_bot_enabled", False))
             and bool(self._config.get("tg_bot_progress_enabled", True))
@@ -910,7 +913,8 @@ class JavOrganizer(_PluginBase):
     # History SQLite
     # ------------------------------------------------------------------
     def _init_history_db(self) -> None:
-        with sqlite3.connect(self._history_db) as conn:
+        init_db_wal(self._history_db)
+        with connect_db(self._history_db) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS organize_history (
@@ -950,7 +954,7 @@ class JavOrganizer(_PluginBase):
     ) -> None:
         try:
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            with sqlite3.connect(self._history_db) as conn:
+            with connect_db(self._history_db) as conn:
                 conn.execute(
                     """
                     INSERT INTO organize_history
@@ -977,7 +981,7 @@ class JavOrganizer(_PluginBase):
 
     def _get_history(self, limit: int = 30, entry_type: Optional[str] = None) -> List[Dict[str, Any]]:
         try:
-            with sqlite3.connect(self._history_db) as conn:
+            with connect_db(self._history_db) as conn:
                 conn.row_factory = sqlite3.Row
                 if entry_type:
                     rows = conn.execute(
@@ -999,7 +1003,7 @@ class JavOrganizer(_PluginBase):
             return summary
         today_prefix = datetime.now().strftime("%Y-%m-%d")
         try:
-            with sqlite3.connect(db_path) as conn:
+            with connect_db(db_path) as conn:
                 row = conn.execute(
                     """
                     SELECT
@@ -1212,7 +1216,7 @@ class JavOrganizer(_PluginBase):
         return opts
 
     def _local_transfer_mode(self) -> str:
-        raw = str((getattr(self, "_config", None) or {}).get("local_transfer_mode", "move") or "move").strip().lower()
+        raw = str((getattr(self, "_config", None) or {}).get("local_transfer_mode", "link") or "link").strip().lower()
         return raw if raw in ("link", "move", "copy", "softlink") else "link"
 
     @staticmethod
@@ -1250,7 +1254,7 @@ class JavOrganizer(_PluginBase):
             except FileExistsError:
                 return "exists"
             except OSError as exc:
-                logger.warn(f"[JavOrganizer] 硬链接失败（可能跨磁盘），自动降级为复制: {src} -> {dst} ({exc})")
+                logger.warning(f"[JavOrganizer] 硬链接失败（可能跨磁盘），自动降级为复制: {src} -> {dst} ({exc})")
                 shutil.copy2(src, dst)
                 return "copy"
         if m == "softlink":
@@ -1920,11 +1924,16 @@ class JavOrganizer(_PluginBase):
     def handle_verified_transfer(self, event: Event):
         ed = getattr(event, "event_data", None)
         item = getattr(ed, "fileitem", None)
-        if (not upgrades.enabled(self) or getattr(ed, "cancel", False)
+        if (not self._enabled or getattr(ed, "cancel", False)
                 or getattr(item, "storage", "") != "local"):
             return
         path = Path(item.path)
         if not is_video_file(path) or not self._is_in_local_watch(str(path)):
+            return
+        if bonus_main(path):
+            ed.cancel, ed.source, ed.reason = True, "JavOrganizer", "已识别附赠视频，仅整理正片"
+            return
+        if not upgrades.enabled(self):
             return
         parsed = parse_file(path)
         if not parsed:
@@ -2093,6 +2102,9 @@ class JavOrganizer(_PluginBase):
                 if not local_file.is_file() or not self._is_in_local_watch(src_path):
                     res_out = {"success": False, "reason": "invalid_local_file"}
                     return res_out
+                if bonus_main(local_file):
+                    res_out = {"success": False, "skipped": True, "reason": "bonus"}
+                    return res_out
                 parsed = parse_file(local_file)
                 if not parsed:
                     res_out = {"success": False, "reason": "not_jav"}
@@ -2258,11 +2270,13 @@ class JavOrganizer(_PluginBase):
                             if not (uploaded and target_item and target_item.fileid and
                                     str(uploaded.fileid) == str(target_item.fileid)
                                     and Path(target_item.path) == Path(file_abs)):
+                                pipeline.cancel_prepared(prepared)
                                 res_out = {"success": False, "reason": "plus_upload_unverified"}
                                 return res_out
                         else:
                             target_item = uploaded or sc.get_item(FileItem(storage=self._cloud_storage_name(), path=file_abs))
                     if not target_item or int(getattr(target_item, "size", 0) or 0) != local_file.stat().st_size:
+                        pipeline.cancel_prepared(prepared)
                         logger.warning(f"[JavOrganizer] 自动接管失败 ({parsed.number}): 115 上传未返回目标文件 ({file_abs})")
                         res_out = {"success": False, "reason": "upload_failed", "dest": file_abs}
                         return res_out
@@ -2486,7 +2500,7 @@ class JavOrganizer(_PluginBase):
             if prepared and not sub_searched and not cloud_sibling_subs and self._config.get("sub_enabled", True):
                 sub_searched, sub_res = pipeline.consume(self, prepared, source_video, parsed, tmp, stem)
             if sub_res:
-                if sub_res.language == "chs" and self._config.get("sub_auto_badge", True):
+                if sub_res.language in ("chs", "cht", "dual") and self._config.get("sub_auto_badge", True):
                     parsed.has_chinese_sub = True
             elif pre_sub_res and pre_sub_res.local_path and Path(pre_sub_res.local_path).exists():
                 ext = pre_sub_res.ext or Path(pre_sub_res.local_path).suffix.lower() or ".srt"
@@ -2501,7 +2515,7 @@ class JavOrganizer(_PluginBase):
                     translated=pre_sub_res.translated,
                     synced=pre_sub_res.synced,
                 )
-                if sub_res.language == "chs" and bool(self._config.get("sub_auto_badge", True)):
+                if sub_res.language in ("chs", "cht", "dual") and bool(self._config.get("sub_auto_badge", True)):
                     parsed.has_chinese_sub = True
             elif not sub_searched and bool(self._config.get("sub_enabled", True)) and sub_finder and not cloud_sibling_subs:
                 expected_duration_sec: Optional[float] = None
@@ -2536,7 +2550,7 @@ class JavOrganizer(_PluginBase):
                         expected_duration_sec=expected_duration_sec,
                         meta=meta,
                     )
-                if sub_res and sub_res.language == "chs" and bool(self._config.get("sub_auto_badge", True)):
+                if sub_res and sub_res.language in ("chs", "cht", "dual") and bool(self._config.get("sub_auto_badge", True)):
                     parsed.has_chinese_sub = True
 
             # 2. Re-evaluate routing after subtitle discovery; move on local or 115 if needed
@@ -2588,7 +2602,7 @@ class JavOrganizer(_PluginBase):
                             except Exception:
                                 pass
                     except Exception as le:
-                        logger.warn(f"[JavOrganizer] 本地跨目录分流失败 ({parsed.number}): {le}")
+                        logger.warning(f"[JavOrganizer] 本地跨目录分流失败 ({parsed.number}): {le}")
                 elif storagechain is not None:
                     with _U115_LOCK:
                         u115_oper = self._get_cloud_oper(storagechain)
@@ -2717,7 +2731,7 @@ class JavOrganizer(_PluginBase):
                         else:
                             shutil.copy2(gf, local_target_dir / gf.name)
                     except Exception as le:
-                        logger.warn(f"[JavOrganizer] 写入本地文件 {gf.name} 失败: {le}")
+                        logger.warning(f"[JavOrganizer] 写入本地文件 {gf.name} 失败: {le}")
                 logger.info(f"[JavOrganizer] 已写入本地元数据/封面/字幕: {local_target_dir}")
             elif generated_files:
                 # 5. Upload to 115 target folder
@@ -2780,10 +2794,10 @@ class JavOrganizer(_PluginBase):
                                 up_res = upload_limit.upload(self, storagechain.upload_file, cur_diritem, gf, gf.name)
                                 if not up_res:
                                     upload_failed_files.append(gf.name)
-                                    logger.warn(f"[JavOrganizer] 上传 {gf.name} 到 115 失败（返回空，可能受 403 风控拦截），已加入待补传队列: {target_folder}")
+                                    logger.warning(f"[JavOrganizer] 上传 {gf.name} 到 115 失败（返回空，可能受 403 风控拦截），已加入待补传队列: {target_folder}")
                             except Exception as ue:
                                 upload_failed_files.append(gf.name)
-                                logger.warn(f"[JavOrganizer] 上传 {gf.name} 到 115 失败: {ue}")
+                                logger.warning(f"[JavOrganizer] 上传 {gf.name} 到 115 失败: {ue}")
                         if upload_failed_files:
                             self._update_pending_115_upload(target_folder, add=True)
                         else:
@@ -2793,7 +2807,7 @@ class JavOrganizer(_PluginBase):
                     raise recovery.Pending("115 附件上传未完成")
 
                 # 6. Local /媒体库 mirror write (for OneSTRM where download_other_files=no)
-                if generated_files and bool(self._config.get("mirror_local_media", True)) and target_folder.startswith("/媒体库"):
+                if generated_files and bool(self._config.get("mirror_local_media", True)) and is_in_mirror_root(target_folder, self._config):
                     local_mirror_dir = Path(target_folder)
                     try:
                         local_mirror_dir.mkdir(parents=True, exist_ok=True)
@@ -2806,7 +2820,7 @@ class JavOrganizer(_PluginBase):
                                 shutil.copy2(gf, local_mirror_dir / gf.name)
                         logger.info(f"[JavOrganizer] 已镜像写入本地元数据/字幕: {local_mirror_dir}")
                     except Exception as me:
-                        logger.warn(f"[JavOrganizer] 本地镜像写入失败: {me}")
+                        logger.warning(f"[JavOrganizer] 本地镜像写入失败: {me}")
                         if entry_type == "qB整理":
                             raise recovery.Pending("附件镜像写入失败") from me
 
@@ -2824,7 +2838,8 @@ class JavOrganizer(_PluginBase):
         # 8. Delayed Emby Refresh + Actor Portrait Sync
         do_emby = bool(self._config.get("emby_refresh_enabled", False)) if sync_emby is None else bool(sync_emby)
         if do_emby:
-            delay_sec = max(0, int(self._config.get("emby_refresh_delay", 10) or 10))
+            raw_delay = self._config.get("emby_refresh_delay", 10)
+            delay_sec = max(0, 10 if raw_delay is None or raw_delay == "" else int(raw_delay))
             threading.Timer(delay_sec, self._refresh_emby, args=(target_item, meta.actors, meta)).start()
 
         sub_src = sub_res.source if sub_res else ("cloud_sibling" if cloud_sibling_subs else "")
@@ -2981,7 +2996,7 @@ class JavOrganizer(_PluginBase):
             logger.info(f"[JavOrganizer] 补发 Webhook ({url}) -> HTTP {r.status_code} {resp_snippet}")
             return r.status_code
         except Exception as e:
-            logger.warn(f"[JavOrganizer] 补发 Webhook 失败: {e}")
+            logger.warning(f"[JavOrganizer] 补发 Webhook 失败: {e}")
             return 0
 
     @staticmethod
@@ -3120,7 +3135,7 @@ class JavOrganizer(_PluginBase):
                 time.sleep(4)
                 self._sync_emby_actor_images(actors)
         except Exception as e:
-            logger.warn(f"[JavOrganizer] 刷新 Emby 失败: {e}")
+            logger.warning(f"[JavOrganizer] 刷新 Emby 失败: {e}")
 
     def _sync_emby_item_metadata(self, target_item: FileItem, meta: JavMetadata) -> None:
         host, apikey = self._get_emby_credentials()
@@ -3234,7 +3249,7 @@ class JavOrganizer(_PluginBase):
                     expected_duration_sec=expected_dur,
                     meta=meta,
                 )
-                if pre_sub_res and pre_sub_res.language == "chs" and bool(self._config.get("sub_auto_badge", True)):
+                if pre_sub_res and pre_sub_res.language in ("chs", "cht", "dual") and bool(self._config.get("sub_auto_badge", True)):
                     parsed.has_chinese_sub = True
             except Exception:
                 pass
@@ -3398,7 +3413,7 @@ class JavOrganizer(_PluginBase):
                                     dest_name,
                                     self._item_size(video_item),
                                     on_exists_115,
-                                    lambda nm: (nm in dest_existing_115, self._item_size(dest_existing_115.get(nm))),
+                                    lambda nm, _ex=dest_existing_115: (nm in _ex, self._item_size(_ex.get(nm))),
                                     quality_tag=self._extract_quality_label(video_item.name or video_item.path, parsed),
                                 )
                                 if not resolved_115:
@@ -3612,7 +3627,7 @@ class JavOrganizer(_PluginBase):
                 if "m-team" in dom and key and bool(getattr(s, "is_active", True)):
                     return key, dom, bool(getattr(s, "proxy", False))
         except Exception as e:
-            logger.warn(f"[JavOrganizer] 读取站点配置失败: {e}")
+            logger.warning(f"[JavOrganizer] 读取站点配置失败: {e}")
         return "", "m-team.cc", False
 
     @staticmethod
@@ -3672,7 +3687,7 @@ class JavOrganizer(_PluginBase):
             if selected:
                 picked = [(name, valid[name].instance) for name in selected if name in valid]
                 if not picked:
-                    logger.warn(f"[JavOrganizer] 已配置的 qBittorrent 下载器均不可用或未启用: {selected}")
+                    logger.warning(f"[JavOrganizer] 已配置的 qBittorrent 下载器均不可用或未启用: {selected}")
                     return []
                 return picked
 
@@ -3699,7 +3714,7 @@ class JavOrganizer(_PluginBase):
             extras = [(name, svc.instance) for name, svc in valid.items() if name not in seen]
             return primary + extras
         except Exception as e:
-            logger.warn(f"[JavOrganizer] 获取 qBittorrent 实例失败: {e}")
+            logger.warning(f"[JavOrganizer] 获取 qBittorrent 实例失败: {e}")
             return []
 
     def _get_qb_instance(self):
@@ -3709,6 +3724,8 @@ class JavOrganizer(_PluginBase):
     def check_queue(self):
         upload_limit.recover(self)
         guard.check(self)
+        if self._enabled and getattr(self, "_watcher", None) and getattr(self, "_mteam_store", None):
+            issue_ops.resume_stream(self)
 
     def run_ltx(self):
         if not upgrades.enabled(self) or not self._ltx_lock.acquire(False):
@@ -3720,7 +3737,7 @@ class JavOrganizer(_PluginBase):
 
     def _done_numbers_from_history(self) -> set[str]:
         try:
-            with sqlite3.connect(self._history_db) as conn:
+            with connect_db(self._history_db) as conn:
                 rows = conn.execute(
                     "SELECT DISTINCT number FROM organize_history WHERE status = '成功'"
                 ).fetchall()
@@ -3817,7 +3834,7 @@ class JavOrganizer(_PluginBase):
                             active_per_qb[qb_name] = active_per_qb.get(qb_name, 0) + 1
                 except Exception as qe:
                     queue_ok = False
-                    logger.warn(f"[JavOrganizer] 读取 qB [{qb_name}] 队列失败: {qe}")
+                    logger.warning(f"[JavOrganizer] 读取 qB [{qb_name}] 队列失败: {qe}")
 
             if not queue_ok:
                 return {"success": False, "error": "无法核对完整 qB 队列，暂不推种"}
@@ -3848,7 +3865,7 @@ class JavOrganizer(_PluginBase):
                 return {"success": False, "error": str(error)}
             done_numbers = self._done_numbers_from_history()
             ledger = upgrades.ledger(self._mteam_store)
-            with sqlite3.connect(self._mteam_store.db_path) as conn:
+            with connect_db(self._mteam_store.db_path) as conn:
                 current = {k[6:] for k, in conn.execute("SELECT key FROM mteam_state WHERE key LIKE 'mt240:%'")}
             seen_hashes = self._mteam_store.seen_hashes().union(*previous.values())
             examples = []
@@ -3995,7 +4012,7 @@ class JavOrganizer(_PluginBase):
                         proxies=proxies,
                     )
                     if not torrent_bytes:
-                        logger.warn(f"[JavOrganizer] 获取馒头种子文件失败: {num} (id={tid})")
+                        logger.warning(f"[JavOrganizer] 获取馒头种子文件失败: {num} (id={tid})")
                         continue
 
                     identities = torrent_hashes(torrent_bytes)
@@ -4019,22 +4036,30 @@ class JavOrganizer(_PluginBase):
                     target_dir = download_dir
                     if upgrade:
                         target_dir = download_dir + ".jo-ltx/" + tid + "/"
-                        tags = ["JavOrganizer", "JO-Upgrade-" + tid] + (["LTX"] if feat["is_ltx"] else [])
+                        tags = ["JavOrganizer"] + (["LTX"] if feat["is_ltx"] else [])
                         with self._ltx_lock:
                             if not upgrades.enabled(self) or num in upgrades.ledger(self._mteam_store):
                                 skipped["handled"] += 1
                                 continue
                             upgrades.save(self._mteam_store, num, dict(
                                 phase="submitted", tid=tid, downloader=target_name, old=entry["old"],
-                                token=secrets.token_hex(8),
+                                token=secrets.token_hex(8), hashes=sorted(identities),
                                 origin="馒头", storage=self._target_storage(), is_ltx=feat["is_ltx"],
                                 root=target_dir, destination=entry["destination"], number=num, at=time.time()))
-                    ok, added = target_qb.add_torrent(
-                        content=torrent_bytes,
-                        is_paused=False,
-                        download_dir=target_dir,
-                        tag=tags,
-                    )
+                    try:
+                        ok, added = target_qb.add_torrent(
+                            content=torrent_bytes,
+                            is_paused=False,
+                            download_dir=target_dir,
+                            tag=tags,
+                        )
+                    except Exception:
+                        ok, added = False, None
+                    if not ok:
+                        if upgrade:
+                            with self._ltx_lock, connect_db(self._mteam_store.db_path) as conn:
+                                conn.execute("DELETE FROM mteam_state WHERE key=?", ("ltx:" + num,))
+                        continue
                     if ok:
                         seen_hashes.update(identities)
                         for identity in identities:
@@ -4181,6 +4206,9 @@ class JavOrganizer(_PluginBase):
                         continue
                     matches = [t for t in torrents or [] if str(t.hash).lower() == h]
                     files = qb_manifest(qb, matches[0], self._watch_local_dirs()) if len(matches) == 1 else {}
+                    original = files
+                    if files:
+                        files = cleanup_files(files, matches[0])
                     by_path = {Path(r["source_path"]): r for r in receipts}
                     targets = {(r["storage"], r["target"]) for r in receipts}
                     if not files or len(targets) != len(files) or set(files) != set(by_path) or not all(
@@ -4193,6 +4221,11 @@ class JavOrganizer(_PluginBase):
                         continue
                     if any(".jo-ltx" in path.parts for path in files) and not (
                             self._config.get("mteam_enabled") and upgrades.enabled(self)):
+                        held += 1
+                        continue
+                    # Re-read the manifest after cloud checks, which may take several minutes.
+                    current = qb_manifest(qb, matches[0], self._watch_local_dirs())
+                    if cleanup_files(current, matches[0]) != files or current != original:
                         held += 1
                         continue
                     if self._enabled and self._config.get("qb_auto_delete_enabled", True) and qb.delete_torrents(delete_file=True, ids=[h]):
@@ -4251,7 +4284,7 @@ class JavOrganizer(_PluginBase):
                 if not root.exists():
                     continue
                 for f in sorted(root.rglob("*")):
-                    if ".jo-ltx" in f.parts or not f.is_file() or not is_video_file(f) or not self._is_file_settled(f):
+                    if ".jo-ltx" in f.parts or not f.is_file() or not is_video_file(f) or bonus_main(f) or not self._is_file_settled(f):
                         continue
                     parsed = parse_file(f)
                     if not parsed or parsed.number.upper() in done_nums:
@@ -4318,7 +4351,7 @@ class JavOrganizer(_PluginBase):
                 if not root.exists():
                     continue
                 for f in sorted(root.rglob("*")):
-                    if ".jo-ltx" in f.parts or not f.is_file() or not is_video_file(f) or not self._is_file_settled(f, min_age_sec=min_age_sec):
+                    if ".jo-ltx" in f.parts or not f.is_file() or not is_video_file(f) or bonus_main(f) or not self._is_file_settled(f, min_age_sec=min_age_sec):
                         continue
                     parsed = parse_file(f)
                     if not parsed or parsed.number.upper() in done_nums:
@@ -4822,7 +4855,7 @@ class JavOrganizer(_PluginBase):
 
         # Update latest history row title
         try:
-            with sqlite3.connect(self._history_db) as conn:
+            with connect_db(self._history_db) as conn:
                 conn.execute(
                     "UPDATE organize_history SET title = ? WHERE id = (SELECT id FROM organize_history WHERE number = ? ORDER BY id DESC LIMIT 1)",
                     (meta.display_title, parsed.number),
@@ -6237,7 +6270,7 @@ class JavOrganizer(_PluginBase):
             manual_delay = max(0.0, float((self._config or {}).get("manual_rescrape_delay", 0) or 0))
             if (fill_missing or in_place_mkdir) and not sub_only:
                 in_place = True
-            dir_files_cache: Dict[str, List[str]] = {}
+            dir_files_cache: Dict[str, Tuple[List[str], List[str]]] = {}
             _MANUAL_STOP_EVENT.clear()
             old_t = _RT.pop("manual_resume_timer", None)
             if old_t is not None:
@@ -6298,21 +6331,30 @@ class JavOrganizer(_PluginBase):
                     logger.info(f"[JavOrganizer] 手动整理进度 ({idx + 1}/{len(targets)}): {_cur_name}")
 
                     if fill_missing and not sub_only:
-                        dir_fnames = dir_files_cache.get(src_folder)
-                        if dir_fnames is None:
-                            dir_fnames = []
+                        cached_dir = dir_files_cache.get(src_folder)
+                        if cached_dir is None:
+                            dir_fnames: List[str] = []
+                            dir_subdirs: List[str] = []
                             if is_local_source:
                                 lp_dir = Path(src_folder)
                                 if lp_dir.is_dir():
-                                    dir_fnames = [lf.name for lf in lp_dir.iterdir() if lf.is_file()]
+                                    for lf in lp_dir.iterdir():
+                                        if lf.is_file():
+                                            dir_fnames.append(lf.name)
+                                        elif lf.is_dir():
+                                            dir_subdirs.append(lf.name.lower())
                             elif src_diritem and sc is not None:
                                 with _U115_LOCK:
-                                    dir_fnames = [
-                                        str(getattr(cf, "name", "") or "")
-                                        for cf in (sc.list_files(src_diritem, recursion=False) or [])
-                                        if getattr(cf, "type", "") == "file"
-                                    ]
-                            dir_files_cache[src_folder] = dir_fnames
+                                    for cf in (sc.list_files(src_diritem, recursion=False) or []):
+                                        ctype = getattr(cf, "type", "")
+                                        cname = str(getattr(cf, "name", "") or "")
+                                        if ctype == "file":
+                                            dir_fnames.append(cname)
+                                        elif ctype == "dir":
+                                            dir_subdirs.append(cname.lower())
+                            cached_dir = (dir_fnames, dir_subdirs)
+                            dir_files_cache[src_folder] = cached_dir
+                        dir_fnames, dir_subdirs = cached_dir
                         cur_stem = PurePosixPath(video_item.path).stem
                         p_cur = parse_file(video_item.path, extra_context=PurePosixPath(src_folder).name)
                         cur_num = p_cur.number.upper() if p_cur else ""
@@ -6340,16 +6382,7 @@ class JavOrganizer(_PluginBase):
                         if has_nfo_f and has_poster_f:
                             need_ef_fill = False
                             if bool((self._config or {}).get("extrafanart_enabled", False)):
-                                if is_local_source:
-                                    need_ef_fill = not (Path(src_folder) / "extrafanart").is_dir()
-                                elif src_diritem and sc is not None:
-                                    with _U115_LOCK:
-                                        sub_dirs = [
-                                            str(getattr(cf, "name", "") or "").lower()
-                                            for cf in (sc.list_files(src_diritem, recursion=False) or [])
-                                            if getattr(cf, "type", "") == "dir"
-                                        ]
-                                    need_ef_fill = "extrafanart" not in sub_dirs
+                                need_ef_fill = "extrafanart" not in dir_subdirs
                             if not need_ef_fill:
                                 self._record_manual_outcome(
                                     results, "跳过", cur_num or cur_stem, "", video_item.path, video_item.path, src_folder, "fill_missing_skip", "已有 NFO 与封面，补缺跳过"
@@ -6372,7 +6405,7 @@ class JavOrganizer(_PluginBase):
                         next_prefetched = None
                         pf_parsed, pf_subs, pf_meta, pf_err = pf_fut.result()
                         if pf_err is not None:
-                            logger.warn(f"[JavOrganizer] 预取刮削异常 ({src_folder_name})，回退主线程: {pf_err}")
+                            logger.warning(f"[JavOrganizer] 预取刮削异常 ({src_folder_name})，回退主线程: {pf_err}")
                         else:
                             parsed = pf_parsed
                             sibling_subs = pf_subs
@@ -6490,7 +6523,7 @@ class JavOrganizer(_PluginBase):
                                                 if hasattr(old_s, "fileid") or hasattr(old_s, "path"):
                                                     u115_oper.delete(old_s)
                                             except Exception as de:
-                                                logger.warn(f"[JavOrganizer] 删除 115 旧字幕失败 ({getattr(old_s, 'name', '')}): {de}")
+                                                logger.warning(f"[JavOrganizer] 删除 115 旧字幕失败 ({getattr(old_s, 'name', '')}): {de}")
                                     upload_limit.upload(self, u115_oper.upload, target_dir, sub_file_p, sub_file_p.name)
                                 if bool(self._config.get("mirror_local_media", True)) and src_folder.startswith("/媒体库"):
                                     try:
@@ -6502,7 +6535,7 @@ class JavOrganizer(_PluginBase):
                                                         mf.unlink()
                                             shutil.copy2(sub_file_p, mirror_p / sub_file_p.name)
                                     except Exception as me:
-                                        logger.warn(f"[JavOrganizer] 本地镜像写入字幕失败 ({src_folder}): {me}")
+                                        logger.warning(f"[JavOrganizer] 本地镜像写入字幕失败 ({src_folder}): {me}")
                             action_tag = "重下覆盖" if (force_redownload_sub and sibling_subs) else "下载"
                             logger.info(f"[JavOrganizer] 仅{action_tag}字幕完成 ({parsed.number}): {dest_sub_abs} (source={sub_res.source})")
                             results.append({
@@ -6611,7 +6644,7 @@ class JavOrganizer(_PluginBase):
                                     )
                                     logger.info(f"[JavOrganizer] 原地重刮就地建子目录 ({parsed.number}): {dst_lp}")
                                 except Exception as mke:
-                                    logger.warn(f"[JavOrganizer] 原地建子目录失败 ({parsed.number}): {mke}")
+                                    logger.warning(f"[JavOrganizer] 原地建子目录失败 ({parsed.number}): {mke}")
 
                         if not is_local_source:
                             if sc is None:
@@ -6710,8 +6743,39 @@ class JavOrganizer(_PluginBase):
                                     if video_item.name != dest_name
                                     else None
                                 )
+                                same_dir_rename_skip = ""
+                                if conflict_item is not None and on_exists_mode in ("rename_diff_size", "rename"):
+                                    same_existing = {
+                                        it.name: it
+                                        for it in src_entries
+                                        if getattr(it, "fileid", None) != getattr(video_item, "fileid", None)
+                                    }
+                                    resolved_same, skip_same, _ = self._resolve_dest_rename_candidate(
+                                        dest_name,
+                                        self._item_size(video_item),
+                                        on_exists_mode,
+                                        lambda nm, _ex=same_existing: (nm in _ex, self._item_size(_ex.get(nm))),
+                                        quality_tag=self._extract_quality_label(video_item.name or video_item.path, parsed),
+                                    )
+                                    if resolved_same:
+                                        dest_name = resolved_same
+                                        dest_stem = PurePosixPath(dest_name).stem
+                                        dest_file_abs = f"{dest_folder.rstrip('/')}/{dest_name}"
+                                        conflict_item = None
+                                    else:
+                                        same_dir_rename_skip = skip_same or "dest_exists_same_size"
+
                                 if conflict_item is not None and on_exists_mode == "skip":
                                     conflict_err = "dest_exists"
+                                elif conflict_item is not None and on_exists_mode == "move_dup":
+                                    moved_115 = self._move_115_dup_to_dir(sc, u115_oper, video_item, parsed_number=parsed.number, sibling_subs=sibling_subs)
+                                    conflict_err = "moved_to_dup_dir" if moved_115 else "dest_exists"
+                                elif conflict_item is not None and same_dir_rename_skip:
+                                    if on_exists_mode == "rename_diff_size" and str(self._config.get("dup_move_dir") or "").strip():
+                                        moved_115 = self._move_115_dup_to_dir(sc, u115_oper, video_item, parsed_number=parsed.number, sibling_subs=sibling_subs)
+                                        conflict_err = "moved_to_dup_dir" if moved_115 else same_dir_rename_skip
+                                    else:
+                                        conflict_err = same_dir_rename_skip
                                 elif conflict_item is not None and on_exists_mode == "refresh":
                                     target_video_item = conflict_item
                                     refreshed_only = True
@@ -6775,7 +6839,7 @@ class JavOrganizer(_PluginBase):
                                             dest_name,
                                             self._item_size(video_item),
                                             on_exists_mode,
-                                            lambda nm: (nm in dest_existing, self._item_size(dest_existing.get(nm))),
+                                            lambda nm, _ex=dest_existing: (nm in _ex, self._item_size(_ex.get(nm))),
                                             quality_tag=self._extract_quality_label(video_item.name or video_item.path, parsed),
                                         )
                                         if resolved_115:
@@ -6835,7 +6899,7 @@ class JavOrganizer(_PluginBase):
                                             else:
                                                 dest_stem = Path(moved_file_abs).stem
                                         if not conflict_err:
-                                            if mirror_local and dest_folder.startswith("/媒体库") and src_folder.startswith("/媒体库"):
+                                            if mirror_local and is_in_mirror_root(dest_folder, self._config) and is_in_mirror_root(src_folder, self._config):
                                                 local_src = Path(src_folder)
                                                 if local_src.is_dir():
                                                     for lsub in sorted(local_src.iterdir()):
@@ -6857,7 +6921,7 @@ class JavOrganizer(_PluginBase):
                                                         storage=self._cloud_storage_name(), type="file", path=f"{dest_folder}/{sub_new_name}", name=sub_new_name
                                                     )
                                                     moved_subs.append(moved_sub)
-                                                    if mirror_local and dest_folder.startswith("/媒体库"):
+                                                    if mirror_local and is_in_mirror_root(dest_folder, self._config):
                                                         local_sub = Path(dest_folder) / sub_new_name
                                                         if not local_sub.exists():
                                                             try:
@@ -6953,7 +7017,7 @@ class JavOrganizer(_PluginBase):
                             continue
                         consecutive_115_fail = 0
 
-                        if not refreshed_only and same_dir and old_stem != dest_stem and mirror_local and src_folder.startswith("/媒体库"):
+                        if not refreshed_only and same_dir and old_stem != dest_stem and mirror_local and is_in_mirror_root(src_folder, self._config):
                             local_dir = Path(src_folder)
                             if local_dir.is_dir():
                                 for lsub in list(local_dir.iterdir()):
@@ -6996,7 +7060,7 @@ class JavOrganizer(_PluginBase):
                                             self._cleanup_115_old_entries(u115_oper, rem or [], old_stem=old_stem, clean_junk=clean_junk)
                                     except Exception:
                                         pass
-                            if mirror_local and src_folder.startswith("/媒体库"):
+                            if mirror_local and is_in_mirror_root(src_folder, self._config):
                                 local_src = Path(src_folder)
                                 if local_src.is_dir():
                                     if self._is_cleanable_local_dir(local_src, keep_names={f"{old_stem}.strm"}):
@@ -7037,6 +7101,9 @@ class JavOrganizer(_PluginBase):
                             existing_115 = sc.get_item(FileItem(storage=self._cloud_storage_name(), path=dest_file_abs))
                             if existing_115 and on_exists_mode == "skip":
                                 err_reason = "dest_exists"
+                            elif existing_115 and on_exists_mode == "move_dup":
+                                moved_dup = self._move_local_dup_to_dir(src_local_path, parsed_number=parsed.number, sibling_subs=sibling_subs)
+                                err_reason = "moved_to_dup_dir" if moved_dup else "dest_exists"
                             elif existing_115 and on_exists_mode == "refresh":
                                 dest_dir_item = self._ensure_cloud_folder(sc, dest_folder)
                                 if not dest_dir_item:
@@ -7063,11 +7130,15 @@ class JavOrganizer(_PluginBase):
                                         dest_name,
                                         self._local_file_size(src_local_path),
                                         on_exists_mode,
-                                        lambda nm: (nm in dest_existing, self._item_size(dest_existing.get(nm))),
+                                        lambda nm, _ex=dest_existing: (nm in _ex, self._item_size(_ex.get(nm))),
                                         quality_tag=self._extract_quality_label(src_local_path.name, parsed),
                                     )
                                     if not resolved_name:
-                                        err_reason = skip_reason or "dest_exists"
+                                        if on_exists_mode == "rename_diff_size" and str(self._config.get("dup_move_dir") or "").strip():
+                                            moved_dup = self._move_local_dup_to_dir(src_local_path, parsed_number=parsed.number, sibling_subs=sibling_subs)
+                                            err_reason = "moved_to_dup_dir" if moved_dup else (skip_reason or "dest_exists")
+                                        else:
+                                            err_reason = skip_reason or "dest_exists"
                                     else:
                                         dest_name = resolved_name
                                         dest_stem = PurePosixPath(dest_name).stem
@@ -7078,6 +7149,7 @@ class JavOrganizer(_PluginBase):
                                             FileItem(storage=self._cloud_storage_name(), path=dest_file_abs)
                                         )
                                         if not uploaded_item:
+                                            pipeline.cancel_prepared(prepared)
                                             err_reason = "upload_failed"
                                 else:
                                     prepared = pipeline.during_upload(self, src_local_path, parsed, meta, dest_name)
@@ -7086,6 +7158,7 @@ class JavOrganizer(_PluginBase):
                                         FileItem(storage=self._cloud_storage_name(), path=dest_file_abs)
                                     )
                                     if not uploaded_item:
+                                        pipeline.cancel_prepared(prepared)
                                         err_reason = "upload_failed"
                         if err_reason or not uploaded_item or not dest_dir_item:
                             reason = err_reason or "upload_failed"
@@ -7417,7 +7490,7 @@ class JavOrganizer(_PluginBase):
                 except Exception:
                     done_set = set()
 
-            with sqlite3.connect(self._history_db) as conn:
+            with connect_db(self._history_db) as conn:
                 rows = conn.execute(
                     "SELECT number, dest_path, title, created_at FROM organize_history WHERE status='成功' AND created_at >= ? ORDER BY id DESC",
                     (since,),
@@ -7591,7 +7664,7 @@ class JavOrganizer(_PluginBase):
                                             status["extrafanart_unavailable"] += 1
 
                         try:
-                            with sqlite3.connect(self._history_db) as conn:
+                            with connect_db(self._history_db) as conn:
                                 conn.execute(
                                     "UPDATE organize_history SET title = ? WHERE number = ? AND status = '成功'",
                                     (meta.display_title, u_num),
@@ -7811,7 +7884,7 @@ class JavOrganizer(_PluginBase):
         self._backfill_artwork_status = status
 
         try:
-            with sqlite3.connect(self._history_db) as conn:
+            with connect_db(self._history_db) as conn:
                 rows = conn.execute(
                     "SELECT number, dest_path FROM organize_history WHERE status='成功' ORDER BY id DESC"
                 ).fetchall()
@@ -8012,7 +8085,7 @@ class JavOrganizer(_PluginBase):
                 cache_db = self._data_dir / "cache.db"
                 dmm_small_map: Dict[str, Tuple[List[str], str]] = {}
                 if cache_db.exists():
-                    with sqlite3.connect(cache_db) as cconn:
+                    with connect_db(cache_db) as cconn:
                         for num, payload in cconn.execute("SELECT number, payload FROM metadata_cache").fetchall():
                             u = str(num or "").upper().strip()
                             if done_set and u not in done_set:
@@ -9194,7 +9267,7 @@ class JavOrganizer(_PluginBase):
                             {"component": "VDivider", "props": {"class": "my-3"}},
                             {"component": "div", "props": {"class": "text-caption text-medium-emphasis mb-2"}, "text": "过滤与推种开关（鼠标悬停 ? 可查看说明）"},
                             _row(
-                                _switch("mteam_enabled", "启用自动滚动拉取", md=6, tip="按轮询间隔自动检索馒头站点并推种至 qB 下载队列"),
+                                _switch("mteam_enabled", "启用自动滚动拉取", md=6, tip="按间隔拉取。因空间不足自动暂停的下载会在空间充足后恢复，手动暂停保持不变。"),
                                 _switch("mteam_only_free", "仅限 Free / 站免", md=6, tip="跳过不免费的种子以保护分享率"),
                             ),
                             _row(
@@ -9220,7 +9293,7 @@ class JavOrganizer(_PluginBase):
                             _row(
                                 _switch("qb_limit_115_upload", "115 实际上传时限制 qB 上传", md=6,
                                         tip="实际分片上传时将 qB 上传限制为 100 KiB/s，完成或失败后恢复。秒传和更低的上限保持不变。"),
-                                _switch("qb_auto_delete_enabled", "整理完成后自动删种", md=6, tip="JavOrganizer 推送的种子整理入库成功并做种达到延迟分钟后自动从 qB 移除"),
+                                _switch("qb_auto_delete_enabled", "整理完成后自动删种", md=6, tip="核验主片后按延迟清理自有种子、随附海报、NFO 和已识别的附赠视频。分盘不按附赠文件处理。"),
                             ),
                         ],
                     ),

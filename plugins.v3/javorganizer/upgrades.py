@@ -24,9 +24,10 @@ from app.schemas import FileItem
 from . import pipeline, upload_limit, replacement_files
 from . import subtitles
 from .cloud115 import PROVIDERS, stream_url
+from .db import connect_db
 from .parser import parse_file, is_video_file
 from .router import parse_routing_rules
-from .safety import qb_manifest, same_cloud_file
+from .safety import main_videos, qb_manifest, same_cloud_file
 
 DEFAULT = "LTX字幕 => LTX字幕\n无码破解 => ltx\nltx => ltx"
 ARCHIVE = Path("/JavOrganizer-rollback")
@@ -81,7 +82,7 @@ def library(plugin, only=None, storage=None):
         return {}
     mapping = rules(plugin)
     found = defaultdict(set)
-    with sqlite3.connect(plugin._history_db) as db:
+    with connect_db(plugin._history_db) as db:
         providers = PROVIDERS if storage in PROVIDERS and plugin._config.get("cloud115_same_account") else (storage, storage)
         rows = db.execute("SELECT number,dest_path FROM organize_history WHERE status='成功' "
                           "AND coalesce(storage,'') IN ('',?,?)" + (" AND upper(number)=?" if only else ""),
@@ -112,7 +113,7 @@ def eligible(paths):
 def ledger(store, history=False):
     if not store:
         return {}
-    with sqlite3.connect(store.db_path) as conn:
+    with connect_db(store.db_path) as conn:
         return {k[4:]: json.loads(v) for k, v in conn.execute(
             "SELECT key,value FROM mteam_state WHERE key LIKE 'ltx:%' " +
             ("OR key LIKE 'old:%' " if history else "") + "ORDER BY updated_at DESC")}
@@ -172,7 +173,8 @@ def snapshot(chain, op, folder, number):
     remote = op.get_item_strict(folder)
     require(remote and remote.type == "dir" and remote.fileid, "旧版目录不存在")
     items = chain.list_files(remote, recursion=False)
-    require(items and len({x.name for x in items}) == len(items), "无法核对旧目录")
+    require(items, "无法核对旧目录")
+    replacement_files.check_duplicates(items, number)
     videos = [x for x in items if is_video_file(x.name)]
     require(len(videos) == 1, "多版本或分盘需复核")
     video = videos[0]
@@ -209,7 +211,9 @@ def audio_input(chain, source, cloud, plugin=None):
     if not cloud:
         yield source
         return
-    url, headers = stream_url(plugin, chain, cloud, plugin._cloud_storage_name() if plugin else "u115")
+    stream = stream_url(plugin, chain, cloud, plugin._cloud_storage_name() if plugin else "u115")
+    require(stream and isinstance(stream, tuple) and len(stream) == 2 and stream[0], "115 音轨不可用")
+    url, headers = stream
     parts = urlsplit(url)
     require(parts.scheme in ("http", "https") and parts.hostname and not parts.username, "115 音轨不可用")
     token = "/" + secrets.token_hex(16)
@@ -284,12 +288,32 @@ def cloud_stat(item):
     return f"u115:{item.fileid}:{item.size}"
 
 
-def copy_subtitles(chain, op, row, folders, stem, tmp):
-    proofs, copied = {}, {}
+def copy_subtitles(chain, op, row, folders, stem, tmp, optional=False):
+    proofs = {}
+    sources = []
     for i, folder in enumerate(folders):
         _, proofs[str(folder)], old, subs = snapshot(chain, op, folder, row["number"])
         if not op:
             require(not old.samefile(row["source"]), "新旧文件相同")
+        sources.append((i, folder, old, subs))
+    # Always take all snapshots before considering any subtitle fallback.
+    if optional and row.get("subtitle_skip"):
+        return proofs, {}
+    try:
+        copied = collect_subtitles(chain, op, sources, stem, tmp)
+        if folders[0].parent.name == "LTX字幕":
+            require(copied, "字幕分区未找到旧字幕")
+    except Review as exc:
+        if not optional:
+            raise
+        row["subtitle_skip"] = str(exc)
+        return proofs, {}
+    return proofs, copied
+
+
+def collect_subtitles(chain, op, sources, stem, tmp):
+    copied = {}
+    for i, folder, old, subs in sources:
         for sub in subs:
             name = stem + sub.name[len(Path(old.name).stem):]
             work = tmp / str(i)
@@ -305,9 +329,7 @@ def copy_subtitles(chain, op, row, folders, stem, tmp):
                 require(copied[name].read_bytes() == Path(saved).read_bytes(), "多版字幕冲突")
             else:
                 copied[name] = Path(saved)
-    if folders[0].parent.name == "LTX字幕":
-        require(copied, "字幕分区未找到旧字幕")
-    return proofs, copied
+    return copied
 
 
 def stage(plugin, chain, op, row, video, mapping, cloud=None, meta=None):
@@ -328,16 +350,30 @@ def stage(plugin, chain, op, row, video, mapping, cloud=None, meta=None):
     dest = Path(row["destination"]) / (number + ("-JO" + row["token"] if "token" in row else "-MT240"))
     require(dest.resolve() == dest and not dest.exists() and (local or not op.get_item_strict(dest)),
             "新版目录已存在")
+    optional = bool(parsed.is_ltx)
+    if row.get("subtitle_skip"):
+        require(optional and row.get("source") == str(video) and row.get("stat") == src_stat,
+                "字幕重试来源已变化")
     stem = parsed.output_stem
     require(Path(stem).name == stem and Path(number).name == number, "文件名异常")
     row.update(source=str(video), stat=src_stat, target=str(dest / (stem + video.suffix)))
     target = Path(row["target"])
     with tempfile.TemporaryDirectory() as tmp:
-        proofs, copied = copy_subtitles(chain, op, row, folders, stem, Path(tmp))
+        proofs, copied = copy_subtitles(chain, op, row, folders, stem, Path(tmp), optional)
         if copied:
-            with audio_input(chain, video, cloud, plugin) as audio:
-                aligned(copied.values(), audio)
-            parsed.has_chinese_sub = True
+            try:
+                with audio_input(chain, video, cloud, plugin) as audio:
+                    aligned(copied.values(), audio)
+            except (Review, ValueError, TimeoutError) as exc:
+                if not optional:
+                    raise
+                row["subtitle_skip"] = str(exc) if isinstance(exc, Review) else "字幕校轴失败"
+                copied = {}
+            else:
+                parsed.has_chinese_sub = True
+        skip = bool(row.get("subtitle_skip"))
+        if skip:
+            logger.info(f"[JavOrganizer] {number} LTX 跳过旧字幕，继续验证新版视频")
         meta = meta or plugin._scrape_and_translate(parsed)
         require(meta and meta.source != "local", "新版资料不完整")
         check_scope(plugin, row)
@@ -365,7 +401,7 @@ def stage(plugin, chain, op, row, video, mapping, cloud=None, meta=None):
             if cloud:
                 require(op.copy(cloud, dest, target.name), "115 新版复制未确认")
             else:
-                if not copied:
+                if not copied and not skip:
                     prepared = pipeline.during_upload(plugin, video, parsed, meta, target.name)
                 require(upload_limit.upload(plugin, chain.upload_file, folder, video, target.name), "新版上传未确认")
             item = op.get_item_strict(target)
@@ -380,7 +416,7 @@ def stage(plugin, chain, op, row, video, mapping, cloud=None, meta=None):
                 readback = chain.download_file(uploaded, check) if uploaded else None
                 require(readback and Path(readback).read_bytes() == path.read_bytes(), "字幕回读不一致")
         plugin._post_process_item("验证替换", parsed, None if cloud else video, item, folder,
-                                  pre_scraped_meta=meta, sub_searched=bool(copied), sync_emby=False,
+                                  pre_scraped_meta=meta, sub_searched=bool(copied) or skip, sync_emby=False,
                                   reuse_folder=folders[0], prepared=pipeline.collect(prepared))
         if plugin._config.get("emby_refresh_enabled"):
             plugin._refresh_emby(item)
@@ -468,7 +504,7 @@ def finish(plugin, chain, op, row, source):
                 require(proof == row["proofs"][str(folder)], "旧目录已变化")
                 plans.append(replacement_files.plan(chain, remote, folder, video, row))
             # Single compatible STRM paths are switched in place, then verified again.
-            same = (not local and len(plans) == 1 and folders[0].parent == target.parent.parent
+            same = (not local and not row.get("subtitle_skip") and len(plans) == 1 and folders[0].parent == target.parent.parent
                     and Path(plans[0]["name"]).stem == target.stem)
             row.update(phase="archiving", rollback=[])
             save(plugin._mteam_store, number, row)
@@ -508,7 +544,7 @@ def finish(plugin, chain, op, row, source):
     row.update(phase="done")
     save(plugin._mteam_store, number, row)
     plugin._add_history(row.get("origin", "馒头") + "替换", number, number, str(source), str(target),
-                        row["badges"], "保留旧字幕" if row["subs"] else "", "成功",
+                        row["badges"], "保留旧字幕" if row["subs"] else ("已跳过旧字幕" if row.get("subtitle_skip") else ""), "成功",
                         "旧版已清理" if row.get("removed") else "旧片已归档，可回退", row.get("storage", "u115"))
     if row.get("key"):
         plugin._watcher.mark_processed(row["key"], str(source), str(target), "done")
@@ -562,7 +598,8 @@ def check_download(plugin, video):
                 require(len(matches) == 1 and float(task.progress) == float(matches[0].progress) == 1
                         and video.stat().st_size == int(matches[0].size)
                         and not str(task.state).lower().startswith(("paused", "stopped", "checking", "error", "missing"))
-                        and len([x for x in files if is_video_file(x.name)]) == 1, "下载未完成、暂停或多片")
+                        and main_videos(qb_manifest(qb, task, plugin._watch_local_dirs())) == [video],
+                        "下载未完成、暂停或多片")
                 return
     require(plugin._is_file_settled(video), "本地文件尚未稳定")
 
@@ -593,7 +630,7 @@ def accept(plugin, parsed, video, post_lock, cloud_lock, *, cloud=None, key="", 
         if any(r.get("stat") == stat for r in rows.values()):
             return dict(success=True, skipped=True, reason="already_verified", number=number)
         if not cloud:
-            with sqlite3.connect(plugin._history_db) as db:
+            with connect_db(plugin._history_db) as db:
                 if db.execute("SELECT 1 FROM organize_history WHERE status='成功' AND src_path=? "
                               "AND upper(number)=? AND entry_type NOT LIKE '%替换' LIMIT 1",
                               (str(video), number)).fetchone():
@@ -626,7 +663,20 @@ def mteam_video(plugin, row):
     tasks, failed = qb.get_torrents()
     if failed:
         return None
-    found = [t for t in tasks if "JO-Upgrade-" + row["tid"] in {v.strip() for v in t.tags.split(",")}]
+    # New jobs bind the original infohashes before qB receives the torrent.
+    # Older jobs can use the stored ID mapping, or the legacy tag until migration.
+    identities = set(row.get("hashes", []))
+    found = []
+    for task in tasks:
+        h = str(task.hash).lower()
+        if identities:
+            if h in identities:
+                found.append(task)
+            continue
+        legacy = "JO-Upgrade-" + row["tid"] in {v.strip() for v in task.tags.split(",")}
+        if legacy or (Path(task.save_path) == Path(row["root"]) and
+                      plugin._mteam_store.get_state("infohash:" + h) == row["tid"]):
+            found.append(task)
     if (len(found) == 1 and row["phase"] == "submitted"
             and plugin._mteam_store.previously_ingested(str(found[0].hash))):
         row.update(phase="duplicate", reason="与已入库种子相同，跳过替换")
@@ -640,7 +690,7 @@ def mteam_video(plugin, row):
     require(Path(task.save_path) == Path(row["root"]) and plugin._mteam_store.get_state(
         f"owner:{row['downloader']}:{task.hash.lower()}") == row["number"], "qB 所有权未确认")
     files = qb_manifest(qb, task, plugin._watch_local_dirs())
-    videos = [x for x in files if is_video_file(x.name)]
+    videos = main_videos(files)
     require(len(videos) == 1 and files[videos[0]] >= 50 * 1024**2, "新版过小、分盘或清单不完整")
     return videos[0]
 
@@ -648,14 +698,20 @@ def mteam_video(plugin, row):
 def process(plugin, cloud_lock, post_lock):
     store = plugin._mteam_store
     checked = 0
-    for num, row in reversed(list(ledger(store).items())):
+    # A long download backlog must not delay playback checks for hours.
+    pending = reversed(list(ledger(store).items()))
+    for num, row in sorted(pending, key=lambda pair: pair[1]["phase"] == "submitted"):
         if row["phase"] not in ("submitted", "verify", "switching"):
             continue
         if row["phase"] == "submitted":
             ahead = getattr(plugin, "_lookahead", None)
             if pipeline.lane.defer_stage(ahead and ahead.status()["state"] != "idle"):
                 continue
-        if checked >= 5 or not enabled(plugin):
+        if not enabled(plugin):
+            return
+        if checked >= 4 and row["phase"] != "submitted":
+            continue
+        if checked >= 5:
             return
         try:
             row.setdefault("storage", "u115")
@@ -682,7 +738,7 @@ def process(plugin, cloud_lock, post_lock):
                     stage(plugin, chain, op, row, video, rules(plugin))
                     break
                 if finish(plugin, chain, op, row, video):
-                    break
+                    continue
                 save(store, num, row)
                 require(time.time() - row["since"] < 86400, "附件或播放来源待确认")
         except Exception as exc:

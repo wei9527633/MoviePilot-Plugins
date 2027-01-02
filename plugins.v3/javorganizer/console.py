@@ -12,6 +12,7 @@ import requests
 
 from . import maintenance, upgrades, issue_ops, recovery
 from .batch_offline import BatchOfflineManager
+from .db import connect_db
 
 SITES = {
     "r18dev": "r18.dev", "dmm": "www.dmm.co.jp", "javbus": "www.javbus.com",
@@ -45,14 +46,14 @@ def overview(plugin, busy):
     state["mac_managed"] = bool(getattr(plugin._translator, "mac_url", ""))
     state["sites"] = [k for k in plugin._scraper.enabled_sources if k in SITES]
     state["dict_ready"] = bool(plugin._dict_pack and plugin._dict_pack.enabled and plugin._dict_pack.is_ready())
-    with sqlite3.connect(plugin._history_db) as db:
+    with connect_db(plugin._history_db) as db:
         checked, missing = db.execute("SELECT count(*),sum(missing) FROM library_checks").fetchone()
         state.update(checked=checked, missing=missing or 0)
     return state
 
 
 def remember(plugin, result):
-    with sqlite3.connect(plugin._history_db) as db:
+    with connect_db(plugin._history_db) as db:
         for item in result.get("items", []):
             if "video" not in item or item.get("error"):
                 continue
@@ -99,7 +100,7 @@ def feed(plugin, section, query, state, page, limit):
             where += " AND h.status=?"
             args.append(state)
         order = "h.id DESC"
-    with sqlite3.connect(path) as db:
+    with connect_db(path) as db:
         db.row_factory = sqlite3.Row
         total = db.execute(f"SELECT count(*) FROM {table} WHERE {where}", args).fetchone()[0]
         page = min(page, max(1, (total + limit - 1)//limit))
@@ -122,7 +123,7 @@ def thumbnail(plugin, history_id):
     """Resolve only a recorded sibling poster. Never accept a path or a URL from the client."""
     from PIL import Image
     from fastapi import Response
-    with sqlite3.connect(plugin._history_db) as db:
+    with connect_db(plugin._history_db) as db:
         row = db.execute("SELECT dest_path FROM organize_history WHERE id=? AND status='成功'",
                          (history_id,)).fetchone()
     headers = {"Cache-Control": "private, max-age=120"}

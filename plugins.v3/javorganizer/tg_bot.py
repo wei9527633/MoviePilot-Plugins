@@ -135,17 +135,22 @@ class TgOfflineBot:
             username = (data.get("result") or {}).get("username") or "unknown"
             watch_dir = self._get_watch_dir() if self._get_watch_dir else "/云下载"
             if self.allowed_chat_ids:
+                ok_ids = []
                 for cid in self.allowed_chat_ids:
-                    self._send_message(
+                    if self._send_message(
                         cid,
                         f"✅ TG 离线机器人连接测试成功！\n"
                         f"🤖 机器人: @{username}\n"
                         f"📁 默认离线路径: {watch_dir}\n"
                         f"💡 直接发送磁力/ed2k链接或点击 /menu 即可使用",
                         with_menu=True,
-                    )
-                logger.info(f"[JavOrganizer] TG 机器人测试成功 (@{username})，已发送测试消息至 {list(self.allowed_chat_ids)}")
-                return True, f"已向 {len(self.allowed_chat_ids)} 个 Chat ID 发送测试消息 (@{username})"
+                    ):
+                        ok_ids.append(cid)
+                if not ok_ids:
+                    logger.warning(f"[JavOrganizer] TG 机器人测试消息发送失败 (@{username}): {list(self.allowed_chat_ids)}")
+                    return False, f"Bot Token 有效 (@{username})，但向 Chat ID 发送测试消息失败，请确认已在 TG 先向机器人发送 /start"
+                logger.info(f"[JavOrganizer] TG 机器人测试成功 (@{username})，已发送测试消息至 {ok_ids}")
+                return True, f"已向 {len(ok_ids)}/{len(self.allowed_chat_ids)} 个 Chat ID 发送测试消息 (@{username})"
             logger.info(f"[JavOrganizer] TG 机器人 Token 校验成功 (@{username})，未填写 Chat ID 无法主动发测试消息")
             return True, f"Token 有效 (@{username})；请填写 Chat ID 或直接在 TG 给机器人发 /menu 测试"
         except Exception as e:
@@ -159,8 +164,8 @@ class TgOfflineBot:
         sent = 0
         for cid in list(self.allowed_chat_ids):
             try:
-                self._send_message(cid, text)
-                sent += 1
+                if self._send_message(cid, text):
+                    sent += 1
             except Exception as e:
                 logger.debug(f"[JavOrganizer] TG 定时播报发送失败 ({cid}): {e}")
         return sent
@@ -200,10 +205,10 @@ class TgOfflineBot:
                 return
             time.sleep(2.5)
 
-    def _send_message(self, chat_id: Any, text: str, with_menu: bool = False) -> None:
+    def _send_message(self, chat_id: Any, text: str, with_menu: bool = False) -> bool:
         if not self.token or not chat_id or not text:
-            return
-        chunks: List[str] = []
+            return False
+        chunks: list[str] = []
         if len(text) <= 3800:
             chunks = [text]
         else:
@@ -218,19 +223,26 @@ class TgOfflineBot:
                     cur = (cur + "\n" + ln) if cur else ln
             if cur:
                 chunks.append(cur.rstrip("\n"))
+        all_ok = True
         for idx, chunk in enumerate(chunks[:5]):
             payload: Dict[str, Any] = {"chat_id": chat_id, "text": chunk[:4000]}
             if with_menu and idx == len(chunks[:5]) - 1:
                 payload["reply_markup"] = {"remove_keyboard": True}
             try:
-                self._session.post(
+                resp = self._session.post(
                     f"{self._base_url}/sendMessage",
                     json=payload,
                     proxies=self.proxies,
                     timeout=15,
                 )
+                data = resp.json() if resp.ok else {}
+                if not resp.ok or not data.get("ok"):
+                    all_ok = False
+                    logger.debug(f"[JavOrganizer] TG 回复消息返回失败: status={resp.status_code} desc={data.get('description', '')}")
             except Exception as e:
+                all_ok = False
                 logger.debug(f"[JavOrganizer] TG 回复消息失败: {e}")
+        return all_ok
 
     def _download_document(self, file_id: str, filename: str, dest_dir: Path) -> Optional[Path]:
         try:

@@ -14,6 +14,7 @@ from app.schemas import FileItem
 from . import maintenance, pipeline, upgrades, upload_limit
 from .artwork import generate_artwork_files
 from .cloud115 import PLUS, PROVIDERS
+from .db import connect_db, is_in_mirror_root
 from .nfo import write_nfo
 from .parser import is_video_file, parse_file
 from .subtitles import SUB_EXTS
@@ -46,12 +47,12 @@ def checkpoint(plugin, src, number, item):
 def clear(plugin, src):
     store = getattr(plugin, "_mteam_store", None)
     if store and src:
-        with sqlite3.connect(store.db_path) as db:
+        with connect_db(store.db_path) as db:
             db.execute("DELETE FROM mteam_state WHERE key=?", (key(src),))
 
 
 def expects_cleanup(store, number):
-    with sqlite3.connect(store.db_path) as db:
+    with connect_db(store.db_path) as db:
         return bool(db.execute("SELECT 1 FROM mteam_state WHERE key LIKE 'owner:%' AND value=? COLLATE NOCASE LIMIT 1",
                                (number,)).fetchone())
 
@@ -60,7 +61,7 @@ def is_retry(plugin, src):
     watcher = getattr(plugin, "_watcher", None)
     if not watcher or not isinstance(watcher.db_path, (str, Path)):
         return False
-    with sqlite3.connect(watcher.db_path) as db:
+    with connect_db(watcher.db_path) as db:
         return bool(db.execute("SELECT 1 FROM issues WHERE src=? AND reason IN "
                                "('qb_failed','qb_timeout','qb_review')", (str(src),)).fetchone())
 
@@ -78,12 +79,12 @@ def plan(plugin, src, number):
     watcher = getattr(plugin, "_watcher", None)
     if not watcher or not isinstance(watcher.db_path, (str, Path)):
         return None
-    with sqlite3.connect(watcher.db_path) as db:
+    with connect_db(watcher.db_path) as db:
         issue = db.execute("SELECT source_stamp FROM issues WHERE src=? AND reason IN "
                            "('qb_failed','qb_timeout','qb_review')", (str(src),)).fetchone()
     if not issue:
         return None
-    with sqlite3.connect(plugin._history_db) as db:
+    with connect_db(plugin._history_db) as db:
         rows = db.execute("SELECT DISTINCT dest_path,storage FROM organize_history WHERE number=? "
                           "AND src_path=? AND dest_path<>'' AND entry_type IN ('qB整理','补刮附件') "
                           "AND status IN ('成功','失败')", (number, str(src))).fetchall()
@@ -192,7 +193,7 @@ def repair(plugin, src, parsed, meta, chain, folder, item, files, prepared=None)
     stem = path.stem
     badges = plugin._filter_enabled_badges(parsed.get_watermark_badges(
         use_crack_model_badge=cfg.get("watermark_crack_model", True)))
-    mirror_enabled = cfg.get("mirror_local_media", True) and path.is_relative_to("/媒体库")
+    mirror_enabled = cfg.get("mirror_local_media", True) and is_in_mirror_root(path, cfg)
     seen = {x.name.casefold(): x for x in files}
     require(len(seen) == len(files), "目标存在同名文件")
     checked = maintenance.inspect_files(path, files, parsed.number)
@@ -322,7 +323,12 @@ def resume(plugin, src, parsed, row, post_lock, cloud_lock, prepared=None):
                 if stream_ok(path, item):
                     break
                 time.sleep(1)
-            require(stream_ok(path, item), "已通知 OneStrm，等待 STRM 生成后重试")
+            if not stream_ok(path, item):
+                proof = plan(plugin, src, parsed.number)
+                require(proof and proof.get("fileid") == str(item.fileid), "等待播放文件时上传记录变化")
+                proof["await_stream"] = time.time()
+                plugin._mteam_store.set_state(key(src), json.dumps(proof))
+                raise Pending("已通知 OneStrm，等待 STRM 生成后重试")
         if plugin._config.get("emby_refresh_enabled"):
             PROGRESS[name] = "确认 Emby 播放来源"
             require(item.pickcode, "缺少 115 播放标识")
@@ -339,13 +345,13 @@ def resume(plugin, src, parsed, row, post_lock, cloud_lock, prepared=None):
         require(proof and verify(plugin, src, parsed, proof, chain), "入库后原视频核验失败")
         require(plugin._enabled and config is plugin._config, "设置已变化，请重试")
         require(plugin._source_stat(src) == row["stamp"], "来源变化，保留下载")
-        with sqlite3.connect(plugin._history_db) as db:
+        with connect_db(plugin._history_db) as db:
             done = db.execute("SELECT 1 FROM organize_history WHERE status='成功' AND src_path=? "
                               "AND dest_path=? AND storage=?", (name, str(path), item.storage)).fetchone()
         if not done:
             plugin._add_history("补刮附件", parsed.number, meta.display_title, name, str(path),
                                 badges, "", "成功", "复用已核实视频，补齐缺失附件", item.storage)
-            with sqlite3.connect(plugin._history_db) as db:
+            with connect_db(plugin._history_db) as db:
                 require(db.execute("SELECT 1 FROM organize_history WHERE status='成功' AND src_path=? "
                                    "AND dest_path=? AND storage=?", (name, str(path), item.storage)).fetchone(),
                         "保存入库结果失败")

@@ -5,12 +5,14 @@ import hashlib
 import json
 import sys
 import threading
+from pathlib import Path
 
 from app.log import logger
 
 from .cloud115 import PROVIDERS
 
 CAP = 100 * 1024
+MIN_PROFILE_BYTES = 10 * 1024 * 1024
 KEY = "qb_115_upload_restore"
 # Shared by old and new instances when MoviePilot reloads the plugin.
 _runtime = vars(sys).setdefault("_javorganizer_upload_limit", {"lock": threading.RLock(), "users": 0})
@@ -94,6 +96,11 @@ def upload(plugin, send, folder, source, name):
     storage = getattr(folder, "storage", None) or plugin._cloud_storage_name()
     if storage not in PROVIDERS:
         return send(folder, source, name)
+    try:
+        if source is not None and Path(source).is_file() and Path(source).stat().st_size < MIN_PROFILE_BYTES:
+            return send(folder, source, name)
+    except OSError:
+        pass
     started = False
 
     def observe(frame, event, arg):

@@ -83,7 +83,7 @@ UA = (
     "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 )
 
-RISK_ERRCODES = {99, 911, 10008, 10009, 10010, 990001}
+RISK_ERRCODES = {99, 911, 10009, 10010, 990001}
 RISK_KEYWORDS = ("验证", "captcha", "频繁", "异常", "重新登录", "登录超时", "配额不足", "上限", "limit")
 
 # Process-global runtime state so hot-reloads never spawn duplicate background workers
@@ -191,7 +191,7 @@ def build_deduped_queue(
 
     for url in raw_links:
         scheme, fname, size, raw = _parse_link_entry(url)
-        probe_name = f"{fname}.mp4" if (scheme == "magnet" and fname and "." not in Path(fname).suffix) else fname
+        probe_name = f"{fname}.mp4" if (scheme == "magnet" and fname and not is_video_file(fname)) else fname
         parsed = parse_file(probe_name) if probe_name else None
         if not parsed or not parsed.number:
             if dedup:
@@ -569,6 +569,8 @@ class BatchOfflineManager:
     def _pause_locked(self, reason, reload=False):
         if _BO_RT.get("cancelling"):
             return
+        _BO_RT["pause_reload"] = bool(reload)
+        _BO_RT["pause_reason"] = str(reason or "")
         if self.is_running():
             _BO_RT["stop_event"].set()
             _BO_RT["thread"].join(timeout=5)
@@ -750,7 +752,7 @@ class BatchOfflineManager:
             dname = str(x.get("n") or "").strip()
             if fid or not sub_cid or sub_cid == str(cid):
                 continue
-            p_dir = parse_file(dname) if dname else None
+            p_dir = parse_file(f"{dname}.mp4") if dname else None
             dir_num = p_dir.number.upper() if (p_dir and p_dir.number) else ""
             if dir_num and targets and dir_num not in targets:
                 continue
@@ -1039,7 +1041,8 @@ class BatchOfflineManager:
                     else:
                         ec = res_item.get("errcode")
                         em = str(res_item.get("error_msg") or "")
-                        if ec == 10008 or "存在" in em:
+                        ec_str = str(ec).strip() if ec is not None else ""
+                        if ec_str == "10008" or "存在" in em:
                             b_exists += 1
                         elif _is_risk_or_auth_error(ec, em):
                             raise RuntimeError(f"第 #{batch_no} 批单条触发风控/认证 ({src.get('number')}): errcode={ec} {em}")
@@ -1079,7 +1082,7 @@ class BatchOfflineManager:
                 if cur_suffix or cur_clean_junk:
                     batch_nums = {str(it.get("number") or "").upper().strip() for it in batch if it.get("number")}
                     if _wait_stop(stop_ev, 5):
-                        return
+                        break
                     self._post_submit_process_files(
                         hdr,
                         cid,
@@ -1101,10 +1104,10 @@ class BatchOfflineManager:
                             f"[JavOrganizer] 批量离线第 #{batch_no} 批（仅离线模式）已提交，等待冷却 {cooldown}s 后继续下一批"
                         )
                         if _wait_stop(stop_ev, cooldown):
-                            return
+                            break
                     else:
                         if _wait_stop(stop_ev, 25):
-                            return
+                            break
                         drain_floor = (pre_cnt + 5) if pre_cnt > 15 else 15
                         self._wait_for_drain(
                             stop_ev, hdr, cid, target_floor=drain_floor,
@@ -1112,11 +1115,13 @@ class BatchOfflineManager:
                         )
                         if not stop_ev.is_set():
                             if _wait_stop(stop_ev, cooldown):
-                                return
+                                break
 
             if stop_ev.is_set():
                 if state.get("status") == "running":
-                    state["status"] = "paused"
+                    state["status"] = "paused_reload" if _BO_RT.get("pause_reload") else "paused"
+                    if _BO_RT.get("pause_reason"):
+                        state["paused_reason"] = str(_BO_RT.get("pause_reason"))
                     self._save_state(state)
                 return
 

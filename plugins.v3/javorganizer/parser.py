@@ -207,9 +207,11 @@ def _extract_features(
 
     # Part suffix (-CD1, -CD2, -part1, or _1 / -1 right after the JAV number)
     part_suffix = ""
-    pm = re.search(r"[-_.\s]?(?:CD|PART|DISC)[-_.\s]?(\d{1,2})(?:[^0-9]|$)", upper)
+    pm = re.search(r"(?:^|[-_.\s\[\(])(?:CD|PART|DISC)[-_.\s]?(\d{1,2})(?=[^0-9]|$)", upper)
     if pm:
-        part_suffix = f"-CD{int(pm.group(1))}"
+        # Ensure we didn't match the number itself (e.g. SCD-13, MCD-05, APART-02)
+        if not number or pm.group(0).strip("-_. [()") != number.upper().replace("-", ""):
+            part_suffix = f"-CD{int(pm.group(1))}"
     elif number and stem:
         cleaned_stem = NOISE_RE.sub(" ", stem).upper()
         num_parts = [re.escape(part) for part in re.split(r"[-_\s]+", number.upper()) if part]
@@ -308,7 +310,7 @@ def extract_number(text: str) -> Optional[Tuple[str, str]]:
         return f"{prefix}-{digits}", "amateur"
 
     # 5.5 Preserve trailing Z for IBW releases (e.g. IBW-495Z -> IBW-495Z)
-    m = re.search(r"(?:^|[^A-Z0-9])(IBW)[-_\\s]?(\d{2,5}Z)(?=[^A-Z0-9]|$)", cleaned, re.IGNORECASE)
+    m = re.search(r"(?:^|[^A-Z0-9])(IBW)[-_\s]?(\d{2,5}Z)(?=[^A-Z0-9]|$)", cleaned, re.IGNORECASE)
     if m:
         return f"IBW-{m.group(2).upper()}", "censored"
 
@@ -362,6 +364,10 @@ def parse_file(file_path: str | Path, extra_context: str = "") -> Optional[Parse
 
     # Try filename stem first, then parent folder name, then extra_context
     found = extract_number(stem)
+    # Dotted LTX volume names such as vol.086-LTX or vol.086-LTX-C correspond to the tracker's VOL-86.
+    volume = re.match(r"vol\.0*([1-9]\d{1,3})-LTX(?:$|[-_.\s])", stem, re.I)
+    if not found and volume:
+        found = ("VOL-" + volume[1], "censored")
     combined_ctx = f"{stem} {p.parent.name if p.parent else ''} {extra_context}".strip()
     if not found and p.parent and p.parent.name:
         found = extract_number(p.parent.name)
@@ -422,6 +428,8 @@ def apply_forced_feature_tag(parsed: ParsedFile, forced_tag: str) -> ParsedFile:
         parsed.crack_model = ""
         parsed.is_leak = False
         parsed.is_uncensored = False
+        if tag == "uc":
+            parsed.has_chinese_sub = True
     elif tag in ("leak", "流出"):
         parsed.is_leak = True
         parsed.is_cracked = False

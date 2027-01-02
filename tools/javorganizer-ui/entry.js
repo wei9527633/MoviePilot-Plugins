@@ -166,6 +166,7 @@ function create(Vue) {
       const tasks=computed(()=>data.value?.report||{})
       const bo=computed(()=>data.value?.offline||{})
       const canRetry=r=>['network','no_meta','conflict','verify','subtitle','qb_timeout','qb_failed','qb_review'].includes(r.reason)&&r.retry_at!==0&&!r.inflight
+      const canCorrect=r=>['network','no_meta','number'].includes(r.reason)&&r.retry_at!==0&&!r.inflight
       const eligible=computed(()=>rows.value.filter(r=>section.value==='issues'||r.status==='成功'))
       const checked=computed(()=>eligible.value.filter(r=>chosen.value.includes(r.id)))
       const retryable=computed(()=>checked.value.filter(canRetry))
@@ -304,7 +305,7 @@ function create(Vue) {
       onMounted(async()=>{await refresh();if(data.value&&!data.value.issue_total)go('history')})
       onUnmounted(()=>{closed=true;clearTimeout(timer);clearTimeout(debounce)})
       return {plan,previewing,reasons,phases,previewLtx,data,section,query,state,posters,chosen,loading,busy,modal,number,error,submitting,tabs,filters,actions,details,
-        cards,hints,filteredServices,bo,rows,checked,eligible,canRetry,retryable,localIssue,canDeleteFile,reportLine,missing,tasks,when,short,page,total,
+        cards,hints,filteredServices,bo,rows,checked,eligible,canRetry,canCorrect,retryable,localIssue,canDeleteFile,reportLine,missing,tasks,when,short,page,total,
         refresh,go,search,next,open,submit,all,root,notice,updated,cancelOffline,...testTools(api)}
     }
   }

@@ -7,8 +7,9 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from .cloud115 import PLUS, PROVIDERS
+from .db import connect_db
 from .parser import is_video_file, parse_file
-from .safety import qb_manifest
+from .safety import main_videos, qb_manifest
 from . import upgrades, recovery
 from .router import parse_routing_rules
 
@@ -23,7 +24,7 @@ def local_key(src):
 
 
 def report_timeout(watcher, source):
-    with sqlite3.connect(watcher.db_path) as db:
+    with connect_db(watcher.db_path) as db:
         db.execute("""INSERT OR IGNORE INTO issues(file_key,src,reason,attempts,retry_at,target)
                       VALUES(?,?,'qb_timeout',1,-1,?)""",
                    (local_key(source), str(source), "等待整理超过 45 分钟，可能仍在排队或上传"))
@@ -32,11 +33,11 @@ def report_timeout(watcher, source):
 def record_local(watcher, source, result):
     key = local_key(source)
     if result.get("success"):
-        with sqlite3.connect(watcher.db_path) as db:
+        with connect_db(watcher.db_path) as db:
             db.execute("DELETE FROM issues WHERE file_key=?", (key,))
         return
     reason = result.get("reason")
-    if reason in ("invalid_local_file", "not_jav", "replacement_changed") or not source.is_file():
+    if reason in ("invalid_local_file", "not_jav", "replacement_changed", "bonus") or not source.is_file():
         return
     label = {
         "storage_cooldown": "存储接口冷却中", "no_online_meta": "未匹配到在线资料",
@@ -119,7 +120,7 @@ def remove_source(plugin, row):
         mapping = upgrades.rules(plugin)
         protected.extend([*mapping, *mapping.values()])
     require(not any(p in path.parents for p in protected), "来源属于片库或回退目录")
-    with sqlite3.connect(plugin._history_db) as hist:
+    with connect_db(plugin._history_db) as hist:
         require(not hist.execute("SELECT 1 FROM organize_history WHERE status='成功' AND (src_path=? OR dest_path=?)",
                                  (str(path), str(path))).fetchone(), "影片已有成功入库记录")
     require(not any(str(path) in (r.get("source"), r.get("target")) and r.get("phase") != "done"
@@ -146,7 +147,7 @@ def remove(plugin, selected, stamps, with_file, cloud_lock):
             hold(plugin._rescue_exec_lock)
             hold(plugin._rescue_lock)
             hold(cloud_lock)
-        db = stack.enter_context(sqlite3.connect(plugin._watcher.db_path))
+        db = stack.enter_context(connect_db(plugin._watcher.db_path))
         db.row_factory = sqlite3.Row
         db.execute("BEGIN IMMEDIATE")
         for ident, stamp in zip(selected, signatures):
@@ -166,7 +167,7 @@ def retry_local(plugin, row):
     src = Path(row["src"])
     require(row["file_key"] == local_key(src) and plugin._is_in_local_watch(str(src))
             and src.is_absolute() and src.resolve() == src, "来源已不在监控目录")
-    with sqlite3.connect(plugin._history_db) as db:
+    with connect_db(plugin._history_db) as db:
         done = db.execute("SELECT 1 FROM organize_history WHERE status='成功' AND src_path=? LIMIT 1",
                           (str(src),)).fetchone()
     original = parse_file(src)
@@ -176,7 +177,7 @@ def retry_local(plugin, row):
     require(str(src) not in plugin._rescue_inflight, "已在排队或整理中，无需重复提交")
     directory = src.is_dir()
     if directory:
-        videos = [p for p in src.rglob("*") if p.is_file() and is_video_file(p.name)]
+        videos = main_videos(p for p in src.rglob("*") if p.is_file())
         require(len(videos) == 1, f"目录中发现 {len(videos)} 个视频，无法确定唯一主片")
         src = videos[0]
         require(src.resolve() == src and plugin._is_in_local_watch(str(src)), "视频路径已变化")
@@ -201,7 +202,7 @@ def retry_local(plugin, row):
             if not any(Path(task.save_path) / f.name == src for f in files):
                 continue
             manifest = qb_manifest(qb, task, plugin._watch_local_dirs())
-            require(src in manifest and len([f for f in manifest if is_video_file(f.name)]) == 1
+            require(main_videos(manifest) == [src]
                     and not str(task.state).lower().startswith(("checking", "missing", "error")),
                     "下载未完成、含多部视频或清单已变化")
             owner = plugin._mteam_store.get_state(f"owner:{name}:{str(task.hash).lower()}")
@@ -212,10 +213,10 @@ def retry_local(plugin, row):
     require(recovery.plan(plugin, src, number) or number not in plugin._auto_skip_numbers(), "同番号已入库，当前目录未启用验证替换")
     if directory:
         require(matches and owner == number, "无法确认该目录与下载任务的归属")
-        with sqlite3.connect(plugin._history_db) as db:
+        with connect_db(plugin._history_db) as db:
             require(not db.execute("SELECT 1 FROM organize_history WHERE status='成功' AND src_path=?",
                                    (str(src),)).fetchone(), "文件已经入库")
-        with sqlite3.connect(plugin._watcher.db_path) as db:
+        with connect_db(plugin._watcher.db_path) as db:
             changed = db.execute("UPDATE OR IGNORE issues SET file_key=?,src=?,source_stamp=? WHERE id=? AND file_key=?",
                                  (local_key(src), str(src), plugin._source_stat(src), row["id"], row["file_key"])).rowcount
             require(changed, "该文件已有待处理记录，请刷新")
@@ -223,11 +224,38 @@ def retry_local(plugin, row):
     return "已提交原文件整理"
 
 
+def resume_stream(plugin):
+    """Recheck one delayed STRM per tick, without sleeping under transfer locks."""
+    with connect_db(plugin._watcher.db_path) as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute("SELECT * FROM issues WHERE reason='qb_failed' AND retry_at=-1 "
+                          "AND target=? ORDER BY id", ("已通知 OneStrm，等待 STRM 生成后重试",)).fetchall()
+    for row in rows:
+        src = Path(row["src"])
+        if str(src) in plugin._rescue_inflight:
+            continue
+        try:
+            proof = json.loads(plugin._mteam_store.get_state(recovery.key(src), "{}"))
+            if not (proof.get("await_stream") and 0 <= time.time() - proof["await_stream"] < 3600
+                    and proof.get("fileid") and proof.get("stamp") == row["source_stamp"]
+                    and src.is_file() and plugin._source_stat(src) == proof["stamp"]):
+                continue
+            stream = Path(proof["path"]).with_suffix(".strm")
+            if not (stream.is_file() and stream.resolve() == stream and 0 < stream.stat().st_size < 8192):
+                continue
+            if plugin._detect_115_risk_cooldown():
+                return
+            retry_local(plugin, row)
+            return
+        except (OSError, Refused, ValueError, KeyError):
+            continue
+
+
 def retry_one(plugin, selected, stamp, cloud_lock):
     from . import StorageChain, FileItem, maintenance
     require(len(selected) == 1, "请逐条发送重试请求")
     watcher = plugin._watcher
-    with sqlite3.connect(watcher.db_path) as db:
+    with connect_db(watcher.db_path) as db:
         db.row_factory = sqlite3.Row
         row = db.execute("SELECT * FROM issues WHERE id=?", selected).fetchone()
     require(row and signature(row) == stamp, "记录已变化，请刷新")
@@ -245,9 +273,17 @@ def retry_one(plugin, selected, stamp, cloud_lock):
             provider = plugin._cloud_storage_name()
             require(provider in PROVIDERS and not plugin._detect_115_risk_cooldown(), "115 暂不可用")
             if row["reason"] == "subtitle":
-                with sqlite3.connect(plugin._history_db) as db:
-                    match = db.execute("SELECT id FROM organize_history WHERE status='成功' AND dest_path=? "
-                                       "AND storage=? ORDER BY id DESC LIMIT 1", (row["target"], provider)).fetchone()
+                providers = (
+                    PROVIDERS
+                    if provider in PROVIDERS and plugin._config.get("cloud115_same_account")
+                    else (provider, provider)
+                )
+                with connect_db(plugin._history_db) as db:
+                    match = db.execute(
+                        "SELECT id FROM organize_history WHERE status='成功' AND dest_path=? "
+                        "AND coalesce(storage,'') IN ('',?,?) ORDER BY id DESC LIMIT 1",
+                        (row["target"], *providers),
+                    ).fetchone()
                 require(match, "找不到对应的入库记录，已保留字幕任务")
                 result = maintenance.audit(plugin, cloud_lock, "subtitle", [match[0]], 1, 0)
                 items = result.get("items") or []
@@ -270,7 +306,7 @@ def retry_one(plugin, selected, stamp, cloud_lock):
                 require(row["reason"] == "conflict" and parsed and upgrades.enabled(plugin)
                         and upgrades.library(plugin, parsed.number.upper(), provider),
                         "目标仍存在，已保留两端文件")
-            with sqlite3.connect(watcher.db_path) as db:
+            with connect_db(watcher.db_path) as db:
                 changed = db.execute("UPDATE issues SET retry_at=0 WHERE id=? AND file_key=? AND reason=? AND retry_at<0",
                                      (row["id"], row["file_key"], row["reason"])).rowcount
             require(changed, "记录已更新")

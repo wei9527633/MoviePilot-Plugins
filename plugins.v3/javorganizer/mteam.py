@@ -11,9 +11,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
+from .db import connect_db, init_db_wal
 from .parser import detect_crack_model
 
 _LTX_TOKEN_RE = re.compile(r"(?:^|[-_.\s\[\(【])LTX(?:[-_.\s\]\)】]|模型|破解|$)", re.IGNORECASE)
+_CRACKED_TOKEN_RE = re.compile(r"[-_.\s\[]UC?(?:[-_.\s\]]|$)", re.IGNORECASE)
 
 
 class MTeamRateLimitError(RuntimeError):
@@ -34,13 +36,18 @@ def is_torrent_free(item: Dict[str, Any], now: Optional[datetime] = None) -> boo
             cur = now or datetime.now()
             start_s = promo.get("startTime")
             end_s = promo.get("endTime")
-            try:
-                if start_s and cur < datetime.strptime(str(start_s), "%Y-%m-%d %H:%M:%S"):
+            if start_s:
+                try:
+                    if cur < datetime.strptime(str(start_s).strip()[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S"):
+                        return False
+                except ValueError:
                     return False
-                if end_s and cur > datetime.strptime(str(end_s), "%Y-%m-%d %H:%M:%S"):
+            if end_s:
+                try:
+                    if cur > datetime.strptime(str(end_s).strip()[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S"):
+                        return False
+                except ValueError:
                     return False
-            except ValueError:
-                pass
             return True
 
     return False
@@ -62,7 +69,8 @@ def detect_mteam_features(item: Dict[str, Any]) -> Dict[str, bool]:
         bool(crack_model)
         or is_ltx
         or any("破解" in lb for lb in labels)
-        or any(k in upper for k in ("破解", "CRACKED", "-UC", "-U"))
+        or any(k in upper for k in ("破解", "CRACKED"))
+        or bool(_CRACKED_TOKEN_RE.search(upper))
     )
     has_chinese_sub = (
         any("中字" in lb or "中文" in lb for lb in labels)
@@ -143,7 +151,8 @@ class MTeamStore:
         self._init_db()
 
     def _init_db(self) -> None:
-        with sqlite3.connect(self.db_path) as conn:
+        init_db_wal(self.db_path)
+        with connect_db(self.db_path) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS mteam_pushed (
@@ -212,7 +221,7 @@ class MTeamStore:
         status: str = "pushed",
     ) -> None:
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO mteam_pushed
@@ -237,26 +246,26 @@ class MTeamStore:
             conn.commit()
 
     def pending(self, torrent_id, number):
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             return bool(conn.execute(
                 "SELECT 1 FROM mteam_pushed WHERE torrent_id=? OR "
                 "(number=? AND status='pushed') LIMIT 1",
                 (str(torrent_id), number.upper())).fetchone())
 
     def seen_hashes(self):
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             return {str(h).lower() for h, in conn.execute(
                 "SELECT torrent_hash FROM qb_cleanup_queue WHERE torrent_hash<>'' "
                 "UNION SELECT substr(key,10) FROM mteam_state WHERE key LIKE 'infohash:%'")}
 
     def previously_ingested(self, torrent_hash):
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             return bool(conn.execute(
                 "SELECT 1 FROM qb_cleanup_queue WHERE torrent_hash=? COLLATE NOCASE "
                 "AND status IN ('deleted','pending') LIMIT 1", (torrent_hash,)).fetchone())
 
     def is_already_pushed(self, torrent_id: str, number: str) -> bool:
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             row = conn.execute(
                 """
                 SELECT 1 FROM mteam_pushed
@@ -268,7 +277,7 @@ class MTeamStore:
             return row is not None
 
     def get_feature_hint_by_number(self, number: str) -> Optional[Dict[str, Any]]:
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
                 """
@@ -283,7 +292,7 @@ class MTeamStore:
             return dict(row) if row else None
 
     def mark_number_done(self, number: str) -> None:
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             conn.execute(
                 "UPDATE mteam_pushed SET status = 'done' WHERE number = ? AND status = 'pushed'",
                 (number.upper(),),
@@ -302,7 +311,7 @@ class MTeamStore:
         now_ts = time.time()
         delete_after = now_ts + max(0.5, float(delay_minutes)) * 60.0
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             existing = conn.execute(
                 "SELECT id FROM qb_cleanup_queue WHERE source_path = ? AND torrent_hash = ? AND downloader = ? AND status = 'pending' LIMIT 1",
                 (source_path, torrent_hash, downloader),
@@ -321,7 +330,7 @@ class MTeamStore:
 
     def list_due_cleanups(self, now_ts: Optional[float] = None) -> List[Dict[str, Any]]:
         cutoff = time.time() if now_ts is None else now_ts
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT * FROM qb_cleanup_queue WHERE status = 'pending' AND delete_after <= ? ORDER BY id ASC",
@@ -330,7 +339,7 @@ class MTeamStore:
             return [dict(r) for r in rows]
 
     def list_pending_cleanups(self) -> List[Dict[str, Any]]:
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT * FROM qb_cleanup_queue WHERE status = 'pending' ORDER BY id ASC"
@@ -339,7 +348,7 @@ class MTeamStore:
 
     def mark_cleanup(self, row_id: int, status: str) -> None:
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             conn.execute(
                 "UPDATE qb_cleanup_queue SET status = ?, deleted_at = ? WHERE id = ?",
                 (status, now_str, int(row_id)),
@@ -347,7 +356,7 @@ class MTeamStore:
             conn.commit()
 
     def stats(self) -> Dict[str, int]:
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             pushed = conn.execute("SELECT COUNT(*) FROM mteam_pushed WHERE status = 'pushed'").fetchone()[0]
             done = conn.execute("SELECT COUNT(*) FROM mteam_pushed WHERE status = 'done'").fetchone()[0]
             pending_del = conn.execute("SELECT COUNT(*) FROM qb_cleanup_queue WHERE status = 'pending'").fetchone()[0]
@@ -360,12 +369,12 @@ class MTeamStore:
         }
 
     def get_state(self, key: str, default: str = "") -> str:
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             row = conn.execute("SELECT value FROM mteam_state WHERE key = ?", (str(key),)).fetchone()
         return str(row[0]) if row and row[0] is not None else default
 
     def set_state(self, key: str, value: str) -> None:
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO mteam_state (key, value, updated_at) VALUES (?, ?, ?)",
                 (str(key), str(value), time.time()),

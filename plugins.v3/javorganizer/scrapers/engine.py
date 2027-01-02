@@ -374,7 +374,7 @@ class ScraperEngine:
             for k in keys:
                 alias_map.setdefault(k, canonical)
 
-        for s in ["r18dev", "dmm", "mgstage", "jav321", "javbus", "avbase", "javmenu", "javgg", "fc2"]:
+        for s in ["r18dev", "dmm", "mgstage", "jav321", "javbus", "avbase", "javmenu", "javgg", "fc2", "madou"]:
             if s not in results:
                 continue
             for a in results[s].actors:
@@ -398,7 +398,7 @@ class ScraperEngine:
 
         # Merge genres deduplicated
         genres: List[str] = []
-        for s in ["javdb", "javmenu", "r18dev", "dmm", "javbus", "mgstage", "jav321", "avbase", "javgg", "fc2"]:
+        for s in ["javdb", "javmenu", "r18dev", "dmm", "javbus", "mgstage", "jav321", "avbase", "javgg", "fc2", "madou"]:
             if s not in results:
                 continue
             for g in results[s].genres:

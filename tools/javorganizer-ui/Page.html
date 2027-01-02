@@ -159,7 +159,7 @@
           <div class="jo-note"><small>来源检测只检查站点响应，命中率按实际刮削统计。测试翻译会提交一条示例短句。</small></div>
           <div class="jo-note" v-if="results.length"><div v-for="line in results">{{line}}</div></div>
           <div class="jo-empty" v-if="!filteredServices.length">没有匹配的服务</div>
-          <div class="jo-row jo-service" v-for="s in filteredServices" :key="s.name"><div class="jo-tile"><Glyph :name="s.probe==='ai'?'translate':s.probe==='115'?'folder':'pulse'"/></div><strong>{{s.name}}</strong><span><em :class="s.state==='冷却中'?'warn':s.state==='可用'?'ok':''">{{s.state}}</em></span><span>{{s.text}}<small v-if="s.state==='冷却中'">{{when(s.until)}} 后恢复</small></span>
+          <div class="jo-row jo-service" v-for="s in filteredServices" :key="s.name"><div class="jo-tile"><Glyph :name="s.probe==='ai'?'translate':s.probe==='115'?'folder':'pulse'"/></div><strong>{{s.name}}</strong><span><em :class="s.state==='冷却中'?'warn':(s.state==='已启用'||s.state==='已配置')?'ok':''">{{s.state}}</em></span><span>{{s.text}}<small v-if="s.state==='冷却中'">{{when(s.until)}} 后恢复</small></span>
             <div class="jo-actions"><button v-if="s.probe" @click="test([s.probe])" :disabled="checking">{{s.probe==='115'?'查询额度':s.probe==='ai'?'测试翻译':'测试连接'}}</button></div>
           </div>
         </template>
@@ -193,7 +193,7 @@
             <p v-if="r.reason">{{hints[r.reason]}}<small v-if="r.corrected">指定番号　{{r.corrected}}</small></p>
             <aside>来源　{{r.src||r.src_path||'未知'}}<br>{{localIssue(r)?'原因':'目标'}}　{{r.target||r.dest_path||'暂无'}}<br>记录编号　{{r.id}}</aside>
             <div class="jo-actions" v-if="r.src&&r.retry_at!==0">
-              <button v-if="canRetry(r)||r.reason==='number'" @click="open('correct',[r])">修改番号</button>
+              <button v-if="canCorrect(r)" @click="open('correct',[r])">修改番号</button>
               <button v-if="canRetry(r)" class="jo-link" @click="open('retry',[r])">手动重试</button>
               <button v-if="['subtitle','verify','conflict'].includes(r.reason)" @click="open('review',[r])">已人工复核</button>
             </div>

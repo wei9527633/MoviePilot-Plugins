@@ -417,15 +417,25 @@ def mac_endpoint(binding: Path, sakura_url: str) -> str:
     # private file, never from the editable API URL or a redirect.
     if not binding.is_file():
         return ""
-    address = binding.read_text().strip().rstrip("/")
-    u = urllib.parse.urlsplit(address)
-    local = urllib.parse.urlsplit(sakura_url)
-    if (u.scheme != "http" or u.port != 8081 or not u.hostname
-            or str(ipaddress.IPv4Address(u.hostname)) != u.hostname
-            or not ipaddress.ip_address(u.hostname).is_private
-            or address != f"http://{u.hostname}:8081"):
+    try:
+        address = binding.read_text().strip().rstrip("/")
+        u = urllib.parse.urlsplit(address)
+        local = urllib.parse.urlsplit(sakura_url)
+        u_port = u.port
+        u_host = u.hostname or ""
+        ip_obj = ipaddress.IPv4Address(u_host) if u_host else None
+    except (OSError, ValueError) as exc:
+        raise SakuraUnavailable("Mac 后台绑定无效") from exc
+    if (u.scheme != "http" or u_port != 8081 or not ip_obj
+            or str(ip_obj) != u_host
+            or not ip_obj.is_private
+            or address != f"http://{u_host}:8081"):
         raise SakuraUnavailable("Mac 后台绑定无效")
-    if local.hostname != u.hostname or local.port != 8080:
+    try:
+        local_port = local.port
+    except ValueError:
+        return ""
+    if local.hostname != u_host or local_port != 8080:
         return ""
     return address + "/sakura/translate"
 
@@ -485,10 +495,16 @@ class Translator:
         else:
             self.model = (model or "deepseek-chat").strip()
         self.base_url = (base_url or "").strip()
-        self.mac_url = (
-            mac_endpoint(worker_binding, self.base_url)
-            if worker_binding and self.provider == "sakura" else ""
-        )
+        self._mac_binding_error = ""
+        try:
+            self.mac_url = (
+                mac_endpoint(worker_binding, self.base_url)
+                if worker_binding and self.provider == "sakura" else ""
+            )
+        except SakuraUnavailable as exc:
+            self.mac_url = ""
+            self._mac_binding_error = str(exc)
+            self._log_warn(f"[JavOrganizer] {exc}，已禁用 Mac 后台直连")
         self.proxy = self._resolve_proxy(proxy, use_mp_proxy)
         mode = (plot_translate_mode or "follow_ai").lower().strip()
         self.plot_translate_mode = mode if mode in ("follow_ai", "google", "off") else "follow_ai"
@@ -668,7 +684,7 @@ class Translator:
         try:
             from app.log import logger  # type: ignore
 
-            logger.warn(msg)
+            logger.warning(msg)
         except Exception:
             pass
 
@@ -783,6 +799,8 @@ class Translator:
                 return ""
             if out_txt:
                 self.last_ai_error = ""
+            else:
+                self.last_ai_error = "empty_response"
             return out_txt
         except Exception as e:
             err = f"{type(e).__name__}: {str(e)[:120]}"
@@ -1183,11 +1201,13 @@ class Translator:
                 if p_raw:
                     out_plot = to_simplified(p_raw)
                     used_plot_ai = True
-            if not out_plot and fallback_google_on_block:
+            if not out_plot and fallback_google_on_block and not self.mac_url:
                 out_plot = to_simplified(self._translate_google(src_plot) or "")
             return dict_title, out_plot, used_plot_ai
 
         if not self.is_ai_ready() or not src_title:
+            if self.mac_url and src_title:
+                raise SakuraUnavailable("Mac 翻译暂不可用，已保留原文件，请稍后重试")
             if fallback_google_on_block and src_title:
                 t_g = to_simplified(self._translate_google(src_title) or "")
                 p_g = to_simplified(self._translate_google(src_plot) or "") if want_plot else ""
@@ -1203,6 +1223,8 @@ class Translator:
                     return t_pair, p_pair, True
             out_title = self._translate_sakura_with_en_fallback(src_title, extra_glossary=extra_glossary)
             if not out_title:
+                if self.mac_url:
+                    raise SakuraUnavailable("Mac 翻译未返回有效标题，已保留原文件，请稍后重试")
                 if fallback_google_on_block:
                     t_g = to_simplified(self._translate_google(src_title) or "")
                     p_g = to_simplified(self._translate_google(src_plot) or "") if want_plot else ""
@@ -1212,6 +1234,8 @@ class Translator:
             out_plot = ""
             if want_plot:
                 out_plot = self._translate_sakura_with_en_fallback(src_plot, history=out_title, extra_glossary=extra_glossary)
+                if not out_plot and self.mac_url:
+                    raise SakuraUnavailable("Mac 翻译未返回有效简介，已保留原文件，请稍后重试")
                 if not out_plot and fallback_google_on_block:
                     out_plot = to_simplified(self._translate_google(src_plot) or "")
             return out_title, out_plot, True
@@ -1293,6 +1317,8 @@ class Translator:
                         one = self._translate_sakura(orig_txt, history=prev_tail)
                         if one:
                             batch_zh.append(to_simplified(one))
+                        elif self.mac_url:
+                            raise SakuraUnavailable("Mac 翻译字幕暂不可用，请稍后重试")
                         else:
                             batch_zh.append(to_simplified(self._translate_google(orig_txt) or orig_txt))
                 prev_tail = "\n".join(batch_zh[-3:])
@@ -1315,7 +1341,7 @@ class Translator:
             elif self.provider == "openai" and self.is_ai_ready():
                 raw = self._translate_openai(prompt)
             if raw:
-                cleaned = re.sub(r"^```json\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE)
+                cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE)
                 try:
                     obj = json.loads(cleaned)
                     if isinstance(obj, dict):

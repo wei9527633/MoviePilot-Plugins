@@ -1,6 +1,7 @@
 """qB space reservations and authenticated Sakura activity leases."""
 from __future__ import annotations
 
+import json
 import math
 import shutil
 from pathlib import Path
@@ -53,6 +54,86 @@ def notify(plugin, downloading):
         pass  # The worker expires the lease independently.
 
 
+PAUSED = "space_paused:v1"
+
+
+def identity(t, owner):
+    return [owner, str(getattr(t, "save_path", "") or ""), int(getattr(t, "added_on", 0) or 0)]
+
+
+def manage(plugin, dirs, threshold):
+    store = plugin._mteam_store
+    saved = json.loads(store.get_state(PAUSED, "{}"))
+    reserved = 0
+    owned, waiting = [], []
+    active = False
+    for name, qb in plugin._get_qb_services():
+        rows, failed = qb.get_torrents()
+        if failed or rows is None:
+            raise ValueError("qB")
+        marks = saved.setdefault(name, {})
+        observed = set()
+        for t in rows:
+            live = running(t)
+            if live:
+                reserved += remaining(t)
+            if not managed(t) or float(t.progress) >= 1:
+                continue
+            active |= live
+            h = str(t.hash).lower()
+            owner = store.get_state(f"owner:{name}:{h}")
+            if not owner:
+                continue
+            stamp = identity(t, owner)
+            if live:
+                owned.append((name, qb, h, stamp, remaining(t)))
+            elif (str(t.state).lower() in ("pauseddl", "stoppeddl") and marks.get(h) == stamp
+                  and stamp[1] and stamp[2] > 0):
+                observed.add(h)
+                waiting.append((remaining(t), name, qb, h, stamp))
+        # Manual starts, removals, completed or re-added torrents lose the old pause claim.
+        for h in set(marks) - observed:
+            del marks[h]
+
+    def persist():
+        value = json.dumps({k:v for k,v in saved.items() if v}, sort_keys=True)
+        if store.get_state(PAUSED, "{}") != value:
+            store.set_state(PAUSED, value)
+
+    persist()
+    available = budget(dirs[0], threshold, reserved)
+    if threshold > 0 and available < 0:
+        stopped_hashes = set()
+        for name, qb, h, stamp, left in sorted(owned, key=lambda entry: -entry[-1]):
+            if not plugin._enabled or not plugin._config.get("mteam_enabled"):
+                break
+            if qb.stop_torrents(ids=[h]):
+                saved[name][h] = stamp
+                stopped_hashes.add((name, h))
+                persist()
+                logger.warning(f"[JavOrganizer] 预计剩余空间不足，已请求暂停 {stamp[0]}，空间充足后自动恢复")
+                available += left
+                if available >= 0:
+                    break
+        if stopped_hashes and len(stopped_hashes) == len(owned):
+            active = False
+        return active
+
+    # Do not spend the same free bytes twice. Leave a cushion for unrelated writes.
+    for left, name, qb, h, stamp in sorted(waiting, key=lambda entry: entry[0]):
+        if not plugin._enabled or not plugin._config.get("mteam_enabled"):
+            break
+        if available < left + GIB:
+            break
+        if qb.start_torrents(ids=[h]):
+            available -= left
+            del saved[name][h]
+            persist()
+            active = True
+            logger.info(f"[JavOrganizer] 空间充足，已请求恢复下载 {stamp[0]}")
+    return active
+
+
 def check(plugin):
     if not plugin._enabled:
         return
@@ -63,22 +144,7 @@ def check(plugin):
             if not dirs:
                 return
             threshold = float(plugin._config.get("mteam_min_free_gb", 100) or 0)
-            reserved, owned = 0, []
-            for name, qb in plugin._get_qb_services():
-                rows, failed = qb.get_torrents()
-                if failed or rows is None:
-                    raise ValueError("qB")
-                for t in rows:
-                    if running(t):
-                        reserved += remaining(t)
-                        if managed(t):
-                            active = True
-                            if plugin._mteam_store.get_state(f"owner:{name}:{t.hash.lower()}"):
-                                owned.append((qb, t.hash))
-            if threshold > 0 and budget(dirs[0], threshold, reserved) < 0 and owned:
-                stopped = sum(bool(qb.stop_torrents(ids=[h])) for qb, h in owned)
-                logger.warning(f"[JavOrganizer] 预计剩余空间不足，暂停自有下载 {stopped}/{len(owned)}，需手动恢复")
-                active = False
+            active = manage(plugin, dirs, threshold)
     except Exception as exc:
         logger.warning(f"[JavOrganizer] qB 空间核对失败 {type(exc).__name__}")
     finally:

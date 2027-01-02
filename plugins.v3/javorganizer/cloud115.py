@@ -1,14 +1,23 @@
 """115 Cloud transfer monitor (115 Life Events + MP u115 OpenAPI incremental snapshot) & cloud organizer."""
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
+import threading
 import time
+from collections import OrderedDict
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
+try:
+    from app.log import logger
+except Exception:  # pragma: no cover
+    logger = logging.getLogger("javorganizer.cloud115")
+
+from .db import connect_db, init_db_wal
 from .parser import extract_number, is_video_file, parse_file
 from .safety import assign_subs
 from .subtitles import SUB_EXTS
@@ -204,27 +213,36 @@ def is_cleanable_manual_source_dir(dir_name: str, sub_entries: List[Any]) -> boo
     return True
 
 
-_FOLDER_ITEM_CACHE: Dict[Tuple[str, str], Tuple[float, Any]] = {}
+_FOLDER_ITEM_CACHE: "OrderedDict[Tuple[str, str], Tuple[float, Any]]" = OrderedDict()
+_FOLDER_CACHE_LOCK = threading.Lock()
 _FOLDER_CACHE_TTL = 300.0
+_FOLDER_CACHE_MAX = 2000
+_LIFE_SESSION = requests.Session()
 
 
 def _cache_get_folder(storage_name: str, path_str: str) -> Optional[Any]:
-    entry = _FOLDER_ITEM_CACHE.get((storage_name, path_str))
-    if not entry:
-        return None
-    ts, item = entry
-    if (time.time() - ts) > _FOLDER_CACHE_TTL:
-        _FOLDER_ITEM_CACHE.pop((storage_name, path_str), None)
-        return None
-    return item
+    key = (storage_name, path_str)
+    with _FOLDER_CACHE_LOCK:
+        entry = _FOLDER_ITEM_CACHE.get(key)
+        if not entry:
+            return None
+        ts, item = entry
+        if (time.time() - ts) > _FOLDER_CACHE_TTL:
+            _FOLDER_ITEM_CACHE.pop(key, None)
+            return None
+        _FOLDER_ITEM_CACHE.move_to_end(key)
+        return item
 
 
 def _cache_set_folder(storage_name: str, path_str: str, item: Any) -> None:
     if not item:
         return
-    if len(_FOLDER_ITEM_CACHE) >= 2000:
-        _FOLDER_ITEM_CACHE.clear()
-    _FOLDER_ITEM_CACHE[(storage_name, path_str)] = (time.time(), item)
+    key = (storage_name, path_str)
+    with _FOLDER_CACHE_LOCK:
+        _FOLDER_ITEM_CACHE[key] = (time.time(), item)
+        _FOLDER_ITEM_CACHE.move_to_end(key)
+        while len(_FOLDER_ITEM_CACHE) > _FOLDER_CACHE_MAX:
+            _FOLDER_ITEM_CACHE.popitem(last=False)
 
 
 class _StorageChainOperAdapter:
@@ -281,7 +299,8 @@ class Cloud115Watcher:
         self._init_db()
 
     def _init_db(self) -> None:
-        with sqlite3.connect(self.db_path) as conn:
+        init_db_wal(self.db_path)
+        with connect_db(self.db_path) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS cloud115_processed (
@@ -315,16 +334,16 @@ class Cloud115Watcher:
             conn.commit()
 
     def issue_count(self):
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             return conn.execute("SELECT count(*) FROM issues").fetchone()[0]
 
     def issues(self, limit=100):
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             return [dict(r) for r in conn.execute("SELECT * FROM issues ORDER BY id DESC LIMIT ?", (limit,))]
 
     def report(self, key, src, reason, target="", source_stamp=""):
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             old = conn.execute("SELECT attempts,reason,retry_at FROM issues WHERE file_key=?", (key,)).fetchone()
             n = old[0] + 1 if old and old[1] == reason else 1
             retry = -1
@@ -339,7 +358,7 @@ class Cloud115Watcher:
                 conn.execute("UPDATE issues SET source_stamp=? WHERE file_key=?", (source_stamp, key))
 
     def retry(self, ids, number=""):
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             count = 0
             for ident in ids:
                 row = conn.execute("SELECT file_key,reason FROM issues WHERE rowid=?", (ident,)).fetchone()
@@ -352,7 +371,7 @@ class Cloud115Watcher:
             return count
 
     def acknowledge(self, ids):
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             count = 0
             for ident in ids:
                 row = conn.execute("SELECT file_key,src,target FROM issues WHERE rowid=? AND retry_at=-1 AND reason IN ('verify','subtitle','conflict')", (ident,)).fetchone()
@@ -364,20 +383,20 @@ class Cloud115Watcher:
             return count
 
     def correction(self, key):
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             row = conn.execute("SELECT corrected FROM issues WHERE file_key=?", (key,)).fetchone()
             return row[0] if row else ""
 
     def count_new(self, keys) -> int:
         """Existing issues, including manual retries, are not new arrivals."""
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             return sum(
                 conn.execute("SELECT 1 FROM issues WHERE file_key=?", (key,)).fetchone() is None
                 for key in keys
             )
 
     def is_processed(self, file_key: str) -> bool:
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             issue = conn.execute("SELECT retry_at FROM issues WHERE file_key=?", (file_key,)).fetchone()
             if issue:
                 return issue[0] < 0 or issue[0] > time.time()
@@ -386,7 +405,7 @@ class Cloud115Watcher:
             ).fetchone() is not None
 
     def mark_processed(self, file_key: str, src_path: str, dest_path: str, status: str) -> None:
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO cloud115_processed (file_key, src_path, dest_path, status, created_at) VALUES (?, ?, ?, ?, ?)",
                 (file_key, src_path, dest_path, status, int(time.time())),
@@ -396,12 +415,12 @@ class Cloud115Watcher:
             conn.commit()
 
     def _get_state(self, key: str, default: str = "") -> str:
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             row = conn.execute("SELECT value FROM cloud115_state WHERE key = ?", (key,)).fetchone()
         return row[0] if row else default
 
     def _set_state(self, key: str, value: str) -> None:
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_db(self.db_path) as conn:
             conn.execute("INSERT OR REPLACE INTO cloud115_state (key, value) VALUES (?, ?)", (key, value))
             conn.commit()
 
@@ -431,7 +450,7 @@ class Cloud115Watcher:
             # First run: set baseline to 10 minutes ago to avoid scanning ancient history
             last_ts = int(time.time()) - 600
         try:
-            r = requests.get(
+            r = _LIFE_SESSION.get(
                 LIFE_HISTORY_URL,
                 params={"limit": 50},
                 cookies=cookies,
@@ -510,7 +529,8 @@ class Cloud115Watcher:
                 created = storagechain.create_folder(cur_item, part)
                 if not created:
                     # Re-fetch parent in case cached FileItem was stale, or check if folder already exists
-                    _FOLDER_ITEM_CACHE.pop((storage_name, cur_path), None)
+                    with _FOLDER_CACHE_LOCK:
+                        _FOLDER_ITEM_CACHE.pop((storage_name, cur_path), None)
                     fresh_parent = (
                         FileItem(storage=storage_name, path="/", fileid="0", type="dir")
                         if cur_path == "/"
@@ -590,7 +610,7 @@ class Cloud115Watcher:
         if not getattr(self, "same_account", False) or storage not in PROVIDERS or not ident.isdecimal():
             return key
         other = f"{PLUS if storage == NATIVE else NATIVE}:{ident}"
-        with sqlite3.connect(self.db_path) as db:
+        with connect_db(self.db_path) as db:
             for name in (key, other):
                 if db.execute("SELECT 1 FROM issues WHERE file_key=? UNION ALL "
                               "SELECT 1 FROM cloud115_processed WHERE file_key=? LIMIT 1",

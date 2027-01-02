@@ -10,6 +10,7 @@
   <div class="jo-main" ref="main">
     <p v-if="loading">正在加载设置…</p>
     <p v-if="error">{{error}} <button @click="init">重试</button></p>
+    <p v-if="saveError" class="warn" role="alert">{{saveError}}</p>
     <div v-if="ready" class="jo-layout">
       <div class="jo-config-tools">
         <label class="jo-find"><Glyph name="search"/><input type="search" aria-label="搜索设置" v-model="keyword" placeholder="搜索设置，如角标、字幕、115" @keydown.esc.stop="keyword=''"></label>
@@ -31,7 +32,7 @@
             <button class="jo-link" v-if="sub==='ingest'" :disabled="checking" @click="test(['qb'])">测试 qB</button>
             <button class="jo-link" v-if="sub!=='scrape_ai'" :disabled="checking" @click="test(['115'])">验证 115 与额度</button>
             <button class="jo-link" v-if="sub==='scrape_ai'" :disabled="checking" @click="test(['ai'])">测试翻译</button>
-            <button class="jo-link" v-if="sub==='scrape_ai'" :disabled="checking" @click="test(sources)">检测刮削源</button>
+            <button class="jo-link" v-if="sub==='scrape_ai'" :disabled="checking||!sources.length" @click="test(sources)">检测刮削源</button>
           </div>
         </div>
         <div class="jo-note" v-if="results.length||checking"><div v-for="line in results">{{line}}</div>{{checking?'检测中…':''}}</div>

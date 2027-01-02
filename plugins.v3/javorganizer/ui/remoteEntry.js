@@ -908,7 +908,7 @@ return function render(_ctx, _cache) {
                         _createElementVNode("strong", null, _toDisplayString(s.name), 1 /* TEXT */),
                         _createElementVNode("span", null, [
                           _createElementVNode("em", {
-                            class: _normalizeClass(s.state==='冷却中'?'warn':s.state==='可用'?'ok':'')
+                            class: _normalizeClass(s.state==='冷却中'?'warn':(s.state==='已启用'||s.state==='已配置')?'ok':'')
                           }, _toDisplayString(s.state), 3 /* TEXT, CLASS */)
                         ]),
                         _createElementVNode("span", null, [
@@ -1085,7 +1085,7 @@ return function render(_ctx, _cache) {
                                 key: 3,
                                 class: "jo-actions"
                               }, [
-                                (_ctx.canRetry(r)||r.reason==='number')
+                                (_ctx.canCorrect(r))
                                   ? (_openBlock(), _createElementBlock("button", {
                                       key: 0,
                                       onClick: $event => (_ctx.open('correct',[r]))
@@ -1316,6 +1316,7 @@ return function render(_ctx, _cache) {
       const tasks=computed(()=>data.value?.report||{})
       const bo=computed(()=>data.value?.offline||{})
       const canRetry=r=>['network','no_meta','conflict','verify','subtitle','qb_timeout','qb_failed','qb_review'].includes(r.reason)&&r.retry_at!==0&&!r.inflight
+      const canCorrect=r=>['network','no_meta','number'].includes(r.reason)&&r.retry_at!==0&&!r.inflight
       const eligible=computed(()=>rows.value.filter(r=>section.value==='issues'||r.status==='成功'))
       const checked=computed(()=>eligible.value.filter(r=>chosen.value.includes(r.id)))
       const retryable=computed(()=>checked.value.filter(canRetry))
@@ -1454,7 +1455,7 @@ return function render(_ctx, _cache) {
       onMounted(async()=>{await refresh();if(data.value&&!data.value.issue_total)go('history')})
       onUnmounted(()=>{closed=true;clearTimeout(timer);clearTimeout(debounce)})
       return {plan,previewing,reasons,phases,previewLtx,data,section,query,state,posters,chosen,loading,busy,modal,number,error,submitting,tabs,filters,actions,details,
-        cards,hints,filteredServices,bo,rows,checked,eligible,canRetry,retryable,localIssue,canDeleteFile,reportLine,missing,tasks,when,short,page,total,
+        cards,hints,filteredServices,bo,rows,checked,eligible,canRetry,canCorrect,retryable,localIssue,canDeleteFile,reportLine,missing,tasks,when,short,page,total,
         refresh,go,search,next,open,submit,all,root,notice,updated,cancelOffline,...testTools(api)}
     }
   }
@@ -1630,9 +1631,16 @@ return function render(_ctx, _cache) {
             _createElementVNode("button", { onClick: _ctx.init }, "重试", 8 /* PROPS */, ["onClick"])
           ]))
         : _createCommentVNode("v-if", true),
+      (_ctx.saveError)
+        ? (_openBlock(), _createElementBlock("p", {
+            key: 2,
+            class: "warn",
+            role: "alert"
+          }, _toDisplayString(_ctx.saveError), 1 /* TEXT */))
+        : _createCommentVNode("v-if", true),
       (_ctx.ready)
         ? (_openBlock(), _createElementBlock("div", {
-            key: 2,
+            key: 3,
             class: "jo-layout"
           }, [
             _createElementVNode("div", { class: "jo-config-tools" }, [
@@ -1742,7 +1750,7 @@ return function render(_ctx, _cache) {
                         ? (_openBlock(), _createElementBlock("button", {
                             key: 3,
                             class: "jo-link",
-                            disabled: _ctx.checking,
+                            disabled: _ctx.checking||!_ctx.sources.length,
                             onClick: $event => (_ctx.test(_ctx.sources))
                           }, "检测刮削源", 8 /* PROPS */, ["disabled", "onClick"]))
                         : _createCommentVNode("v-if", true)
@@ -1828,24 +1836,26 @@ return function render(_ctx, _cache) {
       const model=reactive(JSON.parse(JSON.stringify(p.initialConfig||{})))
       const mappings=ref([])
       const tabs=ref({}), group=ref(0), sub=ref('base'), advanced=ref(false), loading=ref(true)
-      const error=ref(''), ready=ref(false), uploading=ref(false), confirming=ref(false)
+      const error=ref(''), saveError=ref(''), ready=ref(false), uploading=ref(false), confirming=ref(false)
       const checks=testTools(p.api)
       async function init(){
-        loading.value=true;error.value=''
+        loading.value=true;error.value='';saveError.value=''
         try{
           const result=unwrap(await p.api.get('plugin/form/'+p.pluginId))
-          if(!result?.conf || !result?.model || !Object.keys(model).length)throw Error()
+          if(!result?.conf || !result?.model)throw Error()
           const windows=flatten(result.conf).filter(n=>n.component==='VWindowItem')
           for(const w of windows)tabs.value[w.props.value.replace(/_tab$/,'')]=w.content
           if(!Object.keys(names).every(k=>tabs.value[k]?.length))throw Error()
-          if(!Object.hasOwn(model,'replace_delete_verified'))model.replace_delete_verified=result.model.replace_delete_verified===true
+          for(const [k,v] of Object.entries(result.model)){
+            if(!Object.hasOwn(model,k))model[k]=v&&typeof v==='object'?JSON.parse(JSON.stringify(v)):v
+          }
           mappings.value=String(model.dest_replace_dirs??model.mteam_ltx_dirs??result.model.dest_replace_dirs??'').split('\n').filter(x=>x.trim()).map(x=>x.split('=>').map(v=>v.trim()))
           ready.value=true
         }catch{error.value='设置加载不完整，已阻止保存。请刷新后重试。'}
         finally{loading.value=false}
       }
       onMounted(init)
-      const sources=computed(()=>Object.keys(model).filter(k=>k.startsWith('src_') && p.initialConfig[k]).map(k=>k.slice(4)))
+      const sources=computed(()=>Object.keys(model).filter(k=>k.startsWith('src_') && model[k]).map(k=>k.slice(4)))
       const main=ref(null),keyword=ref(''), highlight=ref('')
       const matches=computed(()=>{
         const q=keyword.value.trim().toLowerCase()
@@ -1886,7 +1896,8 @@ return function render(_ctx, _cache) {
         const nodes=tabs.value[sub.value]||[]
         if(advanced.value||!basic[sub.value])return nodes
         const items=flatten(nodes)
-        return [{component:'VRow',content:basic[sub.value].map(k=>items.find(n=>n.props?.model===k)).filter(Boolean)
+        const hidden=model.dest_on_exists!=='verified_replace'?new Set(['dest_replace_dirs','replace_delete_verified']):new Set()
+        return [{component:'VRow',content:basic[sub.value].filter(k=>!hidden.has(k)||highlight.value===k).map(k=>items.find(n=>n.props?.model===k)).filter(Boolean)
           .map(n=>({component:'VCol',props:{cols:12,md:n.component==='VTextarea'?12:6},content:[n]}))}]
       })
       let upload=0
@@ -1920,12 +1931,17 @@ return function render(_ctx, _cache) {
           attr.modelValue=model[key]
           attr['onUpdate:modelValue']=v=>{model[key]=v}
         }
-        if(key==='replace_delete_verified'&&model.dest_on_exists!=='verified_replace')return null
+        if(!key&&node.content?.some(c=>c.props?.model==='replace_delete_verified')&&model.dest_on_exists!=='verified_replace'){
+          return highlight.value==='replace_delete_verified'?h('p',{class:'jo-highlight'},'先在「自动整理目标已存在处理」中选择「同番号验证后替换」'):null
+        }
+        if(key==='replace_delete_verified'&&model.dest_on_exists!=='verified_replace'){
+          return highlight.value===key?h('p',{class:'jo-highlight'},'先在「自动整理目标已存在处理」中选择「同番号验证后替换」'):null
+        }
         if(key==='dest_replace_dirs'){
           if(model.dest_on_exists!=='verified_replace')return highlight.value===key?h('p',{class:'jo-highlight'},'先在「自动整理目标已存在处理」中选择「同番号验证后替换」'):null
           return h('div',{class:['jo-map',attr.class]},[
             h('b','自定义替换目录'),
-            h('p','适用于所有自动来源，仅替换下列目录中的同番号影片。按首条匹配决定去向。填写完整路径或相对破解分区上级的目录名。需通过字幕、附件与 Emby 播放来源核验，按下方清理开关删除或归档旧版。'),
+            h('p','适用于所有自动来源，仅替换下列目录中的同番号影片。按首条匹配决定去向。填写完整路径或相对破解分区上级的目录名。LTX 新版跳过不匹配的旧字幕。需通过附件与 Emby 播放来源核验，按下方清理开关删除或归档旧版。'),
             ...mappings.value.map((pair,i)=>h('div',{class:'jo-pair',key:i},[
               ...['旧目录','新版入库目录'].map((label,j)=>h(resolveComponent('VTextField'),{
                 label, density:'compact', variant:'outlined', hideDetails:true, modelValue:pair[j]||'',
@@ -1942,7 +1958,7 @@ return function render(_ctx, _cache) {
         if(type==='VCard'&&attr.onClick){
           const id=attr.onClick.match(/watermark_style = '([^']+)'/)?.[1]
           attr.onClick=()=>{if(id)model.watermark_style=id}
-          attr.color=model.watermark_style===id?'primary':undefined
+          attr.color=(model.watermark_style||'pill_row')===id?'primary':undefined
         }
         if(type==='VImg' && attr.src?.includes('watermark_preview')){
           const style=attr.src.match(/style=([^&]+)/)?.[1]
@@ -1978,13 +1994,14 @@ return function render(_ctx, _cache) {
       })
       function save(){
         if(!ready.value||uploading.value)return
+        saveError.value=''
         const pairs=mappings.value.map(p=>p.map(v=>v.trim()))
         const normalize=x=>x.replace(/\/+$/,'')
         const roots=[...new Set(pairs.flat().map(normalize))]
         const invalid=!pairs.length||pairs.some(p=>p.length!==2||p.some(v=>!normalize(v)||v.includes('=>')||v.split('/').includes('..')||v==='.'))||
           new Set(pairs.map(p=>normalize(p[0]))).size!==pairs.length||roots.some(a=>roots.some(b=>b.startsWith(a+'/')))
         if(model.dest_on_exists==='verified_replace'&&invalid){
-          error.value='请检查替换目录，不能留空、重复、嵌套或含上级路径';confirming.value=false;return
+          saveError.value='请检查替换目录，不能留空、重复、嵌套或含上级路径';confirming.value=false;return
         }
         if(!invalid)model.dest_replace_dirs=pairs.map(p=>p.join(' => ')).join('\n')
         delete model.mteam_ltx_dirs
@@ -1993,7 +2010,7 @@ return function render(_ctx, _cache) {
         confirming.value=false
         emit('save',JSON.parse(JSON.stringify(model)))
       }
-      return {main,keyword,matches,jump,model,groups,sub,names,group,select,advanced,basic,Fields,loading,error,ready,init,uploading,
+      return {main,keyword,matches,jump,model,groups,sub,names,group,select,advanced,basic,Fields,loading,error,saveError,ready,init,uploading,
         confirming,save,actions,sources,...checks}
     }
   }

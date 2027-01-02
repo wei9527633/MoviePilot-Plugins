@@ -175,6 +175,8 @@ def download_image(url: str, proxy: Optional[str] = None, use_mp_proxy: bool = T
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         "Referer": url.split("/", 3)[0] + "//" + url.split("/", 3)[2] + "/" if url.startswith("http") else "",
     }
+    if url.startswith("https://img.m-team.cc/"):
+        headers["Referer"] = "https://kp.m-team.cc/"
     proxies = _resolve_proxy(proxy, use_mp_proxy)
     try:
         import hashlib
@@ -319,7 +321,7 @@ def apply_watermarks(
         ribbon_h = max(16, int(font_size * 1.55))
         ribbon_w = int(min(w, h) * 0.65)
         strip_gap = max(6, int(ribbon_h * 0.22))
-        angle = -45 if (not is_right and not is_bottom) or (is_right and is_bottom) else 45
+        angle = 45 if (not is_right and not is_bottom) or (is_right and is_bottom) else -45
 
         for idx, b in enumerate(badges[:3]):
             color = BADGE_COLORS.get(b, (30, 41, 59, 235))
@@ -332,8 +334,6 @@ def apply_watermarks(
             rot = r_img.rotate(angle, expand=True, resample=Image.Resampling.BICUBIC)
             rw, rh = rot.size
             offset = int((idx * (ribbon_h + strip_gap)) * 1.15)
-            cx = (w - rw // 2 - int(ribbon_w * 0.12) + (0 if is_right else 0)) if is_right else (-rw // 2 + int(ribbon_w * 0.36))
-            cy = (h - rh // 2 - int(ribbon_w * 0.12)) if is_bottom else (-rh // 2 + int(ribbon_w * 0.36))
             if not is_right and not is_bottom:
                 px, py = -rw // 4 + offset, -rh // 4 + offset
             elif is_right and not is_bottom:
